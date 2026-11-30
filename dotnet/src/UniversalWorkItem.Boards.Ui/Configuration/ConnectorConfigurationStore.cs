@@ -69,6 +69,7 @@ namespace Collaboration.WorkTracking.Boards {
 
         foreach (ConnectorConfiguration configuration in stored) {
           configuration.AccessToken = this.Unprotect(configuration.AccessToken);
+          configuration.ApiKey = this.Unprotect(configuration.ApiKey);
         }
 
         return stored.ToArray();
@@ -135,6 +136,12 @@ namespace Collaboration.WorkTracking.Boards {
         copy.RepositoryName = configuration.RepositoryName;
         copy.IsReadOnly = configuration.IsReadOnly;
         copy.MaxIssues = configuration.MaxIssues;
+        copy.ServerUrl = configuration.ServerUrl;
+        copy.ProjectName = configuration.ProjectName;
+        copy.WorkItemType = configuration.WorkItemType;
+        copy.ExternalBoardId = configuration.ExternalBoardId;
+        copy.ApiKey = this.Protect(configuration.ApiKey);
+        copy.DirectoryPath = configuration.DirectoryPath;
         copy.AccessToken = this.Protect(configuration.AccessToken);
 
         protectedCopies.Add(copy);

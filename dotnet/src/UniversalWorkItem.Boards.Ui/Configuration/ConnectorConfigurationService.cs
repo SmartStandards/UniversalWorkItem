@@ -1,4 +1,7 @@
+﻿using Collaboration.WorkTracking.Connectors.AzureDevOps;
+using Collaboration.WorkTracking.Connectors.FileBased;
 using Collaboration.WorkTracking.Connectors.GitHubIssues;
+using Collaboration.WorkTracking.Connectors.Trello;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -78,210 +81,420 @@ namespace Collaboration.WorkTracking.Boards {
       return problems.ToArray();
     }
 
-    /// <summary>
-    /// Lists the configured connector boards (secrets masked).
-    /// </summary>
-    public ConnectorConfigurationDto[] GetConnectorConfigurations() {
+		/// <summary>
+		/// Lists the configured connector boards (secrets masked).
+		/// </summary>
+		public ConnectorConfigurationDto[] GetConnectorConfigurations() {
 
-      List<ConnectorConfigurationDto> result = new List<ConnectorConfigurationDto>();
+			List<ConnectorConfigurationDto> result = new List<ConnectorConfigurationDto>();
 
-      foreach (ConnectorConfiguration configuration in _Store.LoadAll()) {
+			foreach (ConnectorConfiguration configuration in _Store.LoadAll()) {
 
-        ConnectorConfigurationDto dto = new ConnectorConfigurationDto();
-        dto.BoardId = configuration.BoardId;
-        dto.Title = configuration.Title;
-        dto.ConnectorType = configuration.ConnectorType;
-        dto.Owner = configuration.Owner;
-        dto.RepositoryName = configuration.RepositoryName;
-        dto.IsReadOnly = configuration.IsReadOnly;
-        dto.MaxIssues = configuration.MaxIssues;
-        dto.AccessToken = string.Empty;
-        dto.HasAccessToken = !string.IsNullOrEmpty(configuration.AccessToken);
+				ConnectorConfigurationDto dto = new ConnectorConfigurationDto();
+				dto.BoardId = configuration.BoardId;
+				dto.Title = configuration.Title;
+				dto.ConnectorType = configuration.ConnectorType;
+				dto.Owner = configuration.Owner;
+				dto.RepositoryName = configuration.RepositoryName;
+				dto.ServerUrl = configuration.ServerUrl;
+				dto.ProjectName = configuration.ProjectName;
+				dto.WorkItemType = configuration.WorkItemType;
+				dto.ExternalBoardId = configuration.ExternalBoardId;
+				dto.DirectoryPath = configuration.DirectoryPath;
+				dto.IsReadOnly = configuration.IsReadOnly;
+				dto.MaxIssues = configuration.MaxIssues;
+				dto.AccessToken = string.Empty;
+				dto.HasAccessToken = !string.IsNullOrEmpty(configuration.AccessToken);
+				dto.ApiKey = string.Empty;
+				dto.HasApiKey = !string.IsNullOrEmpty(configuration.ApiKey);
 
-        result.Add(dto);
-      }
+				result.Add(dto);
+			}
 
-      return result.ToArray();
-    }
+			return result.ToArray();
+		}
 
-    /// <summary>
-    /// Verifies the given settings by connecting to the target system (nothing is saved).
-    /// </summary>
-    public string TestConnectorConfiguration(ConnectorConfigurationDto configuration) {
+		/// <summary>
+		/// Verifies the given settings by connecting to the target system (nothing is saved).
+		/// </summary>
+		public string TestConnectorConfiguration(ConnectorConfigurationDto configuration) {
 
-      try {
+			try {
 
-        ConnectorConfiguration effective = this.Merge(configuration);
+				ConnectorConfiguration effective = this.Merge(configuration);
+				IWorkItemRepository repository = CreateRepository(effective);
 
-        using (GitHubIssuesWorkItemRepository repository = CreateGitHubRepository(effective)) {
-          repository.TestConnection();
-        }
+				try {
+					TestRepository(repository);
+				}
+				finally {
 
-        return string.Empty;
-      }
-      catch (ArgumentException ex) {
-        return ex.Message;
-      }
-      catch (InvalidOperationException ex) {
-        return ex.Message;
-      }
-      catch (System.Net.Http.HttpRequestException ex) {
-        return "GitHub is not reachable: " + ex.Message;
-      }
+					IDisposable disposable = repository as IDisposable;
 
-    }
+					if (disposable != null) {
+						disposable.Dispose();
+					}
 
-    /// <summary>
-    /// Adds or updates a connector board and (re-)registers it immediately.
-    /// </summary>
-    public string SaveConnectorConfiguration(ConnectorConfigurationDto configuration) {
+				}
 
-      ConnectorConfiguration effective = this.Merge(configuration);
+				return string.Empty;
+			}
+			catch (ArgumentException ex) {
+				return ex.Message;
+			}
+			catch (InvalidOperationException ex) {
+				return ex.Message;
+			}
+			catch (System.Net.Http.HttpRequestException ex) {
+				return "The target system is not reachable: " + ex.Message;
+			}
+			catch (System.IO.IOException ex) {
+				return "The directory is not accessible: " + ex.Message;
+			}
+			catch (UnauthorizedAccessException ex) {
+				return "Access denied: " + ex.Message;
+			}
+			catch (UriFormatException ex) {
+				return "Invalid url: " + ex.Message;
+			}
+			catch (Newtonsoft.Json.JsonException ex) {
+				return "Unexpected response: " + ex.Message;
+			}
 
-      RegisterBoard(_Registry, effective);
-      _Store.Save(effective);
+		}
 
-      return effective.BoardId;
-    }
+		/// <summary>
+		/// Adds or updates a connector board and (re-)registers it immediately.
+		/// </summary>
+		public string SaveConnectorConfiguration(ConnectorConfigurationDto configuration) {
 
-    /// <summary>
-    /// Removes a connector board.
-    /// </summary>
-    public bool DeleteConnectorConfiguration(string boardId) {
+			ConnectorConfiguration effective = this.Merge(configuration);
 
-      bool deleted = _Store.Delete(boardId);
+			RegisterBoard(_Registry, effective);
+			_Store.Save(effective);
 
-      if (deleted) {
-        _Registry.Unregister(boardId);
-      }
+			return effective.BoardId;
+		}
 
-      return deleted;
-    }
+		/// <summary>
+		/// Removes a connector board.
+		/// </summary>
+		public bool DeleteConnectorConfiguration(string boardId) {
 
-    /// <summary>
-    /// Combines the settings of the UI with the stored ones (the secret is write-only, see <see cref="ConnectorConfigurationDto"/>).
-    /// </summary>
-    private ConnectorConfiguration Merge(ConnectorConfigurationDto dto) {
+			bool deleted = _Store.Delete(boardId);
 
-      if (dto == null) {
-        throw new ArgumentException("No configuration was provided.");
-      }
+			if (deleted) {
+				_Registry.Unregister(boardId);
+			}
 
-      if (!string.Equals(dto.ConnectorType, ConnectorTypes.GitHubIssues, StringComparison.OrdinalIgnoreCase)) {
-        throw new ArgumentException("Unsupported connector type '" + dto.ConnectorType + "'.");
-      }
+			return deleted;
+		}
 
-      string owner = Trim(dto.Owner);
-      string repositoryName = Trim(dto.RepositoryName);
+		/// <summary>
+		/// Combines the settings of the UI with the stored ones (secrets are write-only, see <see cref="ConnectorConfigurationDto"/>)
+		/// and validates the connector specific settings.
+		/// </summary>
+		private ConnectorConfiguration Merge(ConnectorConfigurationDto dto) {
 
-      if (owner.Length == 0 || repositoryName.Length == 0) {
-        throw new ArgumentException("Owner and repository must be specified.");
-      }
+			if (dto == null) {
+				throw new ArgumentException("No configuration was provided.");
+			}
 
-      string boardId = Trim(dto.BoardId);
+			string connectorType = NormalizeConnectorType(dto.ConnectorType);
 
-      if (boardId.Length == 0) {
-        boardId = BuildBoardId(owner, repositoryName);
-      }
+			ConnectorConfiguration result = new ConnectorConfiguration();
+			result.ConnectorType = connectorType;
+			result.IsReadOnly = dto.IsReadOnly;
+			result.MaxIssues = dto.MaxIssues;
 
-      ConnectorConfiguration stored = this.FindStored(boardId);
+			if (result.MaxIssues <= 0) {
+				result.MaxIssues = 500;
+			}
 
-      ConnectorConfiguration result = new ConnectorConfiguration();
-      result.BoardId = boardId;
-      result.ConnectorType = ConnectorTypes.GitHubIssues;
-      result.Owner = owner;
-      result.RepositoryName = repositoryName;
-      result.IsReadOnly = dto.IsReadOnly;
-      result.MaxIssues = dto.MaxIssues;
+			string defaultTitle;
+			string boardIdSeed;
 
-      if (result.MaxIssues <= 0) {
-        result.MaxIssues = 500;
-      }
+			if (connectorType == ConnectorTypes.GitHubIssues) {
 
-      result.Title = Trim(dto.Title);
+				result.Owner = Trim(dto.Owner);
+				result.RepositoryName = Trim(dto.RepositoryName);
 
-      if (result.Title.Length == 0) {
-        result.Title = "GitHub: " + owner + "/" + repositoryName;
-      }
+				if (result.Owner.Length == 0 || result.RepositoryName.Length == 0) {
+					throw new ArgumentException("Owner and repository must be specified.");
+				}
 
-      string accessToken = Trim(dto.AccessToken);
+				defaultTitle = "GitHub: " + result.Owner + "/" + result.RepositoryName;
+				boardIdSeed = "github-" + result.Owner + "-" + result.RepositoryName;
+			}
+			else if (connectorType == ConnectorTypes.AzureDevOps) {
 
-      if (dto.RemoveAccessToken) {
-        result.AccessToken = string.Empty;
-      }
-      else if (accessToken.Length > 0) {
-        result.AccessToken = accessToken;
-      }
-      else if (stored != null) {
-        result.AccessToken = stored.AccessToken;
-      }
+				result.ServerUrl = Trim(dto.ServerUrl).TrimEnd('/');
+				result.ProjectName = Trim(dto.ProjectName).Trim('/');
+				result.WorkItemType = Trim(dto.WorkItemType);
 
-      return result;
-    }
+				if (result.ServerUrl.Length == 0 || result.ProjectName.Length == 0) {
+					throw new ArgumentException("Organization url and project must be specified.");
+				}
 
-    private ConnectorConfiguration FindStored(string boardId) {
+				Uri serverUri;
 
-      foreach (ConnectorConfiguration candidate in _Store.LoadAll()) {
+				if (!Uri.TryCreate(result.ServerUrl, UriKind.Absolute, out serverUri) || (serverUri.Scheme != Uri.UriSchemeHttps && serverUri.Scheme != Uri.UriSchemeHttp)) {
+					throw new ArgumentException("The organization url must be an absolute http(s) url (e.g. 'https://dev.azure.com/MyOrg').");
+				}
 
-        if (string.Equals(candidate.BoardId, boardId, StringComparison.OrdinalIgnoreCase)) {
-          return candidate;
-        }
+				if (result.WorkItemType.Length == 0) {
+					result.WorkItemType = "Task";
+				}
 
-      }
+				defaultTitle = "Azure DevOps: " + result.ProjectName;
+				boardIdSeed = "ado-" + GetLastUrlSegment(serverUri) + "-" + result.ProjectName;
+			}
+			else if (connectorType == ConnectorTypes.Trello) {
 
-      return null;
-    }
+				result.ExternalBoardId = TrelloWorkItemRepository.NormalizeBoardId(dto.ExternalBoardId);
 
-    private static void RegisterBoard(BoardRegistry registry, ConnectorConfiguration configuration) {
+				if (result.ExternalBoardId.Length == 0) {
+					throw new ArgumentException("The Trello board (id, short link or url) must be specified.");
+				}
 
-      GitHubIssuesWorkItemRepository repository = CreateGitHubRepository(configuration);
+				defaultTitle = "Trello: " + result.ExternalBoardId;
+				boardIdSeed = "trello-" + result.ExternalBoardId;
+			}
+			else {
 
-      registry.Register(configuration.BoardId, configuration.Title, configuration.IsReadOnly, repository);
-    }
+				result.DirectoryPath = Trim(dto.DirectoryPath);
 
-    private static GitHubIssuesWorkItemRepository CreateGitHubRepository(ConnectorConfiguration configuration) {
+				if (result.DirectoryPath.Length == 0) {
+					throw new ArgumentException("The directory must be specified.");
+				}
 
-      string accessToken = null;
+				string fullPath = System.IO.Path.GetFullPath(Environment.ExpandEnvironmentVariables(result.DirectoryPath));
+				string directoryName = System.IO.Path.GetFileName(fullPath.TrimEnd(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar));
 
-      if (!string.IsNullOrEmpty(configuration.AccessToken)) {
-        accessToken = configuration.AccessToken;
-      }
+				defaultTitle = "Files: " + directoryName;
+				boardIdSeed = "files-" + directoryName;
+			}
 
-      return new GitHubIssuesWorkItemRepository(
-        configuration.Owner, configuration.RepositoryName, accessToken, configuration.MaxIssues
-      );
-    }
+			string boardId = Trim(dto.BoardId);
 
-    /// <summary>
-    /// Builds a route-safe board id like 'github-owner-repo'.
-    /// </summary>
-    private static string BuildBoardId(string owner, string repositoryName) {
+			if (boardId.Length == 0) {
+				boardId = BuildBoardId(boardIdSeed);
+			}
 
-      StringBuilder builder = new StringBuilder("github-");
+			result.BoardId = boardId;
 
-      foreach (char character in (owner + "-" + repositoryName).ToLowerInvariant()) {
+			ConnectorConfiguration stored = this.FindStored(boardId);
 
-        if (char.IsLetterOrDigit(character) || character == '-' || character == '_') {
-          builder.Append(character);
-        }
-        else {
-          builder.Append('-');
-        }
+			if (stored != null && !string.Equals(stored.ConnectorType, connectorType, StringComparison.OrdinalIgnoreCase)) {
+				// never reuse secrets of another connector type
+				stored = null;
+			}
 
-      }
+			result.Title = Trim(dto.Title);
 
-      return builder.ToString();
-    }
+			if (result.Title.Length == 0) {
+				result.Title = defaultTitle;
+			}
 
-    private static string Trim(string value) {
+			result.AccessToken = MergeSecret(dto.AccessToken, dto.RemoveAccessToken, stored, false);
+			result.ApiKey = MergeSecret(dto.ApiKey, false, stored, true);
 
-      if (value == null) {
-        return string.Empty;
-      }
+			if (connectorType == ConnectorTypes.AzureDevOps && result.AccessToken.Length == 0) {
+				throw new ArgumentException("A personal access token is required for Azure DevOps.");
+			}
 
-      return value.Trim();
-    }
+			if (connectorType == ConnectorTypes.Trello && (result.AccessToken.Length == 0 || result.ApiKey.Length == 0)) {
+				throw new ArgumentException("API key and token are required for Trello.");
+			}
 
-  }
+			if (connectorType != ConnectorTypes.Trello) {
+				result.ApiKey = string.Empty;
+			}
+
+			if (connectorType == ConnectorTypes.FileSystem) {
+				result.AccessToken = string.Empty;
+			}
+
+			return result;
+		}
+
+		/// <summary>
+		/// Returns the new secret, the stored one (empty input) or an empty string (removal requested).
+		/// </summary>
+		private static string MergeSecret(string newValue, bool remove, ConnectorConfiguration stored, bool isApiKey) {
+
+			string trimmed = Trim(newValue);
+
+			if (remove) {
+				return string.Empty;
+			}
+
+			if (trimmed.Length > 0) {
+				return trimmed;
+			}
+
+			if (stored == null) {
+				return string.Empty;
+			}
+
+			if (isApiKey) {
+				return Trim(stored.ApiKey);
+			}
+
+			return Trim(stored.AccessToken);
+		}
+
+		private static string NormalizeConnectorType(string connectorType) {
+
+			string[] knownTypes = new string[] {
+				ConnectorTypes.GitHubIssues, ConnectorTypes.AzureDevOps, ConnectorTypes.Trello, ConnectorTypes.FileSystem
+			};
+
+			foreach (string knownType in knownTypes) {
+
+				if (string.Equals(knownType, Trim(connectorType), StringComparison.OrdinalIgnoreCase)) {
+					return knownType;
+				}
+
+			}
+
+			throw new ArgumentException("Unsupported connector type '" + connectorType + "'.");
+		}
+
+		private ConnectorConfiguration FindStored(string boardId) {
+
+			foreach (ConnectorConfiguration candidate in _Store.LoadAll()) {
+
+				if (string.Equals(candidate.BoardId, boardId, StringComparison.OrdinalIgnoreCase)) {
+					return candidate;
+				}
+
+			}
+
+			return null;
+		}
+
+		private static void RegisterBoard(BoardRegistry registry, ConnectorConfiguration configuration) {
+
+			IWorkItemRepository repository = CreateRepository(configuration);
+
+			registry.Register(configuration.BoardId, configuration.Title, configuration.IsReadOnly, repository);
+		}
+
+		/// <summary>
+		/// Creates the connector repository for the given configuration.
+		/// </summary>
+		private static IWorkItemRepository CreateRepository(ConnectorConfiguration configuration) {
+
+			string connectorType = NormalizeConnectorType(configuration.ConnectorType);
+
+			if (connectorType == ConnectorTypes.AzureDevOps) {
+				return new AzureDevOpsWorkItemRepository(
+					configuration.ServerUrl, configuration.AccessToken, configuration.ProjectName, configuration.WorkItemType
+				);
+			}
+
+			if (connectorType == ConnectorTypes.Trello) {
+				return new TrelloWorkItemRepository(configuration.ApiKey, configuration.AccessToken, configuration.ExternalBoardId);
+			}
+
+			if (connectorType == ConnectorTypes.FileSystem) {
+				return new FilebasedWorkItemRepository(configuration.DirectoryPath);
+			}
+
+			return CreateGitHubRepository(configuration);
+		}
+
+		/// <summary>
+		/// Executes the connection test of the given repository (throws, if the connection fails).
+		/// </summary>
+		private static void TestRepository(IWorkItemRepository repository) {
+
+			GitHubIssuesWorkItemRepository gitHubRepository = repository as GitHubIssuesWorkItemRepository;
+
+			if (gitHubRepository != null) {
+				gitHubRepository.TestConnection();
+				return;
+			}
+
+			AzureDevOpsWorkItemRepository azureDevOpsRepository = repository as AzureDevOpsWorkItemRepository;
+
+			if (azureDevOpsRepository != null) {
+				azureDevOpsRepository.TestConnection();
+				return;
+			}
+
+			TrelloWorkItemRepository trelloRepository = repository as TrelloWorkItemRepository;
+
+			if (trelloRepository != null) {
+				trelloRepository.TestConnection();
+				return;
+			}
+
+			FilebasedWorkItemRepository fileRepository = repository as FilebasedWorkItemRepository;
+
+			if (fileRepository != null) {
+				fileRepository.TestConnection();
+				return;
+			}
+
+			repository.CountAll();
+		}
+
+		private static GitHubIssuesWorkItemRepository CreateGitHubRepository(ConnectorConfiguration configuration) {
+
+			string accessToken = null;
+
+			if (!string.IsNullOrEmpty(configuration.AccessToken)) {
+				accessToken = configuration.AccessToken;
+			}
+
+			return new GitHubIssuesWorkItemRepository(
+				configuration.Owner, configuration.RepositoryName, accessToken, configuration.MaxIssues
+			);
+		}
+
+		private static string GetLastUrlSegment(Uri uri) {
+
+			string[] segments = uri.AbsolutePath.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+
+			if (segments.Length == 0) {
+				return uri.Host;
+			}
+
+			return segments[segments.Length - 1];
+		}
+
+		/// <summary>
+		/// Builds a route-safe board id like 'github-owner-repo'.
+		/// </summary>
+		private static string BuildBoardId(string seed) {
+
+			StringBuilder builder = new StringBuilder();
+
+			foreach (char character in seed.ToLowerInvariant()) {
+
+				if ((character >= 'a' && character <= 'z') || char.IsDigit(character) || character == '-' || character == '_') {
+					builder.Append(character);
+				}
+				else {
+					builder.Append('-');
+				}
+
+			}
+
+			return builder.ToString().Trim('-');
+		}
+
+		private static string Trim(string value) {
+
+			if (value == null) {
+				return string.Empty;
+			}
+
+			return value.Trim();
+		}
+
+	}
 
 }

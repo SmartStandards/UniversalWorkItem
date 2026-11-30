@@ -929,16 +929,49 @@
 		});
 	}
 	// src/configurationDialog.ts
-	function createNewConfiguration() {
+	var connectorTypeInfos = [
+		{
+			type: "GitHubIssues",
+			label: "GitHub Issues",
+			systemName: "GitHub"
+		},
+		{
+			type: "AzureDevOps",
+			label: "Azure DevOps",
+			systemName: "Azure DevOps"
+		},
+		{
+			type: "Trello",
+			label: "Trello",
+			systemName: "Trello"
+		},
+		{
+			type: "FileSystem",
+			label: "File system (JSON files)",
+			systemName: "the file system"
+		}
+	];
+	function getConnectorTypeInfo(type) {
+		for (const info of connectorTypeInfos) if (info.type === type) return info;
+		return connectorTypeInfos[0];
+	}
+	function createNewConfiguration(connectorType) {
 		return {
 			boardId: "",
 			title: "",
-			connectorType: "GitHubIssues",
+			connectorType,
 			owner: "",
 			repositoryName: "",
+			serverUrl: "",
+			projectName: "",
+			workItemType: "",
+			externalBoardId: "",
+			directoryPath: "",
 			accessToken: "",
 			hasAccessToken: false,
 			removeAccessToken: false,
+			apiKey: "",
+			hasApiKey: false,
 			isReadOnly: false,
 			maxIssues: 500
 		};
@@ -967,6 +1000,35 @@
 		input.type = type;
 		input.value = value;
 		return input;
+	}
+	function createSecretInput(isStored, emptyPlaceholder) {
+		const input = createTextInput("", "password");
+		input.autocomplete = "off";
+		input.placeholder = isStored ? "•••••• stored - leave empty to keep" : emptyPlaceholder;
+		return input;
+	}
+	function createCheckbox(checked, text) {
+		const input = createElement("input", "");
+		input.type = "checkbox";
+		input.checked = checked;
+		const row = createElement("label", "config-checkbox");
+		row.appendChild(input);
+		row.appendChild(document.createTextNode(" " + text));
+		return {
+			row,
+			input
+		};
+	}
+	/**
+	* Returns a short description of the connected source (for the list of boards).
+	*/
+	function describeSource(configuration) {
+		switch (configuration.connectorType) {
+			case "AzureDevOps": return configuration.serverUrl + "/" + configuration.projectName;
+			case "Trello": return "board " + configuration.externalBoardId;
+			case "FileSystem": return configuration.directoryPath;
+			default: return configuration.owner + "/" + configuration.repositoryName;
+		}
 	}
 	/**
 	* Opens the connector configuration (list of connector boards + editor).
@@ -1003,46 +1065,111 @@
 			};
 			const renderEditor = (configuration) => {
 				const isNew = configuration.boardId === "";
+				const info = getConnectorTypeInfo(configuration.connectorType);
+				const typeSelect = createElement("select", "editor-input");
+				for (const candidate of connectorTypeInfos) {
+					const option = document.createElement("option");
+					option.value = candidate.type;
+					option.textContent = candidate.label;
+					option.selected = candidate.type === info.type;
+					typeSelect.appendChild(option);
+				}
+				typeSelect.disabled = !isNew;
+				typeSelect.addEventListener("change", () => {
+					setStatus("", false);
+					renderEditor(createNewConfiguration(typeSelect.value));
+				});
+				const titleInput = createTextInput(configuration.title);
+				const readOnly = createCheckbox(configuration.isReadOnly, "read-only board (no changes are written to " + info.systemName + ")");
+				const removeToken = createCheckbox(false, "remove the stored token");
 				const ownerInput = createTextInput(configuration.owner);
 				ownerInput.placeholder = "e.g. SmartStandards";
-				ownerInput.required = true;
 				const repositoryInput = createTextInput(configuration.repositoryName);
 				repositoryInput.placeholder = "e.g. UniversalWorkItem.Contract";
-				repositoryInput.required = true;
-				const titleInput = createTextInput(configuration.title);
-				titleInput.placeholder = "default: GitHub: owner/repository";
-				const tokenInput = createTextInput("", "password");
-				tokenInput.autocomplete = "off";
-				tokenInput.placeholder = configuration.hasAccessToken ? "•••••• stored - leave empty to keep" : "ghp_... / github_pat_... (empty = anonymous, public repos only)";
+				const serverUrlInput = createTextInput(configuration.serverUrl, "url");
+				serverUrlInput.placeholder = "https://dev.azure.com/MyOrg";
+				const projectInput = createTextInput(configuration.projectName);
+				projectInput.placeholder = "e.g. MyProject";
+				const workItemTypeInput = createTextInput(configuration.workItemType);
+				workItemTypeInput.placeholder = "default: Task";
+				const trelloBoardInput = createTextInput(configuration.externalBoardId);
+				trelloBoardInput.placeholder = "https://trello.com/b/AbCdEf12/... or the short link";
+				const directoryInput = createTextInput(configuration.directoryPath);
+				directoryInput.placeholder = "e.g. C:\\Boards\\MyBoard or %LOCALAPPDATA%\\UWIboard\\MyBoard";
+				const apiKeyInput = createSecretInput(configuration.hasApiKey, "API key of your Trello Power-Up");
 				const maxIssuesInput = createTextInput(String(configuration.maxIssues), "number");
 				maxIssuesInput.min = "1";
 				maxIssuesInput.max = "5000";
-				const readOnlyInput = createElement("input", "");
-				readOnlyInput.type = "checkbox";
-				readOnlyInput.checked = configuration.isReadOnly;
-				const readOnlyRow = createElement("label", "config-checkbox");
-				readOnlyRow.appendChild(readOnlyInput);
-				readOnlyRow.appendChild(document.createTextNode(" read-only board (no changes are written to GitHub)"));
-				const removeTokenInput = createElement("input", "");
-				removeTokenInput.type = "checkbox";
-				const removeTokenRow = createElement("label", "config-checkbox");
-				removeTokenRow.appendChild(removeTokenInput);
-				removeTokenRow.appendChild(document.createTextNode(" remove the stored token"));
+				let tokenPlaceholder = "";
+				let requiredInputs = [];
+				const rows = [];
+				rows.push(createElement("div", "config-section-title editor-row-wide", isNew ? "New " + info.label + " board" : "Board '" + configuration.boardId + "'"));
+				rows.push(createRow("Connector type", typeSelect, void 0, true));
+				switch (info.type) {
+					case "AzureDevOps":
+						titleInput.placeholder = "default: Azure DevOps: project";
+						tokenPlaceholder = "Azure DevOps PAT (required)";
+						requiredInputs = [serverUrlInput, projectInput];
+						rows.push(createRow("Organization url", serverUrlInput, void 0, true));
+						rows.push(createRow("Project", projectInput));
+						rows.push(createRow("Type of new work items", workItemTypeInput));
+						break;
+					case "Trello":
+						titleInput.placeholder = "default: Trello: board";
+						tokenPlaceholder = "Trello token (required)";
+						requiredInputs = [trelloBoardInput];
+						rows.push(createRow("Trello board", trelloBoardInput, "Board url, short link or id.", true));
+						rows.push(createRow("API key", apiKeyInput, "From https://trello.com/power-ups/admin (API key of your Power-Up). Stored encrypted, never sent back to the browser.", true));
+						break;
+					case "FileSystem":
+						titleInput.placeholder = "default: Files: directory name";
+						requiredInputs = [directoryInput];
+						rows.push(createRow("Directory (on the server)", directoryInput, "Every card is stored as JSON file in this directory; it is created if it does not exist.", true));
+						break;
+					default:
+						titleInput.placeholder = "default: GitHub: owner/repository";
+						tokenPlaceholder = "ghp_... / github_pat_... (empty = anonymous, public repos only)";
+						requiredInputs = [ownerInput, repositoryInput];
+						rows.push(createRow("Owner (user / organization)", ownerInput));
+						rows.push(createRow("Repository", repositoryInput));
+				}
+				for (const input of requiredInputs) input.required = true;
+				const tokenInput = createSecretInput(configuration.hasAccessToken, tokenPlaceholder);
+				rows.push(createRow("Title", titleInput, void 0, true));
+				if (info.type === "GitHubIssues") {
+					rows.push(createRow("Personal access token", tokenInput, "Fine-grained PAT with 'Issues: Read' (or 'Read and write' for editing). Stored encrypted on the server, never sent back to the browser.", true));
+					rows.push(createRow("Max. issues", maxIssuesInput));
+				} else if (info.type === "AzureDevOps") rows.push(createRow("Personal access token", tokenInput, "PAT with scope 'Work Items: Read' (or 'Read & write' for editing). Stored encrypted on the server, never sent back to the browser.", true));
+				else if (info.type === "Trello") rows.push(createRow("Token", tokenInput, "User token authorized for the API key (scope 'read' or 'read,write'). Stored encrypted on the server.", true));
+				rows.push(readOnly.row);
+				if (configuration.hasAccessToken && info.type === "GitHubIssues") rows.push(removeToken.row);
 				const collect = () => ({
 					boardId: configuration.boardId,
 					title: titleInput.value.trim(),
-					connectorType: "GitHubIssues",
+					connectorType: info.type,
 					owner: ownerInput.value.trim(),
 					repositoryName: repositoryInput.value.trim(),
+					serverUrl: serverUrlInput.value.trim(),
+					projectName: projectInput.value.trim(),
+					workItemType: workItemTypeInput.value.trim(),
+					externalBoardId: trelloBoardInput.value.trim(),
+					directoryPath: directoryInput.value.trim(),
 					accessToken: tokenInput.value.trim(),
 					hasAccessToken: configuration.hasAccessToken,
-					removeAccessToken: removeTokenInput.checked,
-					isReadOnly: readOnlyInput.checked,
+					removeAccessToken: removeToken.input.checked,
+					apiKey: apiKeyInput.value.trim(),
+					hasApiKey: configuration.hasApiKey,
+					isReadOnly: readOnly.input.checked,
 					maxIssues: Number(maxIssuesInput.value) || 500
 				});
+				const validate = () => {
+					for (const input of requiredInputs) if (!input.reportValidity()) return false;
+					return true;
+				};
 				const actions = createElement("div", "config-actions editor-row-wide");
 				const testButton = createButton("Test connection", "button button-secondary", async () => {
-					setStatus("Connecting to GitHub...", false);
+					if (!validate()) return;
+					setStatus("Connecting to " + info.systemName + "...", false);
 					try {
 						const message = await testConnectorConfiguration(collect());
 						if (message === "") setStatus("✔ Connection successful.", false);
@@ -1052,7 +1179,7 @@
 					}
 				});
 				const saveButton = createButton(isNew ? "Add board" : "Save", "button", async () => {
-					if (!ownerInput.reportValidity() || !repositoryInput.reportValidity()) return;
+					if (!validate()) return;
 					setStatus("Saving...", false);
 					try {
 						const boardId = await saveConnectorConfiguration(collect());
@@ -1067,7 +1194,7 @@
 				actions.appendChild(testButton);
 				actions.appendChild(saveButton);
 				if (!isNew) actions.appendChild(createButton("Delete", "button button-danger", async () => {
-					if (!window.confirm("Remove the board '" + configuration.boardId + "' (GitHub is not affected)?")) return;
+					if (!window.confirm("Remove the board '" + configuration.boardId + "' (" + info.systemName + " is not affected)?")) return;
 					try {
 						await deleteConnectorConfiguration(configuration.boardId);
 						changed = true;
@@ -1078,7 +1205,8 @@
 						setStatus(error instanceof Error ? error.message : String(error), true);
 					}
 				}));
-				editor.replaceChildren(createElement("div", "config-section-title editor-row-wide", isNew ? "New GitHub Issues board" : "Board '" + configuration.boardId + "'"), createRow("Owner (user / organization)", ownerInput), createRow("Repository", repositoryInput), createRow("Title", titleInput, void 0, true), createRow("Personal access token", tokenInput, "Fine-grained PAT with 'Issues: Read' (or 'Read and write' for editing). Stored encrypted on the server, never sent back to the browser.", true), createRow("Max. issues", maxIssuesInput), readOnlyRow, configuration.hasAccessToken ? removeTokenRow : createElement("span", ""), actions);
+				rows.push(actions);
+				editor.replaceChildren(...rows);
 			};
 			const reloadList = async (selectBoardId) => {
 				const configurations = await getConnectorConfigurations();
@@ -1091,25 +1219,26 @@
 						setStatus("", false);
 						renderEditor(configuration);
 					});
+					const info = getConnectorTypeInfo(configuration.connectorType);
 					item.appendChild(createElement("span", "config-list-title", configuration.title));
-					item.appendChild(createElement("span", "config-list-detail", configuration.owner + "/" + configuration.repositoryName + (configuration.hasAccessToken ? " · 🔑" : "")));
+					item.appendChild(createElement("span", "config-list-detail", info.label + " · " + describeSource(configuration) + (configuration.hasAccessToken ? " · 🔑" : "")));
 					if (configuration.boardId === selectBoardId) {
 						item.classList.add("active");
 						selected = configuration;
 					}
 					list.appendChild(item);
 				}
-				const addItem = createButton("+ Add GitHub Issues board", "config-list-item config-list-add", () => {
+				const addItem = createButton("+ Add board", "config-list-item config-list-add", () => {
 					list.querySelectorAll(".config-list-item").forEach((element) => element.classList.remove("active"));
 					addItem.classList.add("active");
 					setStatus("", false);
-					renderEditor(createNewConfiguration());
+					renderEditor(createNewConfiguration("GitHubIssues"));
 				});
 				list.appendChild(addItem);
 				if (selected !== null) renderEditor(selected);
 				else {
 					addItem.classList.add("active");
-					renderEditor(createNewConfiguration());
+					renderEditor(createNewConfiguration("GitHubIssues"));
 				}
 			};
 			dialog.addEventListener("close", () => {

@@ -5,17 +5,29 @@ const managementServiceUrl = "boardApi/management/";
 const configurationServiceUrl = "boardApi/configuration/";
 
 /**
- * Connector configuration as exchanged with IConnectorConfigurationService (the access token is write-only).
+ * The connector types supported by the configuration UI (see ConnectorTypes on the server).
+ */
+export type ConnectorType = "GitHubIssues" | "AzureDevOps" | "Trello" | "FileSystem";
+
+/**
+ * Connector configuration as exchanged with IConnectorConfigurationService (access token and api key are write-only).
  */
 export interface ConnectorConfiguration {
   boardId: string;
   title: string;
-  connectorType: string;
+  connectorType: ConnectorType;
   owner: string;
   repositoryName: string;
+  serverUrl: string;
+  projectName: string;
+  workItemType: string;
+  externalBoardId: string;
+  directoryPath: string;
   accessToken: string;
   hasAccessToken: boolean;
   removeAccessToken: boolean;
+  apiKey: string;
+  hasApiKey: boolean;
   isReadOnly: boolean;
   maxIssues: number;
 }

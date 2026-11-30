@@ -6,6 +6,9 @@ namespace Collaboration.WorkTracking.Boards {
   public static class ConnectorTypes {
 
     public const string GitHubIssues = "GitHubIssues";
+    public const string AzureDevOps = "AzureDevOps";
+    public const string Trello = "Trello";
+    public const string FileSystem = "FileSystem";
 
   }
 
@@ -22,6 +25,84 @@ namespace Collaboration.WorkTracking.Boards {
     private string _AccessToken = string.Empty;
     private bool _IsReadOnly = false;
     private int _MaxIssues = 500;
+    private string _ServerUrl = string.Empty;
+    private string _ProjectName = string.Empty;
+    private string _WorkItemType = string.Empty;
+    private string _ExternalBoardId = string.Empty;
+    private string _ApiKey = string.Empty;
+    private string _DirectoryPath = string.Empty;
+
+    /// <summary>
+    /// AzureDevOps: the organization url (e.g. 'https://dev.azure.com/MyOrg').
+    /// </summary>
+    public string ServerUrl {
+      get {
+        return _ServerUrl;
+      }
+      set {
+        _ServerUrl = value;
+      }
+    }
+
+    /// <summary>
+    /// AzureDevOps: the team project.
+    /// </summary>
+    public string ProjectName {
+      get {
+        return _ProjectName;
+      }
+      set {
+        _ProjectName = value;
+      }
+    }
+
+    /// <summary>
+    /// AzureDevOps: the work item type used for new cards (e.g. 'Task').
+    /// </summary>
+    public string WorkItemType {
+      get {
+        return _WorkItemType;
+      }
+      set {
+        _WorkItemType = value;
+      }
+    }
+
+    /// <summary>
+    /// Trello: the id or short link of the Trello board.
+    /// </summary>
+    public string ExternalBoardId {
+      get {
+        return _ExternalBoardId;
+      }
+      set {
+        _ExternalBoardId = value;
+      }
+    }
+
+    /// <summary>
+    /// Trello: the (public) API key of the Power-Up / application. The token is stored in 'AccessToken'.
+    /// </summary>
+    public string ApiKey {
+      get {
+        return _ApiKey;
+      }
+      set {
+        _ApiKey = value;
+      }
+    }
+
+    /// <summary>
+    /// FileSystem: the directory containing the card files.
+    /// </summary>
+    public string DirectoryPath {
+      get {
+        return _DirectoryPath;
+      }
+      set {
+        _DirectoryPath = value;
+      }
+    }
 
     public string BoardId {
       get {
@@ -75,7 +156,7 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     /// <summary>
-    /// The secret (e.g. GitHub PAT). Never returned to the UI.
+    /// The secret (GitHub PAT, Azure DevOps PAT or Trello token). Never returned to the UI.
     /// </summary>
     public string AccessToken {
       get {
@@ -125,6 +206,79 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _RemoveAccessToken = false;
     private bool _IsReadOnly = false;
     private int _MaxIssues = 500;
+    private string _ServerUrl = string.Empty;
+    private string _ProjectName = string.Empty;
+    private string _WorkItemType = string.Empty;
+    private string _ExternalBoardId = string.Empty;
+    private string _ApiKey = string.Empty;
+    private bool _HasApiKey = false;
+    private string _DirectoryPath = string.Empty;
+
+    /// <summary>
+    /// Read-only information: true, if an API key is stored (the key itself is write-only like the token).
+    /// </summary>
+    public bool HasApiKey {
+      get {
+        return _HasApiKey;
+      }
+      set {
+        _HasApiKey = value;
+      }
+    }
+
+    public string ServerUrl {
+      get {
+        return _ServerUrl;
+      }
+      set {
+        _ServerUrl = value;
+      }
+    }
+
+    public string ProjectName {
+      get {
+        return _ProjectName;
+      }
+      set {
+        _ProjectName = value;
+      }
+    }
+
+    public string WorkItemType {
+      get {
+        return _WorkItemType;
+      }
+      set {
+        _WorkItemType = value;
+      }
+    }
+
+    public string ExternalBoardId {
+      get {
+        return _ExternalBoardId;
+      }
+      set {
+        _ExternalBoardId = value;
+      }
+    }
+
+    public string ApiKey {
+      get {
+        return _ApiKey;
+      }
+      set {
+        _ApiKey = value;
+      }
+    }
+
+    public string DirectoryPath {
+      get {
+        return _DirectoryPath;
+      }
+      set {
+        _DirectoryPath = value;
+      }
+    }
 
     /// <summary>
     /// Identifier of the board; empty = derived from the connector settings (new configuration).

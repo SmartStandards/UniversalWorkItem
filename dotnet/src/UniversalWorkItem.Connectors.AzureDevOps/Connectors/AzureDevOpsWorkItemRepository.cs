@@ -13,7 +13,7 @@ using System.Text;
 
 namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
-  public sealed class AzureDevOpsWorkItemRepository : IWorkItemRepository {
+  public sealed class AzureDevOpsWorkItemRepository : IWorkItemRepository, IDisposable {
 
     public static class KnownWorkItemTypes {
       public const string Epic = "AzureDevOps.Epic";
@@ -46,6 +46,8 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     private const string _AdoFieldAssignedTo = "System.AssignedTo";
     private const string _AdoFieldCreatedDate = "System.CreatedDate";
     private const string _AdoFieldChangedDate = "System.ChangedDate";
+    private const int _MaxWiqlResults = 20000;
+    private const int _MaxBatchIds = 200;
     private const string _AdoFieldCreatedBy = "System.CreatedBy";
     private const string _AdoFieldChangedBy = "System.ChangedBy";
     private const string _AdoFieldStackRank = "Microsoft.VSTS.Common.StackRank";
@@ -58,6 +60,27 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       { "Suspended", "Removed" },
       { "Done", "Closed" },
       { "Discontinued", "Removed" }
+    };
+
+    /// <summary>
+    /// Maps the well-known Azure DevOps process states (Agile, Scrum, CMMI, Basic) to the universal root states.
+    /// </summary>
+    private static readonly Dictionary<string, string> _AdoStateToRootStateMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+      { "New", "New" },
+      { "Proposed", "New" },
+      { "To Do", "New" },
+      { "Approved", "New" },
+      { "Active", "Working" },
+      { "Committed", "Working" },
+      { "In Progress", "Working" },
+      { "Doing", "Working" },
+      { "Open", "Working" },
+      { "Resolved", "Working" },
+      { "Closed", "Done" },
+      { "Done", "Done" },
+      { "Completed", "Done" },
+      { "Removed", "Discontinued" },
+      { "Cut", "Discontinued" }
     };
 
     private static readonly HashSet<string> _MappedAdoFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -124,6 +147,37 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       return trimmed;
     }
 
+    /// <summary>
+    /// Verifies the connection (organization url, PAT and project) by loading the project.
+    /// Throws an InvalidOperationException containing the reason if the connection fails.
+    /// </summary>
+    public void TestConnection() {
+
+      string projectName = _Project;
+      int separatorIndex = projectName.IndexOf('/');
+
+      if (separatorIndex >= 0) {
+        projectName = projectName.Substring(0, separatorIndex);
+      }
+
+      if (string.IsNullOrWhiteSpace(projectName)) {
+        throw new InvalidOperationException("The Azure DevOps project must be specified.");
+      }
+
+      string url = _Client.BuildOrgApiUrl("projects/" + Uri.EscapeDataString(projectName) + "?api-version=7.1");
+
+      _Client.GetJson(url);
+    }
+
+    /// <summary>
+    /// Releases the underlying HTTP client.
+    /// </summary>
+    public void Dispose() {
+
+      _Client.Dispose();
+
+    }
+
     // ------------------------------------------------------------
     // IRepository members
     // ------------------------------------------------------------
@@ -174,7 +228,10 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       string whereClause = string.Join(joinOp, fragments);
 
       if (string.IsNullOrEmpty(whereClause)) {
-        whereClause = "1 = 1";
+        whereClause = "[System.Id] > 0";
+      }
+      else {
+        whereClause = "(" + whereClause + ")";
       }
 
       // Project scope
@@ -203,15 +260,27 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         }
       }
 
-      // LIMIT via $top (include skip, we will drop first 'skip' locally)
-      int top = limit + skip;
+      // WIQL supports neither 'TOP' nor sub-queries - the limit is passed via the '$top' url parameter (see BuildWiqlUrl)
+      string wiql = "SELECT [System.Id] FROM WorkItems WHERE " + whereClause + proj + orderClause;
+
+      return wiql;
+    }
+
+    /// <summary>
+    /// Builds the url of the WIQL endpoint including the '$top' limit
+    /// (Azure DevOps rejects queries returning more than 20000 work items).
+    /// </summary>
+    private string BuildWiqlUrl(int top) {
+
       if (top <= 0) {
         top = 200;
       }
 
-      string wiql = "SELECT [System.Id] FROM WorkItems WHERE " + whereClause + proj + orderClause;
-      string wrapped = "SELECT TOP " + top.ToString(CultureInfo.InvariantCulture) + " [System.Id] FROM (" + wiql + ")";
-      return wrapped;
+      if (top > _MaxWiqlResults) {
+        top = _MaxWiqlResults;
+      }
+
+      return _Client.BuildProjectApiUrl(_Project, "wit/wiql?$top=" + top.ToString(CultureInfo.InvariantCulture) + "&api-version=7.1");
     }
 
     /// <summary>
@@ -387,7 +456,8 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         string wiql = BuildWiql(filter, sortedBy, limit, skip);
         DevLogger.LogTrace(0, 99999, "WIQL: " + wiql);
 
-        string url = _Client.BuildProjectApiUrl(_Project, "wit/wiql?api-version=7.1-preview.2");
+        // include skip, the first 'skip' items are dropped locally
+        string url = this.BuildWiqlUrl(limit + skip);
         JObject wiqlBody = new JObject {
           ["query"] = wiql
         };
@@ -398,8 +468,11 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
           return new WorkItem[0];
         }
 
-        // Apply skip
+        // Apply skip / limit
         int[] sliced = ids.Skip(skip).ToArray();
+        if (limit > 0 && sliced.Length > limit) {
+          sliced = sliced.Take(limit).ToArray();
+        }
         if (sliced.Length == 0) {
           return new WorkItem[0];
         }
@@ -450,16 +523,29 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         return new WorkItem[0];
       }
 
-      string url = _Client.BuildOrgApiUrl("wit/workitemsbatch?api-version=7.1-preview.1");
-      JObject body = new JObject {
-        ["ids"] = new JArray(ids),
-        ["$expand"] = "Relations"
-      };
+      string url = _Client.BuildOrgApiUrl("wit/workitemsbatch?api-version=7.1");
+      List<WorkItem> items = new List<WorkItem>();
 
-      JObject result = _Client.PostJson(url, body);
-      JArray value = (JArray)result["value"];
-      WorkItem[] items = value.Select(v => FromAdoWorkItem((JObject)v)).ToArray();
-      return items;
+      // the batch endpoint accepts at most 200 ids per request
+      for (int offset = 0; offset < ids.Length; offset += _MaxBatchIds) {
+
+        int[] chunk = ids.Skip(offset).Take(_MaxBatchIds).ToArray();
+
+        JObject body = new JObject {
+          ["ids"] = new JArray(chunk),
+          ["$expand"] = "Relations"
+        };
+
+        JObject result = _Client.PostJson(url, body);
+        JArray value = (JArray)result["value"];
+
+        foreach (JToken token in value) {
+          items.Add(FromAdoWorkItem((JObject)token));
+        }
+
+      }
+
+      return items.ToArray();
     }
 
     /// <summary>
@@ -497,8 +583,8 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// Counts by filter using WIQL.
     /// </summary>
     public int Count(ExpressionTree filter) {
-      string wiql = BuildWiql(filter, new string[] { }, 200000, 0);
-      string url = _Client.BuildProjectApiUrl(_Project, "wit/wiql?api-version=7.1-preview.2");
+      string wiql = BuildWiql(filter, new string[] { }, _MaxWiqlResults, 0);
+      string url = this.BuildWiqlUrl(_MaxWiqlResults);
       JObject wiqlBody = new JObject {
         ["query"] = wiql
       };
@@ -540,7 +626,10 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// For ADO we simply return the persisted current state as dictionary.
     /// </summary>
     public Dictionary<string, object> AddOrUpdateEntityFields(Dictionary<string, object> fields) {
-      WorkItem entity = DictionaryToEntity(fields);
+      WorkItem entity = this.TryLoadAndApplyFields(fields);
+      if (entity == null) {
+        entity = DictionaryToEntity(fields);
+      }
       WorkItem updated = AddOrUpdateEntity(entity);
       if (updated == null) {
         return null;
@@ -582,7 +671,10 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// </summary>
     public Dictionary<string, object> TryUpdateEntityFields(Dictionary<string, object> fields) {
       try {
-        WorkItem entity = DictionaryToEntity(fields);
+        WorkItem entity = this.TryLoadAndApplyFields(fields);
+        if (entity == null) {
+          return null;
+        }
         WorkItem updated = TryUpdateEntity(entity);
         if (updated == null) {
           return null;
@@ -693,6 +785,61 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       }
 
       return deleted.ToArray();
+    }
+
+    /// <summary>
+    /// Loads the existing work item addressed by the key fields ('Origin', 'OriginRelatedId') and applies the
+    /// given fields onto it, so that a partial update does not reset the fields which were not given.
+    /// Returns null if the key is missing or the work item does not exist.
+    /// </summary>
+    private WorkItem TryLoadAndApplyFields(Dictionary<string, object> fields) {
+
+      if (fields == null) {
+        throw new ArgumentNullException(nameof(fields));
+      }
+
+      string id = string.Empty;
+
+      foreach (KeyValuePair<string, object> field in fields) {
+        if (string.Equals(field.Key, nameof(WorkItem.OriginRelatedId), StringComparison.OrdinalIgnoreCase) && field.Value != null) {
+          id = Convert.ToString(field.Value, CultureInfo.InvariantCulture);
+        }
+      }
+
+      int numericId;
+
+      if (!int.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out numericId)) {
+        return null;
+      }
+
+      if (!this.ContainsKey(new WorkItemIdentity(_Origin, id))) {
+        return null;
+      }
+
+      WorkItem[] loaded = this.LoadWorkItemsByIds(new int[] { numericId });
+
+      if (loaded.Length == 0 || loaded[0] == null) {
+        return null;
+      }
+
+      WorkItem entity = loaded[0];
+
+      // only the given additional fields are patched (loaded ones like 'System.Reason' must not be written back)
+      entity.AdditionalFields = null;
+
+      foreach (KeyValuePair<string, object> field in fields) {
+
+        if (string.Equals(field.Key, nameof(WorkItem.Origin), StringComparison.OrdinalIgnoreCase)) {
+          continue;
+        }
+
+        entity[field.Key] = field.Value;
+      }
+
+      // linked items were loaded from ADO - re-adding them would duplicate the relations
+      entity.LinkedItems = new LinkedItem[0];
+
+      return entity;
     }
 
     /// <summary>
@@ -859,9 +1006,15 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         string tags = string.Join(";", entity.Tags);
         AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldTags), tags);
       }
+      else if (isUpdate) {
+        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldTags), "");
+      }
 
       if (!string.IsNullOrWhiteSpace(entity.AssignedTo)) {
         AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldAssignedTo), entity.AssignedTo);
+      }
+      else if (isUpdate) {
+        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldAssignedTo), "");
       }
 
       if (!string.IsNullOrWhiteSpace(entity.ProgressState)) {
@@ -1015,11 +1168,46 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         return "New";
       }
 
+      // 'Working.Committed' -> the sub state is the native ADO state
+      int separatorIndex = state.IndexOf('.');
+      if (separatorIndex >= 0) {
+        string subState = state.Substring(separatorIndex + 1).Trim();
+        if (subState.Length > 0) {
+          return subState;
+        }
+        state = state.Substring(0, separatorIndex);
+      }
+
       string mapped;
       if (_StateMap.TryGetValue(state, out mapped)) {
         return mapped;
       }
       return state;
+    }
+
+    /// <summary>
+    /// Maps an ADO process state to the universal shape '{RootState}.{AdoState}' (e.g. 'Working.Committed').
+    /// If the ADO state equals the root state (e.g. 'New', 'Done') only the root state is returned.
+    /// Unknown (custom) states are treated as 'Working'.
+    /// </summary>
+    private static string ConvertAdoStateToModel(string adoState) {
+
+      if (string.IsNullOrWhiteSpace(adoState)) {
+        return "New";
+      }
+
+      string trimmed = adoState.Trim();
+      string rootState;
+
+      if (!_AdoStateToRootStateMap.TryGetValue(trimmed, out rootState)) {
+        rootState = "Working";
+      }
+
+      if (string.Equals(rootState, trimmed, StringComparison.OrdinalIgnoreCase)) {
+        return rootState;
+      }
+
+      return rootState + "." + trimmed;
     }
 
     /// <summary>
@@ -1048,8 +1236,8 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
       e.ConcernArea = ConvertAdoPathToUniversalPath(GetField<string>(fields, _AdoFieldAreaPath, ""), teamProject);
       e.Title = GetField<string>(fields, _AdoFieldTitle, "Untitled");
-      e.ProgressState = GetField<string>(fields, _AdoFieldState, "New");
-      e.BodyContent = GetField<string>(fields, _AdoFieldDescription, "Untitled");
+      e.ProgressState = ConvertAdoStateToModel(GetField<string>(fields, _AdoFieldState, "New"));
+      e.BodyContent = GetField<string>(fields, _AdoFieldDescription, "");
       e.BodyContentMimetype = "text/html";
 
       string tags = GetField<string>(fields, _AdoFieldTags, "");
