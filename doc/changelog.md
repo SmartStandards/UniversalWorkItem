@@ -6,6 +6,12 @@
 
 ## Upcoming Changes
 
+*(none)*
+
+
+
+## v 0.3.0
+released **2026-12-01**, including:
  - **new Feature**: board field schema - additional fields (e.g. Azure DevOps custom fields) can be used as Columns / Sub-columns / Group by (automatic discovery via REST plus optional JSON overlay `FieldSchemaJson`), see `doc/connectors/azure-devops.md`
  - **new Feature**: Azure DevOps settings `AllowFullTextApproximation` and `ClearableFieldNames` are configurable in the connector configuration UI
  - **new Feature**: board filter bar with full-text and field bubbles (AND / OR), evaluated by the connectors via FUSE `ExpressionTree` (Azure DevOps: WIQL)

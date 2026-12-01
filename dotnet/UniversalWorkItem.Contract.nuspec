@@ -2,7 +2,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
   <metadata>
     <id>UniversalWorkItem.Contract</id>
-    <version>0.2.2</version>
+    <version>0.3.0</version>
     <title>UniversalWorkItem.Contract</title>
     <authors>SmartStandards</authors>
     <owners>(public domain)</owners>
@@ -33,14 +33,18 @@
         <dependency id="Newtonsoft.Json" version="13.0.3" />
       </group>
       <group targetFramework="net8.0">
-        <dependency id="FUSE-fx.EntityAnnotations" version="4.1.1" />
-        <dependency id="FUSE-fx.RepositoryContract" version="0.5.2" />
-        <dependency id="Newtonsoft.Json" version="13.0.3" />      
+        <dependency id="FUSE-fx.EntityAnnotations" version="[4.3.0,5.0)" />
+        <dependency id="FUSE-fx.RepositoryContract" version="[3.1.0-customfieldsupport,4.0)" />
+        <dependency id="Newtonsoft.Json" version="[13.0.4,14.0)" />
+        <dependency id="FUSE-fx.ModelDescription" version="[2.1.0,3.0)" />
+        <dependency id="FUSE-fx.ModelReader" version="[0.3.0,2.0)" />
       </group>
        <group targetFramework="net10.0">
-        <dependency id="FUSE-fx.EntityAnnotations" version="4.1.1" />
-        <dependency id="FUSE-fx.RepositoryContract" version="0.5.2" />
-        <dependency id="Newtonsoft.Json" version="13.0.4" /> 
+        <dependency id="FUSE-fx.EntityAnnotations" version="[4.3.0,5.0)" />
+        <dependency id="FUSE-fx.RepositoryContract" version="[3.1.0-customfieldsupport,4.0)" />
+        <dependency id="Newtonsoft.Json" version="[13.0.4,14.0)" />
+        <dependency id="FUSE-fx.ModelDescription" version="[2.1.0,3.0)" />
+        <dependency id="FUSE-fx.ModelReader" version="[0.3.0,2.0)" />
       </group>
     </dependencies>
   </metadata>
