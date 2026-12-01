@@ -2,6 +2,8 @@ import { WorkItem } from "./model";
 import {
   Dimension,
   ViewState,
+  applyColumnOrder,
+  formatDimensionValue,
   getAllStateValues,
   getAllFieldValues,
   getDimensionValue,
@@ -25,6 +27,9 @@ export interface Assignment {
 
 export interface ColumnNode {
   key: string;
+  /** The (raw) column value, e.g. 'Working.Signed-Off'. */
+  value: string;
+  /** The displayed text, e.g. 'Signed-Off'. */
   label: string;
   /** Labels of all levels (for tooltips and collapsed columns). */
   path: string;
@@ -34,6 +39,8 @@ export interface ColumnNode {
   assignments: Assignment[];
   /** Visible child columns (empty = leaf column). */
   children: ColumnNode[];
+  /** The column values of all siblings in display order (used for reordering; null = not reorderable, e.g. areas). */
+  siblingValues: string[] | null;
   collapsed: boolean;
   /** null = no sub-column split possible, otherwise the current state of the merge/split toggle. */
   merged: boolean | null;
@@ -69,6 +76,7 @@ function createNode(
 
   const node: ColumnNode = {
     key: key,
+    value: assignment.value,
     label: label,
     path: path,
     dimension: assignment.dimension,
@@ -76,6 +84,7 @@ function createNode(
     cards: cards,
     assignments: assignments,
     children: [],
+    siblingValues: null,
     collapsed: view.collapsedColumns.has(key),
     merged: null,
     areaExpanded: null
@@ -177,22 +186,27 @@ function buildLevel(context: LevelContext, dimensionIndex: number, parent: Colum
   }
 
   let values: string[];
-  if (dimension === "status" && dimensionIndex === 0) {
+  if (dimension === "statusCategory" && dimensionIndex === 0) {
     values = getAllStateValues(cards);
   } else if (isFieldDimension(dimension) && dimensionIndex === 0) {
     values = getAllFieldValues(cards, dimension);
   } else {
     values = getDistinctValues(cards, dimension);
   }
+  values = applyColumnOrder(context.view, dimension, values);
 
   const keyPrefix = parent === null ? "" : parent.key + "|";
 
-  return values.map((value) => createNode(
-    context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, value,
-    { dimension: dimension, value: value, subtree: false },
-    cards.filter((card) => getDimensionValue(card, dimension) === value),
-    depth, null
-  ));
+  return values.map((value) => {
+    const node = createNode(
+      context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, formatDimensionValue(dimension, value),
+      { dimension: dimension, value: value, subtree: false },
+      cards.filter((card) => getDimensionValue(card, dimension) === value),
+      depth, null
+    );
+    node.siblingValues = values;
+    return node;
+  });
 }
 
 /**

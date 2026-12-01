@@ -1,5 +1,7 @@
 import { WorkItem, getRootState, getSubStateLabel } from "./model";
-import { ViewState, getDimensionValue, getDistinctValues, toggle } from "./viewState";
+import { getCardColor, getClassLabel, getContrastTextColor, getTagColor } from "./catalog";
+import { ViewState, formatDimensionValue, getDimensionValue, getDistinctValues, getStateColorKey, moveColumn, toggle } from "./viewState";
+import { showContextMenu } from "./contextMenu";
 import {
   Assignment,
   ColumnNode,
@@ -30,6 +32,33 @@ export interface BoardCallbacks {
   onCardDropped: ((card: WorkItem, target: DropTarget) => void) | null;
   /** Opens the card (editor). */
   onCardOpened: (card: WorkItem) => void;
+  /** A tag within a card was clicked (e.g. adds a tag filter); undefined = tags are not clickable. */
+  onTagClicked?: (tag: string) => void;
+  /** The title of a card was edited inline; undefined = titles are not editable (read-only board). */
+  onTitleChanged?: (card: WorkItem, title: string) => void;
+  /** Right click on a card; 'startTitleEdit' switches the title of this card into the inline editor. */
+  onCardContextMenu?: (card: WorkItem, event: MouseEvent, startTitleEdit: (() => void) | null) => void;
+}
+
+/**
+ * Creates a colored tag element; clickable if 'onClick' is given (the click does not open the card).
+ */
+export function createTagElement(tag: string, onClick: ((tag: string) => void) | undefined): HTMLElement {
+  const color = getTagColor(tag);
+  const element = createElement(onClick === undefined ? "span" : "button", "tag", tag);
+  element.style.background = color;
+  element.style.color = getContrastTextColor(color);
+  if (onClick !== undefined) {
+    (element as HTMLButtonElement).type = "button";
+    element.classList.add("tag-clickable");
+    element.title = "Filter by tag '" + tag + "'";
+    element.addEventListener("click", (event) => {
+      event.stopPropagation();
+      onClick(tag);
+    });
+    element.addEventListener("keydown", (event) => event.stopPropagation());
+  }
+  return element;
 }
 
 interface DropZoneContext {
@@ -228,16 +257,46 @@ function makeDropZone(zone: HTMLElement, cardContainer: HTMLElement, context: Dr
 
 // cards
 
+/**
+ * Creates the identity line of a card, e.g. 'BUG #123' (the id shows the origin as tooltip).
+ */
+export function createCardIdentity(card: WorkItem, className: string): HTMLElement {
+  const identity = createElement("div", className);
+  const classLabel = getClassLabel(card.class);
+  if (classLabel) {
+    identity.appendChild(createElement("span", "card-class", classLabel.toUpperCase() + " "));
+  }
+  const id = createElement("span", "card-id", "#" + card.originRelatedId);
+  id.title = "Origin: " + card.origin + " #" + card.originRelatedId;
+  identity.appendChild(id);
+  return identity;
+}
+
 function createCard(card: WorkItem, callbacks: BoardCallbacks): HTMLElement {
   const rootState = getRootState(card.progressState);
-  const element = createElement("article", "card state-border-" + rootState.toLowerCase());
+  const element = createElement("article", "card");
+  element.style.borderLeftColor = getCardColor(card);
   element.title = "Priority: " + String(card.manualReorderedPriority);
 
-  element.appendChild(createElement("div", "card-title", card.title));
+  element.appendChild(createCardIdentity(card, "card-identity"));
+  const title = createElement("div", "card-title", card.title);
+  element.appendChild(title);
+
+  let startTitleEdit: (() => void) | null = null;
+  const onTitleChanged = callbacks.onTitleChanged;
+  if (onTitleChanged !== undefined) {
+    startTitleEdit = () => beginInlineTitleEdit(card, element, title, onTitleChanged, callbacks.onCardDropped !== null);
+    const begin = startTitleEdit;
+    title.classList.add("card-title-editable");
+    title.title = "Click to edit the title";
+    title.addEventListener("click", (event) => {
+      event.stopPropagation();
+      begin();
+    });
+  }
 
   const meta = createElement("div", "card-meta");
   meta.appendChild(createElement("span", "state-badge state-" + rootState.toLowerCase(), getSubStateLabel(card.progressState)));
-  meta.appendChild(createElement("span", "card-id", card.origin + " #" + card.originRelatedId));
   element.appendChild(meta);
 
   element.appendChild(createElement("div", "card-area", card.concernArea || "/"));
@@ -249,7 +308,7 @@ function createCard(card: WorkItem, callbacks: BoardCallbacks): HTMLElement {
   if (card.tags && card.tags.length > 0) {
     const tags = createElement("div", "card-tags");
     for (const tag of card.tags) {
-      tags.appendChild(createElement("span", "tag", tag));
+      tags.appendChild(createTagElement(tag, callbacks.onTagClicked));
     }
     element.appendChild(tags);
   }
@@ -257,11 +316,29 @@ function createCard(card: WorkItem, callbacks: BoardCallbacks): HTMLElement {
   element.tabIndex = 0;
   element.addEventListener("click", () => callbacks.onCardOpened(card));
   element.addEventListener("keydown", (event) => {
+    if (event.target !== element) {
+      return;
+    }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       callbacks.onCardOpened(card);
+    } else if (event.key === "F2" && startTitleEdit !== null) {
+      event.preventDefault();
+      startTitleEdit();
     }
   });
+
+  const onCardContextMenu = callbacks.onCardContextMenu;
+  if (onCardContextMenu !== undefined) {
+    element.addEventListener("contextmenu", (event) => {
+      if (element.classList.contains("editing")) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      onCardContextMenu(card, event, startTitleEdit);
+    });
+  }
 
   if (callbacks.onCardDropped !== null) {
     element.draggable = true;
@@ -286,6 +363,76 @@ function createCard(card: WorkItem, callbacks: BoardCallbacks): HTMLElement {
   return element;
 }
 
+/**
+ * Replaces the title of a card with a (multi-line, wrapping) text area.
+ * Enter / leaving the field commits, Escape cancels, Shift+Enter is ignored (titles are single-line).
+ */
+function beginInlineTitleEdit(
+  card: WorkItem,
+  cardElement: HTMLElement,
+  titleElement: HTMLElement,
+  onTitleChanged: (card: WorkItem, title: string) => void,
+  draggable: boolean
+): void {
+  if (cardElement.classList.contains("editing")) {
+    return;
+  }
+
+  const input = document.createElement("textarea");
+  input.className = "card-title-input";
+  input.value = card.title || "";
+  input.rows = 1;
+  input.setAttribute("aria-label", "Title");
+
+  const autoSize = (): void => {
+    input.style.height = "auto";
+    input.style.height = input.scrollHeight + "px";
+  };
+
+  let finished = false;
+  const finish = (commit: boolean): void => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    cardElement.classList.remove("editing");
+    cardElement.draggable = draggable;
+    const newTitle = input.value.replace(/\s*[\r\n]+\s*/g, " ").trim();
+    if (input.parentElement !== null) {
+      input.parentElement.replaceChild(titleElement, input);
+    }
+    if (commit && newTitle.length > 0 && newTitle !== card.title) {
+      titleElement.textContent = newTitle;
+      onTitleChanged(card, newTitle);
+    }
+    cardElement.focus();
+  };
+
+  input.addEventListener("click", (event) => event.stopPropagation());
+  input.addEventListener("mousedown", (event) => event.stopPropagation());
+  input.addEventListener("contextmenu", (event) => event.stopPropagation());
+  input.addEventListener("input", autoSize);
+  input.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => finish(true));
+
+  cardElement.classList.add("editing");
+  // otherwise text selection with the mouse would start a card drag
+  cardElement.draggable = false;
+  titleElement.parentElement?.replaceChild(input, titleElement);
+  autoSize();
+  input.focus();
+  input.select();
+}
+
 function appendCards(container: HTMLElement, cards: WorkItem[], callbacks: BoardCallbacks): void {
   for (const card of cards) {
     container.appendChild(createCard(card, callbacks));
@@ -308,7 +455,7 @@ function renderWithinColumnGroups(cell: HTMLElement, leaf: ColumnNode, view: Vie
     const section = createElement("section", "group-section");
     const header = createElement("div", collapsed ? "group-header within collapsed" : "group-header within");
     header.appendChild(createElement("span", "group-chevron", collapsed ? "\u25B8" : "\u25BE"));
-    header.appendChild(createElement("span", "group-title", group));
+    header.appendChild(createElement("span", "group-title", formatDimensionValue(view.groupBy, group)));
     header.appendChild(createElement("span", "count-pill", String(groupCards.length)));
     header.addEventListener("click", () => {
       toggle(view.collapsedGroups, groupKey);
@@ -336,8 +483,9 @@ function renderWithinColumnGroups(cell: HTMLElement, leaf: ColumnNode, view: Vie
  */
 function createColumnHeader(node: ColumnNode, column: number, maxDepth: number, view: ViewState, callbacks: BoardCallbacks): HTMLElement {
   const header = createElement("div", node.depth === 0 ? "column-header level-0" : "column-header level-n");
-  if (node.dimension === "status") {
-    header.classList.add("state-header-" + node.label.toLowerCase());
+  const stateKey = getStateColorKey(node.dimension, node.value);
+  if (stateKey !== null) {
+    header.classList.add("state-header-" + stateKey);
   }
   if (node.collapsed) {
     header.classList.add("collapsed");
@@ -364,6 +512,33 @@ function createColumnHeader(node: ColumnNode, column: number, maxDepth: number, 
     callbacks.onViewChanged();
   });
   header.appendChild(title);
+
+  const siblings = node.siblingValues;
+  if (siblings !== null && siblings.length > 1) {
+    header.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const index = siblings.indexOf(node.value);
+      showContextMenu(event.clientX, event.clientY, () => [
+        {
+          label: "Move column to the left",
+          disabled: index <= 0,
+          onClick: () => {
+            moveColumn(view, node.dimension, siblings, node.value, -1);
+            callbacks.onViewChanged();
+          }
+        },
+        {
+          label: "Move column to the right",
+          disabled: index < 0 || index >= siblings.length - 1,
+          onClick: () => {
+            moveColumn(view, node.dimension, siblings, node.value, 1);
+            callbacks.onViewChanged();
+          }
+        }
+      ]);
+    });
+  }
 
   if (node.areaExpanded !== null) {
     let drillTitle = "Show the sub-areas of '" + node.label + "' as separate columns";
@@ -449,11 +624,12 @@ export function renderBoard(host: HTMLElement, cards: WorkItem[], view: ViewStat
       const collapsed = view.collapsedGroups.has(groupKey);
 
       const groupHeader = createElement("div", collapsed ? "group-header cross collapsed" : "group-header cross");
-      if (view.groupBy === "status") {
-        groupHeader.classList.add("state-header-" + group.toLowerCase());
+      const groupStateKey = getStateColorKey(view.groupBy, group);
+      if (groupStateKey !== null) {
+        groupHeader.classList.add("state-header-" + groupStateKey);
       }
       groupHeader.appendChild(createElement("span", "group-chevron", collapsed ? "\u25B8" : "\u25BE"));
-      groupHeader.appendChild(createElement("span", "group-title", group));
+      groupHeader.appendChild(createElement("span", "group-title", formatDimensionValue(view.groupBy, group)));
       groupHeader.appendChild(createElement("span", "count-pill", String(groupCards.length)));
       groupHeader.style.gridColumn = "1 / -1";
       groupHeader.style.gridRow = String(row);
@@ -534,8 +710,9 @@ export function renderMobileBoard(
   leaves.forEach((leaf, index) => {
     const tab = createElement("button", "mobile-tab");
     (tab as HTMLButtonElement).type = "button";
-    if (leaf.dimension === "status") {
-      tab.classList.add("state-header-" + leaf.label.toLowerCase());
+    const leafStateKey = getStateColorKey(leaf.dimension, leaf.value);
+    if (leafStateKey !== null) {
+      tab.classList.add("state-header-" + leafStateKey);
     }
     tab.appendChild(createElement("span", "mobile-tab-title", leaf.path));
     tab.appendChild(createElement("span", "count-pill", String(leaf.cards.length)));
@@ -547,8 +724,8 @@ export function renderMobileBoard(
 
     const page = createElement("section", "mobile-page");
     const header = createElement("div", "column-header level-0 mobile-page-header");
-    if (leaf.dimension === "status") {
-      header.classList.add("state-header-" + leaf.label.toLowerCase());
+    if (leafStateKey !== null) {
+      header.classList.add("state-header-" + leafStateKey);
     }
     header.appendChild(createElement("span", "header-title", leaf.path));
     header.appendChild(createElement("span", "count-pill", String(leaf.cards.length)));

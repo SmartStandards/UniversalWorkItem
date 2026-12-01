@@ -29,8 +29,28 @@ function createButton(text: string, className: string, title: string, onClick: (
 }
 
 /**
+ * A button with a funnel icon (16x16, stroke = currentColor).
+ */
+function createFunnelButton(className: string, title: string, onClick: () => void): HTMLButtonElement {
+  const button = createButton("", className, title, onClick);
+  button.setAttribute("aria-label", title);
+  const svgNamespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNamespace, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "icon");
+  const path = document.createElementNS(svgNamespace, "path");
+  path.setAttribute("d", "M2 3h12l-4.5 5.5V13l-3 1.5V8.5z");
+  svg.appendChild(path);
+  button.appendChild(svg);
+  return button;
+}
+
+/**
  * The filter bar below the toolbar: a full-text input (Enter = new bubble), the filter bubbles
- * (linked with AND / OR, click = enable/disable, x = remove) and a '+' button to add field conditions.
+ * (linked with AND / OR, click = enable/disable, x = remove) and a funnel button to add field conditions.
  */
 export class FilterBar {
   public readonly element = createElement<HTMLElement>("div", "filter-bar");
@@ -41,7 +61,7 @@ export class FilterBar {
 
   private readonly searchInput = createElement<HTMLInputElement>("input", "filter-search");
   private readonly chipContainer = createElement<HTMLElement>("div", "filter-chips");
-  private readonly addButton = createButton("+", "filter-add", "Add a field filter", () => this.toggleAddForm());
+  private readonly addButton = createFunnelButton("filter-add", "Add a field filter", () => this.toggleAddForm());
   private readonly clearButton = createButton("Clear", "filter-clear", "Remove all filters", () => this.setChips([], true));
   private readonly addForm = createElement<HTMLElement>("div", "filter-add-form");
 
@@ -96,6 +116,28 @@ export class FilterBar {
 
   public getChips(): FilterChip[] {
     return this.chips.slice();
+  }
+
+  /**
+   * Adds an AND condition 'Tag contains <tag>' (e.g. after a click on a tag of a card); duplicates are ignored.
+   */
+  public addTagFilter(tag: string): void {
+    const alreadyExists = this.chips.some((chip) => {
+      return chip.kind === "field" && chip.fieldName === "Tags" && chip.operator === "in" && chip.text.toLowerCase() === tag.toLowerCase();
+    });
+    if (alreadyExists) {
+      return;
+    }
+    this.addChip({
+      kind: "field",
+      link: "and",
+      fieldName: "Tags",
+      fieldLabel: "Tag",
+      fieldType: "tags",
+      operator: "in",
+      text: tag,
+      isEnabled: true
+    });
   }
 
   private notify(): void {
@@ -208,8 +250,57 @@ export class FilterBar {
     datalist.id = "filter-values-" + (++filterDatalistSequence);
     valueInput.setAttribute("list", datalist.id);
 
+    // known values (allowed values / catalog) are offered as dropdown ('is one of': multi-select)
+    const valueSelect = createElement<HTMLSelectElement>("select", "filter-input filter-value-select");
+    const freeTextValue = "\u0000free";
+
     const getSelectedField = (): FilterableField | undefined => {
       return this.fields.find((field) => field.fieldName === fieldSelect.value);
+    };
+
+    const isUsingSelect = (): boolean => {
+      const field = getSelectedField();
+      return field !== undefined && field.allowedValues.length > 0 && operatorSelect.value !== "contains" && !valueSelect.hidden;
+    };
+
+    const syncValueControl = (): void => {
+      const field = getSelectedField();
+      const hasValues = field !== undefined && field.allowedValues.length > 0 && operatorSelect.value !== "contains";
+      valueSelect.replaceChildren();
+      valueSelect.multiple = operatorSelect.value === "in";
+      valueSelect.size = valueSelect.multiple ? Math.min(6, (field === undefined ? 0 : field.allowedValues.length) + 1) : 0;
+      if (hasValues && field !== undefined) {
+        for (const allowedValue of field.allowedValues) {
+          const option = document.createElement("option");
+          option.value = allowedValue;
+          option.textContent = allowedValue;
+          valueSelect.appendChild(option);
+        }
+        const freeOption = document.createElement("option");
+        freeOption.value = freeTextValue;
+        freeOption.textContent = "(other value...)";
+        valueSelect.appendChild(freeOption);
+      }
+      valueSelect.hidden = !hasValues;
+      valueInput.hidden = hasValues;
+    };
+
+    valueSelect.addEventListener("change", () => {
+      if (Array.from(valueSelect.selectedOptions).some((option) => option.value === freeTextValue)) {
+        valueSelect.hidden = true;
+        valueInput.hidden = false;
+        valueInput.focus();
+      }
+    });
+
+    const readValueText = (): string => {
+      if (isUsingSelect()) {
+        return Array.from(valueSelect.selectedOptions)
+          .map((option) => option.value)
+          .filter((value) => value !== freeTextValue)
+          .join(", ");
+      }
+      return valueInput.value.trim();
     };
 
     const syncField = (): void => {
@@ -239,6 +330,7 @@ export class FilterBar {
       } else {
         valueInput.placeholder = "value";
       }
+      syncValueControl();
     };
 
     fieldSelect.addEventListener("change", () => {
@@ -249,12 +341,16 @@ export class FilterBar {
 
     const submit = (): void => {
       const field = getSelectedField();
-      const text = valueInput.value.trim();
+      const text = readValueText();
       if (field === undefined) {
         return;
       }
       if (text.length === 0) {
-        valueInput.focus();
+        if (isUsingSelect()) {
+          valueSelect.focus();
+        } else {
+          valueInput.focus();
+        }
         return;
       }
       this.addChip({
@@ -280,12 +376,25 @@ export class FilterBar {
       }
     });
 
+    valueSelect.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submit();
+      } else if (event.key === "Escape") {
+        this.toggleAddForm();
+      }
+    });
+
     const okButton = createButton("Add", "button", "Add the filter", submit);
     const cancelButton = createButton("Cancel", "button button-secondary", "Close", () => this.toggleAddForm());
 
-    this.addForm.replaceChildren(linkSelect, fieldSelect, operatorSelect, valueInput, datalist, okButton, cancelButton);
+    this.addForm.replaceChildren(linkSelect, fieldSelect, operatorSelect, valueSelect, valueInput, datalist, okButton, cancelButton);
     syncField();
     syncOperator();
-    valueInput.focus();
+    if (valueSelect.hidden) {
+      valueInput.focus();
+    } else {
+      valueSelect.focus();
+    }
   }
 }

@@ -1,8 +1,9 @@
 import { invokeUjmw } from "./ujmwClient";
-import { BoardDescriptor, BoardFieldDefinition, FuseExpressionTree, WorkItem } from "./model";
+import { BoardCatalog, BoardDescriptor, BoardFieldDefinition, FuseExpressionTree, WorkItem } from "./model";
 
 const managementServiceUrl = "boardApi/management/";
 const configurationServiceUrl = "boardApi/configuration/";
+const catalogServiceUrl = "boardApi/catalog/";
 
 /**
  * The connector types supported by the configuration UI (see ConnectorTypes on the server).
@@ -38,6 +39,29 @@ export interface ConnectorConfiguration {
   fieldSchemaJson: string;
   /** Fields promoted to 'real' board fields (dropdowns, filters, card details). */
   promotedFieldNames: string[] | null;
+  /** AzureDevOps: the team whose Kanban board columns are offered as field 'TeamBoard.Column' (empty = none). */
+  teamName: string;
+  /** Work item classes (e.g. 'AzureDevOps.Epic') which are never shown on this board. */
+  hiddenWorkItemClasses: string[] | null;
+  /** The meaning of tags on this board (tags without entry are plain tags). */
+  tagSemantics: BoardTagSemantic[] | null;
+}
+
+/** Well-known tag meanings (see BoardTagSemantics on the server). */
+export const TagSemanticKinds = ["Tag", "ConcernArea", "State", "SubState", "HighPriorityIndicator", "LowPriorityIndicator"];
+
+export interface BoardTagSemantic {
+  tag: string;
+  semantic: string;
+  value: string;
+}
+
+/**
+ * AzureDevOps: the teams of the project of the given (unsaved) settings.
+ */
+export async function getTeams(configuration: ConnectorConfiguration): Promise<string[]> {
+  const teams = await invokeUjmw<string[] | null>(configurationServiceUrl, "GetTeams", { configuration: configuration });
+  return teams || [];
 }
 
 export async function getConnectorConfigurations(): Promise<ConnectorConfiguration[]> {
@@ -87,6 +111,13 @@ function getWorkItemServiceUrl(boardId: string): string {
 }
 
 /**
+ * IBoardCatalogService.GetBoardCatalog(): the known areas / persons / tags / work item types and the color rules.
+ */
+export async function getBoardCatalog(boardId: string, refresh: boolean = false): Promise<BoardCatalog | null> {
+  return await invokeUjmw<BoardCatalog | null>(catalogServiceUrl, "GetBoardCatalog", { boardId: boardId, refresh: refresh });
+}
+
+/**
  * IBoardManagementService.GetBoards()
  */
 export async function getBoards(): Promise<BoardDescriptor[]> {
@@ -95,17 +126,24 @@ export async function getBoards(): Promise<BoardDescriptor[]> {
 }
 
 /**
- * IWorkItemRepository.GetEntities() of the given board, ordered by the global priority (DESC).
- * The filter is evaluated by the connector (e.g. translated into WIQL for Azure DevOps); null = all cards.
+ * IWorkItemRepository.GetEntities() of the given board: the newest (or oldest) 'limit' cards by creation date.
+ * The board itself orders the cards by the global priority. The filter is evaluated by the connector
+ * (e.g. translated into WIQL for Azure DevOps); null = all cards.
  */
-export async function getCards(boardId: string, filter: FuseExpressionTree | null = null, limit: number = 1000): Promise<WorkItem[]> {
+export async function getCards(
+  boardId: string, filter: FuseExpressionTree | null = null, limit: number = 10000, newestFirst: boolean = true
+): Promise<WorkItem[]> {
   let effectiveFilter: FuseExpressionTree = { matchAll: true, negate: false, predicates: [], subTree: [] };
   if (filter !== null) {
     effectiveFilter = filter;
   }
+  let sortedBy = ["CreatedTimestamp"];
+  if (newestFirst) {
+    sortedBy = ["^CreatedTimestamp"];
+  }
   const cards = await invokeUjmw<WorkItem[] | null>(getWorkItemServiceUrl(boardId), "GetEntities", {
     filter: effectiveFilter,
-    sortedBy: ["^ManualReorderedPriority"],
+    sortedBy: sortedBy,
     limit: limit,
     skip: 0
   });

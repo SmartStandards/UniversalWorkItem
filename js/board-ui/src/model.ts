@@ -85,7 +85,46 @@ export interface WorkItem {
   manualReorderedPriority: number;
   assignedTo: string;
   tags: string[] | null;
+  /** Work item type, e.g. 'AzureDevOps.Bug'. */
+  class?: string;
+  bodyContent?: string;
+  /** 'text/plain' | 'text/html' | 'text/markdown' (delivered by the connector). */
+  bodyContentMimetype?: string;
   [fieldName: string]: unknown;
+}
+
+/**
+ * A known value of a catalog (area, person, tag, work item type) - see IBoardCatalogService.
+ */
+export interface BoardCatalogEntry {
+  value: string;
+  /** Display text (empty = value). */
+  label: string;
+  /** '#RRGGBB' or empty. */
+  color: string;
+  description: string;
+}
+
+/**
+ * A card color rule: the first matching rule (field / operator / value) wins.
+ */
+export interface BoardColorRule {
+  fieldName: string;
+  /** '=' | 'contains' | 'startsWith' */
+  operator: string;
+  value: string;
+  color: string;
+}
+
+/**
+ * The catalogs of the known values of a board and its color rules (delivered by the backend).
+ */
+export interface BoardCatalog {
+  areas: BoardCatalogEntry[] | null;
+  persons: BoardCatalogEntry[] | null;
+  tags: BoardCatalogEntry[] | null;
+  workItemClasses: BoardCatalogEntry[] | null;
+  cardColorRules: BoardColorRule[] | null;
 }
 
 /**

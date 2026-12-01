@@ -196,6 +196,18 @@ namespace Collaboration.WorkTracking.Connectors {
 		}
 
 		/// <summary>
+		/// Builds a full API url for a team-scoped path (e.g. the Kanban boards of a team).
+		/// </summary>
+		public string BuildTeamApiUrl(string project, string team, string relative) {
+
+			string projectSan = project.Trim().Trim('/').Trim();
+			string teamSan = team.Trim();
+			string relativeSan = relative.TrimStart('/');
+
+			return _BaseUrl + "/" + Uri.EscapeDataString(projectSan) + "/" + Uri.EscapeDataString(teamSan) + "/_apis/" + relativeSan;
+		}
+
+		/// <summary>
 		/// Builds an org-scoped API url.
 		/// </summary>
 		public string BuildOrgApiUrl(string relative) {

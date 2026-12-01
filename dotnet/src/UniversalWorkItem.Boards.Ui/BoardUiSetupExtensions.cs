@@ -37,6 +37,11 @@ namespace Collaboration.WorkTracking.Boards {
     /// </summary>
     public const string ConfigurationRouteSegment = "boardApi/configuration";
 
+    /// <summary>
+    /// Route segment (relative to the mount path) of the UJMW endpoint for <see cref="IBoardCatalogService"/>.
+    /// </summary>
+    public const string CatalogRouteSegment = "boardApi/catalog";
+
     private const string _BoardIdArgumentName = "BoardId";
 
     private const string _ResourcePrefix = "UniversalWorkItem.BoardUi.";
@@ -54,6 +59,7 @@ namespace Collaboration.WorkTracking.Boards {
 
       services.TryAddSingleton<BoardRegistry>();
       services.TryAddSingleton<IBoardManagementService, BoardManagementService>();
+      services.TryAddSingleton<IBoardCatalogService, BoardCatalogService>();
       services.TryAddSingleton<IWorkItemRepository, BoardWorkItemRepositoryFacade>();
 
       // the connector secrets are encrypted at rest (shared key ring for both launch targets)
@@ -77,6 +83,13 @@ namespace Collaboration.WorkTracking.Boards {
         registrar.AddControllerFor<IBoardManagementService>((options) => {
           options.ControllerRoute = routePrefix + ManagementRouteSegment;
           options.ControllerTitle = "Board Management";
+          options.EnableRequestSidechannel = false;
+          options.EnableResponseSidechannel = false;
+        });
+
+        registrar.AddControllerFor<IBoardCatalogService>((options) => {
+          options.ControllerRoute = routePrefix + CatalogRouteSegment;
+          options.ControllerTitle = "Board Catalog";
           options.EnableRequestSidechannel = false;
           options.EnableResponseSidechannel = false;
         });

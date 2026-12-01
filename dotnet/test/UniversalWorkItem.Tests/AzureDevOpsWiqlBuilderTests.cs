@@ -61,7 +61,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       FieldPredicate predicate = new FieldPredicate();
       predicate.FieldName = fieldName;
       predicate.Operator = fuseOperator;
-      predicate.Value = value;
+      predicate.ValueSerialized = Newtonsoft.Json.JsonConvert.SerializeObject(value);
 
       return predicate;
     }
@@ -543,25 +543,35 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     }
 
     [TestMethod]
-    public void JTokenValues_AreNormalized() {
+    public void SerializedArrayValues_AreNormalized() {
 
-      FieldPredicate predicate = Predicate("Title", FieldOperators.In, new JArray("a", "b"));
+      FieldPredicate predicate = Predicate("Title", FieldOperators.In, new string[] { "a", "b" });
 
       Assert.AreEqual("[System.Title] IN ('a', 'b')", Where(predicate));
-      Assert.AreEqual("[System.Title] = 'x'", Where(FieldPredicate.Equal("Title", new JValue("x"))));
 
     }
 
     [TestMethod]
-    public void JsonElementValues_AreNormalized() {
+    public void RawSerializedValues_AreNormalized() {
 
-      using (JsonDocument document = JsonDocument.Parse("[1, 2]")) {
+      FieldPredicate predicate = new FieldPredicate();
+      predicate.FieldName = "OriginRelatedId";
+      predicate.Operator = FieldOperators.In;
+      predicate.ValueSerialized = "[1, 2]";
 
-        FieldPredicate predicate = Predicate("OriginRelatedId", FieldOperators.In, document.RootElement.Clone());
+      Assert.AreEqual("[System.Id] IN (1, 2)", Where(predicate));
 
-        Assert.AreEqual("[System.Id] IN (1, 2)", Where(predicate));
+    }
 
-      }
+    [TestMethod]
+    public void NonJsonSerializedValue_IsTreatedAsText() {
+
+      FieldPredicate predicate = new FieldPredicate();
+      predicate.FieldName = "Title";
+      predicate.Operator = FieldOperators.Equal;
+      predicate.ValueSerialized = "x";
+
+      Assert.AreEqual("[System.Title] = 'x'", Where(predicate));
 
     }
 

@@ -44,6 +44,22 @@
 	// src/boardApi.ts
 	var managementServiceUrl = "boardApi/management/";
 	var configurationServiceUrl = "boardApi/configuration/";
+	var catalogServiceUrl = "boardApi/catalog/";
+	/** Well-known tag meanings (see BoardTagSemantics on the server). */
+	var TagSemanticKinds = [
+		"Tag",
+		"ConcernArea",
+		"State",
+		"SubState",
+		"HighPriorityIndicator",
+		"LowPriorityIndicator"
+	];
+	/**
+	* AzureDevOps: the teams of the project of the given (unsaved) settings.
+	*/
+	async function getTeams(configuration) {
+		return await invokeUjmw(configurationServiceUrl, "GetTeams", { configuration }) || [];
+	}
 	async function getConnectorConfigurations() {
 		return await invokeUjmw(configurationServiceUrl, "GetConnectorConfigurations", {}) || [];
 	}
@@ -78,16 +94,26 @@
 		return "boardApi/workItems/" + encodeURIComponent(boardId) + "/";
 	}
 	/**
+	* IBoardCatalogService.GetBoardCatalog(): the known areas / persons / tags / work item types and the color rules.
+	*/
+	async function getBoardCatalog(boardId, refresh = false) {
+		return await invokeUjmw(catalogServiceUrl, "GetBoardCatalog", {
+			boardId,
+			refresh
+		});
+	}
+	/**
 	* IBoardManagementService.GetBoards()
 	*/
 	async function getBoards() {
 		return await invokeUjmw(managementServiceUrl, "GetBoards", {}) || [];
 	}
 	/**
-	* IWorkItemRepository.GetEntities() of the given board, ordered by the global priority (DESC).
-	* The filter is evaluated by the connector (e.g. translated into WIQL for Azure DevOps); null = all cards.
+	* IWorkItemRepository.GetEntities() of the given board: the newest (or oldest) 'limit' cards by creation date.
+	* The board itself orders the cards by the global priority. The filter is evaluated by the connector
+	* (e.g. translated into WIQL for Azure DevOps); null = all cards.
 	*/
-	async function getCards(boardId, filter = null, limit = 1e3) {
+	async function getCards(boardId, filter = null, limit = 1e4, newestFirst = true) {
 		let effectiveFilter = {
 			matchAll: true,
 			negate: false,
@@ -95,9 +121,11 @@
 			subTree: []
 		};
 		if (filter !== null) effectiveFilter = filter;
+		let sortedBy = ["CreatedTimestamp"];
+		if (newestFirst) sortedBy = ["^CreatedTimestamp"];
 		return await invokeUjmw(getWorkItemServiceUrl(boardId), "GetEntities", {
 			filter: effectiveFilter,
-			sortedBy: ["^ManualReorderedPriority"],
+			sortedBy,
 			limit,
 			skip: 0
 		}) || [];
@@ -164,12 +192,16 @@
 		return "/" + trimmed.substring(0, separatorIndex);
 	}
 	// src/viewState.ts
+	/** Default number of cards which are loaded per board. */
+	var DefaultCardLimit = 1e4;
 	var FieldDimensionPrefix = "field:";
 	/** Label of the column/group of cards which have no value in a field dimension. */
 	var EmptyFieldLabel = "(empty)";
 	var DimensionLabels = {
 		none: "(none)",
 		status: "Status",
+		statusCategory: "Status category",
+		workItemType: "Work item type",
 		areaRoot: "Area root (source)",
 		area: "Area (tree)",
 		assignedTo: "Assigned to",
@@ -178,6 +210,8 @@
 	/** The first column level always needs a dimension ('none' is not offered). */
 	var ColumnDimensionLabels = {
 		status: "Status",
+		statusCategory: "Status category",
+		workItemType: "Work item type",
 		areaRoot: "Area root (source)",
 		area: "Area (tree)",
 		assignedTo: "Assigned to",
@@ -272,8 +306,122 @@
 			collapsedColumns: /* @__PURE__ */ new Set(),
 			toggledSplits: /* @__PURE__ */ new Set(),
 			expandedAreas: /* @__PURE__ */ new Set(),
-			collapsedGroups: /* @__PURE__ */ new Set()
+			collapsedGroups: /* @__PURE__ */ new Set(),
+			columnOrders: {},
+			cardLimit: DefaultCardLimit,
+			newestFirst: true
 		};
+	}
+	/**
+	* The text which is displayed for a column / group value (e.g. 'Working.Signed-Off' -> 'Signed-Off').
+	*/
+	function formatDimensionValue(dimension, value) {
+		if (dimension === "status") return getSubStateLabel(value);
+		return value;
+	}
+	/**
+	* The root state of a column / group value of a status dimension (used for coloring), null for other dimensions.
+	*/
+	function getStateColorKey(dimension, value) {
+		if (dimension === "status" || dimension === "statusCategory") return getRootState(value).toLowerCase();
+		return null;
+	}
+	/**
+	* Maps dimensions of older stored views onto the current ones ('status' was the root state, 'detailedStatus' the full state).
+	*/
+	function migrateDimension(value, version) {
+		if (version < 2) {
+			if (value === "status") return "statusCategory";
+			if (value === "detailedStatus") return "status";
+		}
+		return value;
+	}
+	var viewStorageKeyPrefix = "uwi-board-view:";
+	/**
+	* Persists the view of a board in the local storage of the browser (failures are ignored - the view is optional).
+	*/
+	function saveViewState(boardId, view) {
+		try {
+			const stored = {
+				version: 2,
+				cardLimit: view.cardLimit,
+				newestFirst: view.newestFirst,
+				columns: view.columns,
+				secondLevel: view.secondLevel,
+				groupBy: view.groupBy,
+				groupingMode: view.groupingMode,
+				collapsedColumns: Array.from(view.collapsedColumns),
+				toggledSplits: Array.from(view.toggledSplits),
+				expandedAreas: Array.from(view.expandedAreas),
+				collapsedGroups: Array.from(view.collapsedGroups),
+				columnOrders: view.columnOrders
+			};
+			window.localStorage.setItem(viewStorageKeyPrefix + boardId, JSON.stringify(stored));
+		} catch (error) {
+			console.warn("The view of board '" + boardId + "' could not be stored.", error);
+		}
+	}
+	/**
+	* Loads the persisted view of a board (unknown / ill-typed values fall back to the defaults).
+	*/
+	function loadViewState(boardId) {
+		const view = createDefaultViewState();
+		try {
+			const text = window.localStorage.getItem(viewStorageKeyPrefix + boardId);
+			if (!text) return view;
+			const stored = JSON.parse(text);
+			const readString = (value, fallback) => typeof value === "string" && value.length > 0 ? value : fallback;
+			const readSet = (value) => new Set(Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : []);
+			let version = 1;
+			if (typeof stored["version"] === "number") version = stored["version"];
+			view.columns = migrateDimension(readString(stored["columns"], view.columns), version);
+			view.secondLevel = migrateDimension(readString(stored["secondLevel"], view.secondLevel), version);
+			view.groupBy = migrateDimension(readString(stored["groupBy"], view.groupBy), version);
+			const cardLimit = stored["cardLimit"];
+			if (typeof cardLimit === "number" && cardLimit > 0) view.cardLimit = Math.floor(cardLimit);
+			if (stored["newestFirst"] === false) view.newestFirst = false;
+			view.groupingMode = stored["groupingMode"] === "withinColumn" ? "withinColumn" : "crossColumn";
+			view.collapsedColumns = readSet(stored["collapsedColumns"]);
+			view.toggledSplits = readSet(stored["toggledSplits"]);
+			view.expandedAreas = readSet(stored["expandedAreas"]);
+			view.collapsedGroups = readSet(stored["collapsedGroups"]);
+			const orders = stored["columnOrders"];
+			if (orders !== null && typeof orders === "object" && !Array.isArray(orders)) {
+				for (const [dimension, values] of Object.entries(orders)) if (Array.isArray(values)) view.columnOrders[migrateDimension(dimension, version)] = values.filter((entry) => typeof entry === "string");
+			}
+		} catch (error) {
+			console.warn("The stored view of board '" + boardId + "' could not be read.", error);
+		}
+		return view;
+	}
+	/**
+	* Applies the user-defined order of a dimension to the given values (unlisted values keep their order behind them).
+	*/
+	function applyColumnOrder(view, dimension, values) {
+		const order = view.columnOrders[dimension];
+		if (!order || order.length === 0) return values;
+		const rank = (value) => {
+			const index = order.indexOf(value);
+			return index < 0 ? order.length : index;
+		};
+		return values.map((value, index) => ({
+			value,
+			index
+		})).sort((a, b) => rank(a.value) - rank(b.value) || a.index - b.index).map((entry) => entry.value);
+	}
+	/**
+	* Moves a column value one position to the left (-1) or right (+1) within the currently displayed values.
+	*/
+	function moveColumn(view, dimension, displayedValues, value, direction) {
+		const values = displayedValues.slice();
+		const index = values.indexOf(value);
+		const target = index + direction;
+		if (index < 0 || target < 0 || target >= values.length) return;
+		values[index] = values[target];
+		values[target] = value;
+		const previous = view.columnOrders[dimension] || [];
+		for (const known of previous) if (values.indexOf(known) < 0) values.push(known);
+		view.columnOrders[dimension] = values;
 	}
 	/**
 	* '/a//b/' -> '/a/b', '' -> '/'
@@ -292,7 +440,9 @@
 	function getDimensionValue(card, dimension) {
 		if (isFieldDimension(dimension)) return formatFieldValue(readCardField(card, dimension.substring(6)));
 		switch (dimension) {
-			case "status": return getRootState(card.progressState);
+			case "status": return card.progressState || "New";
+			case "statusCategory": return getRootState(card.progressState);
+			case "workItemType": return getClassLabel(card.class) || "(none)";
 			case "areaRoot": return getAreaRoot(card.concernArea);
 			case "area": return normalizeArea(card.concernArea);
 			case "assignedTo": return card.assignedTo || "(unassigned)";
@@ -304,7 +454,8 @@
 		const values = /* @__PURE__ */ new Set();
 		for (const card of cards) values.add(getDimensionValue(card, dimension));
 		const result = Array.from(values);
-		if (dimension === "status") return result.sort((a, b) => getStateOrder(a) - getStateOrder(b));
+		if (dimension === "statusCategory") return result.sort((a, b) => getStateOrder(a) - getStateOrder(b));
+		if (dimension === "status") return result.sort((a, b) => getStateOrder(getRootState(a)) - getStateOrder(getRootState(b)) || a.localeCompare(b));
 		const field = getFieldDefinition(dimension);
 		if (field !== void 0 && field.allowedValues && field.allowedValues.length > 0) {
 			const order = field.allowedValues;
@@ -333,7 +484,7 @@
 	*/
 	function getAllStateValues(cards) {
 		const states = RootStates.slice();
-		for (const value of getDistinctValues(cards, "status")) if (states.indexOf(value) < 0) states.push(value);
+		for (const value of getDistinctValues(cards, "statusCategory")) if (states.indexOf(value) < 0) states.push(value);
 		return states;
 	}
 	function getStateOrder(state) {
@@ -344,6 +495,251 @@
 	function toggle(set, key) {
 		if (set.has(key)) set.delete(key);
 		else set.add(key);
+	}
+	// src/catalog.ts
+	/**
+	* The palette of the fallback colors (identical to BoardColors.Palette on the server).
+	*/
+	var palette = [
+		"#009CCC",
+		"#CC293D",
+		"#339947",
+		"#773B93",
+		"#F2CB1D",
+		"#E87025",
+		"#0078D4",
+		"#B4009E",
+		"#5C7E2F",
+		"#8A6D3B",
+		"#00A2AD",
+		"#D13438",
+		"#6B69D6",
+		"#498205",
+		"#CA5010",
+		"#4F6BED"
+	];
+	var emptyCatalog = {
+		areas: [],
+		persons: [],
+		tags: [],
+		workItemClasses: [],
+		cardColorRules: []
+	};
+	var currentCatalog = emptyCatalog;
+	var tagColors = /* @__PURE__ */ new Map();
+	/**
+	* Sets the catalog of the current board (null = empty catalog, colors fall back to the stable palette).
+	*/
+	function setCatalog(catalog) {
+		currentCatalog = catalog || emptyCatalog;
+		tagColors.clear();
+		for (const entry of currentCatalog.tags || []) if (entry && entry.value && entry.color) tagColors.set(entry.value.toLowerCase(), entry.color);
+	}
+	/**
+	* Stable palette color of a value (FNV-1a over the lower-case UTF-16 code units - same as the server).
+	*/
+	function getStableColor(value) {
+		if (!value) return palette[0];
+		const normalized = value.trim().toLowerCase();
+		let hash = 0x811c9dc5;
+		for (let index = 0; index < normalized.length; index++) {
+			hash = (hash ^ normalized.charCodeAt(index)) >>> 0;
+			hash = Math.imul(hash, 16777619) >>> 0;
+		}
+		return palette[hash % palette.length];
+	}
+	/**
+	* Returns black or white (whichever is better readable on the given background).
+	*/
+	function getContrastTextColor(background) {
+		const hex = background.replace("#", "");
+		if (hex.length !== 6) return "#ffffff";
+		const red = parseInt(hex.substring(0, 2), 16);
+		const green = parseInt(hex.substring(2, 4), 16);
+		const blue = parseInt(hex.substring(4, 6), 16);
+		return (.299 * red + .587 * green + .114 * blue) / 255 > .62 ? "#1f2937" : "#ffffff";
+	}
+	function getTagColor(tag) {
+		const color = tagColors.get(tag.toLowerCase());
+		if (color !== void 0) return color;
+		return getStableColor(tag);
+	}
+	function readRuleValues(card, fieldName) {
+		const value = readCardField(card, fieldName);
+		if (Array.isArray(value)) return value.map((element) => String(element));
+		if (value === null || value === void 0) return [""];
+		return [formatFieldValue(value)];
+	}
+	function matchesRule(card, rule) {
+		const expected = (rule.value || "").toLowerCase();
+		const actualValues = readRuleValues(card, rule.fieldName).map((value) => value.toLowerCase());
+		switch (rule.operator) {
+			case "contains": return actualValues.some((actual) => actual.indexOf(expected) >= 0);
+			case "startsWith": return actualValues.some((actual) => actual.indexOf(expected) === 0);
+			default: return actualValues.some((actual) => actual === expected);
+		}
+	}
+	/**
+	* Resolves the card color by the rules of the backend (first matching rule wins; default: per work item type).
+	* Cards without a matching rule get a stable color of their work item type.
+	*/
+	function getCardColor(card) {
+		for (const rule of currentCatalog.cardColorRules || []) if (rule && rule.fieldName && rule.color && matchesRule(card, rule)) return rule.color;
+		return getStableColor(card.class || "");
+	}
+	/**
+	* Display label of a work item type ('AzureDevOps.Bug' -> 'Bug').
+	*/
+	function getClassLabel(workItemClass) {
+		if (!workItemClass) return "";
+		for (const entry of currentCatalog.workItemClasses || []) if (entry && entry.value === workItemClass && entry.label) return entry.label;
+		const separatorIndex = workItemClass.lastIndexOf(".");
+		if (separatorIndex < 0) return workItemClass;
+		return workItemClass.substring(separatorIndex + 1);
+	}
+	function getValues(entries) {
+		return (entries || []).filter((entry) => entry && entry.value).map((entry) => entry.value);
+	}
+	/**
+	* The known values of a universal field (for dropdowns); empty = no catalog for this field.
+	*/
+	function getKnownValues(fieldName) {
+		switch (fieldName) {
+			case "ConcernArea": return getValues(currentCatalog.areas);
+			case "AssignedTo": return getValues(currentCatalog.persons);
+			case "Tags": return getValues(currentCatalog.tags);
+			case "Class": return getValues(currentCatalog.workItemClasses);
+			default: return [];
+		}
+	}
+	/**
+	* The known persons (also used for promoted identity fields).
+	*/
+	function getKnownPersons() {
+		return getValues(currentCatalog.persons);
+	}
+	// src/contextMenu.ts
+	var openMenu = null;
+	var closeHandlers = null;
+	/**
+	* Closes the currently open context menu (if any).
+	*/
+	function closeContextMenu() {
+		if (openMenu !== null && openMenu.parentElement !== null) openMenu.parentElement.removeChild(openMenu);
+		openMenu = null;
+		if (closeHandlers !== null) {
+			const handlers = closeHandlers;
+			closeHandlers = null;
+			handlers();
+		}
+	}
+	function createMenuElement(items, refresh) {
+		const menu = document.createElement("div");
+		menu.className = "context-menu";
+		menu.setAttribute("role", "menu");
+		for (const item of items) {
+			const entry = document.createElement("button");
+			entry.type = "button";
+			entry.className = "context-menu-item";
+			entry.setAttribute("role", item.checked === void 0 ? "menuitem" : "menuitemcheckbox");
+			entry.disabled = item.disabled === true;
+			const check = document.createElement("span");
+			check.className = "context-menu-check";
+			check.textContent = item.checked === true ? "✓" : "";
+			entry.appendChild(check);
+			const label = document.createElement("span");
+			label.className = "context-menu-label";
+			label.textContent = item.label;
+			entry.appendChild(label);
+			if (item.checked !== void 0) entry.setAttribute("aria-checked", item.checked ? "true" : "false");
+			if (item.children !== void 0) {
+				const arrow = document.createElement("span");
+				arrow.className = "context-menu-arrow";
+				arrow.textContent = "▸";
+				entry.appendChild(arrow);
+				entry.classList.add("has-submenu");
+				const childItems = item.children;
+				let submenu = null;
+				const openSubmenu = () => {
+					if (submenu !== null) return;
+					for (const sibling of Array.from(menu.querySelectorAll(":scope > .context-menu-item > .context-menu"))) sibling.parentElement?.removeChild(sibling);
+					submenu = createMenuElement(childItems, refresh);
+					submenu.classList.add("context-submenu");
+					entry.appendChild(submenu);
+					const entryRect = entry.getBoundingClientRect();
+					const rect = submenu.getBoundingClientRect();
+					let left = entryRect.right;
+					if (left + rect.width > window.innerWidth) left = Math.max(0, entryRect.left - rect.width);
+					let top = entryRect.top - 5;
+					if (top + rect.height > window.innerHeight) top = Math.max(0, window.innerHeight - rect.height - 4);
+					submenu.style.left = left + "px";
+					submenu.style.top = top + "px";
+				};
+				entry.addEventListener("mouseenter", openSubmenu);
+				entry.addEventListener("click", (event) => {
+					event.stopPropagation();
+					openSubmenu();
+				});
+				entry.addEventListener("mouseleave", () => {
+					if (submenu !== null && submenu.parentElement !== null) submenu.parentElement.removeChild(submenu);
+					submenu = null;
+				});
+			} else entry.addEventListener("click", (event) => {
+				event.stopPropagation();
+				if (item.disabled === true || item.onClick === void 0) return;
+				item.onClick();
+				if (item.keepOpen === true) {
+					if (item.checked !== void 0) {
+						item.checked = !item.checked;
+						check.textContent = item.checked ? "✓" : "";
+						entry.setAttribute("aria-checked", item.checked ? "true" : "false");
+					}
+				} else closeContextMenu();
+			});
+			menu.appendChild(entry);
+		}
+		return menu;
+	}
+	/**
+	* Opens a context menu at the given viewport position. 'getItems' is called again after every
+	* 'keepOpen' click, so check marks reflect the current state.
+	*/
+	function showContextMenu(clientX, clientY, getItems) {
+		closeContextMenu();
+		const render = () => {
+			const previous = openMenu;
+			const menu = createMenuElement(getItems(), render);
+			menu.classList.add("context-menu-root");
+			menu.style.left = clientX + "px";
+			menu.style.top = clientY + "px";
+			if (previous !== null && previous.parentElement !== null) previous.parentElement.replaceChild(menu, previous);
+			else document.body.appendChild(menu);
+			openMenu = menu;
+			const rect = menu.getBoundingClientRect();
+			if (rect.right > window.innerWidth) menu.style.left = Math.max(0, window.innerWidth - rect.width - 4) + "px";
+			if (rect.bottom > window.innerHeight) menu.style.top = Math.max(0, window.innerHeight - rect.height - 4) + "px";
+		};
+		render();
+		const onPointerDown = (event) => {
+			if (openMenu !== null && event.target instanceof Node && openMenu.contains(event.target)) return;
+			closeContextMenu();
+		};
+		const onKeyDown = (event) => {
+			if (event.key === "Escape") closeContextMenu();
+		};
+		const onScroll = () => closeContextMenu();
+		window.setTimeout(() => {
+			document.addEventListener("mousedown", onPointerDown, true);
+			document.addEventListener("keydown", onKeyDown, true);
+			window.addEventListener("blur", onScroll);
+			window.addEventListener("resize", onScroll);
+		}, 0);
+		closeHandlers = () => {
+			document.removeEventListener("mousedown", onPointerDown, true);
+			document.removeEventListener("keydown", onKeyDown, true);
+			window.removeEventListener("blur", onScroll);
+			window.removeEventListener("resize", onScroll);
+		};
 	}
 	// src/columns.ts
 	function createNode(context, dimensionIndex, parent, key, label, assignment, cards, depth, buildSubAreas) {
@@ -357,6 +753,7 @@
 		assignments.push(assignment);
 		const node = {
 			key,
+			value: assignment.value,
 			label,
 			path,
 			dimension: assignment.dimension,
@@ -364,6 +761,7 @@
 			cards,
 			assignments,
 			children: [],
+			siblingValues: null,
 			collapsed: view.collapsedColumns.has(key),
 			merged: null,
 			areaExpanded: null
@@ -431,15 +829,20 @@
 		const dimension = context.dimensions[dimensionIndex];
 		if (dimension === "area") return buildAreaLevel(context, dimensionIndex, parent, cards, "/", depth);
 		let values;
-		if (dimension === "status" && dimensionIndex === 0) values = getAllStateValues(cards);
+		if (dimension === "statusCategory" && dimensionIndex === 0) values = getAllStateValues(cards);
 		else if (isFieldDimension(dimension) && dimensionIndex === 0) values = getAllFieldValues(cards, dimension);
 		else values = getDistinctValues(cards, dimension);
+		values = applyColumnOrder(context.view, dimension, values);
 		const keyPrefix = parent === null ? "" : parent.key + "|";
-		return values.map((value) => createNode(context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, value, {
-			dimension,
-			value,
-			subtree: false
-		}, cards.filter((card) => getDimensionValue(card, dimension) === value), depth, null));
+		return values.map((value) => {
+			const node = createNode(context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, formatDimensionValue(dimension, value), {
+				dimension,
+				value,
+				subtree: false
+			}, cards.filter((card) => getDimensionValue(card, dimension) === value), depth, null);
+			node.siblingValues = values;
+			return node;
+		});
 	}
 	/**
 	* Builds the column tree for the column dimensions of the view (first level + optional second level).
@@ -483,6 +886,26 @@
 		};
 	}
 	// src/boardRenderer.ts
+	/**
+	* Creates a colored tag element; clickable if 'onClick' is given (the click does not open the card).
+	*/
+	function createTagElement(tag, onClick) {
+		const color = getTagColor(tag);
+		const element = createElement$2(onClick === void 0 ? "span" : "button", "tag", tag);
+		element.style.background = color;
+		element.style.color = getContrastTextColor(color);
+		if (onClick !== void 0) {
+			element.type = "button";
+			element.classList.add("tag-clickable");
+			element.title = "Filter by tag '" + tag + "'";
+			element.addEventListener("click", (event) => {
+				event.stopPropagation();
+				onClick(tag);
+			});
+			element.addEventListener("keydown", (event) => event.stopPropagation());
+		}
+		return element;
+	}
 	var collapsedColumnWidth = "44px";
 	var expandedColumnWidth = "minmax(220px, 280px)";
 	var headerRowHeight = 36;
@@ -614,29 +1037,66 @@
 			});
 		});
 	}
+	/**
+	* Creates the identity line of a card, e.g. 'BUG #123' (the id shows the origin as tooltip).
+	*/
+	function createCardIdentity(card, className) {
+		const identity = createElement$2("div", className);
+		const classLabel = getClassLabel(card.class);
+		if (classLabel) identity.appendChild(createElement$2("span", "card-class", classLabel.toUpperCase() + " "));
+		const id = createElement$2("span", "card-id", "#" + card.originRelatedId);
+		id.title = "Origin: " + card.origin + " #" + card.originRelatedId;
+		identity.appendChild(id);
+		return identity;
+	}
 	function createCard(card, callbacks) {
 		const rootState = getRootState(card.progressState);
-		const element = createElement$2("article", "card state-border-" + rootState.toLowerCase());
+		const element = createElement$2("article", "card");
+		element.style.borderLeftColor = getCardColor(card);
 		element.title = "Priority: " + String(card.manualReorderedPriority);
-		element.appendChild(createElement$2("div", "card-title", card.title));
+		element.appendChild(createCardIdentity(card, "card-identity"));
+		const title = createElement$2("div", "card-title", card.title);
+		element.appendChild(title);
+		let startTitleEdit = null;
+		const onTitleChanged = callbacks.onTitleChanged;
+		if (onTitleChanged !== void 0) {
+			startTitleEdit = () => beginInlineTitleEdit(card, element, title, onTitleChanged, callbacks.onCardDropped !== null);
+			const begin = startTitleEdit;
+			title.classList.add("card-title-editable");
+			title.title = "Click to edit the title";
+			title.addEventListener("click", (event) => {
+				event.stopPropagation();
+				begin();
+			});
+		}
 		const meta = createElement$2("div", "card-meta");
 		meta.appendChild(createElement$2("span", "state-badge state-" + rootState.toLowerCase(), getSubStateLabel(card.progressState)));
-		meta.appendChild(createElement$2("span", "card-id", card.origin + " #" + card.originRelatedId));
 		element.appendChild(meta);
 		element.appendChild(createElement$2("div", "card-area", card.concernArea || "/"));
 		if (card.assignedTo) element.appendChild(createElement$2("div", "card-assignee", card.assignedTo));
 		if (card.tags && card.tags.length > 0) {
 			const tags = createElement$2("div", "card-tags");
-			for (const tag of card.tags) tags.appendChild(createElement$2("span", "tag", tag));
+			for (const tag of card.tags) tags.appendChild(createTagElement(tag, callbacks.onTagClicked));
 			element.appendChild(tags);
 		}
 		element.tabIndex = 0;
 		element.addEventListener("click", () => callbacks.onCardOpened(card));
 		element.addEventListener("keydown", (event) => {
+			if (event.target !== element) return;
 			if (event.key === "Enter" || event.key === " ") {
 				event.preventDefault();
 				callbacks.onCardOpened(card);
+			} else if (event.key === "F2" && startTitleEdit !== null) {
+				event.preventDefault();
+				startTitleEdit();
 			}
+		});
+		const onCardContextMenu = callbacks.onCardContextMenu;
+		if (onCardContextMenu !== void 0) element.addEventListener("contextmenu", (event) => {
+			if (element.classList.contains("editing")) return;
+			event.preventDefault();
+			event.stopPropagation();
+			onCardContextMenu(card, event, startTitleEdit);
 		});
 		if (callbacks.onCardDropped !== null) {
 			element.draggable = true;
@@ -658,6 +1118,57 @@
 		}
 		return element;
 	}
+	/**
+	* Replaces the title of a card with a (multi-line, wrapping) text area.
+	* Enter / leaving the field commits, Escape cancels, Shift+Enter is ignored (titles are single-line).
+	*/
+	function beginInlineTitleEdit(card, cardElement, titleElement, onTitleChanged, draggable) {
+		if (cardElement.classList.contains("editing")) return;
+		const input = document.createElement("textarea");
+		input.className = "card-title-input";
+		input.value = card.title || "";
+		input.rows = 1;
+		input.setAttribute("aria-label", "Title");
+		const autoSize = () => {
+			input.style.height = "auto";
+			input.style.height = input.scrollHeight + "px";
+		};
+		let finished = false;
+		const finish = (commit) => {
+			if (finished) return;
+			finished = true;
+			cardElement.classList.remove("editing");
+			cardElement.draggable = draggable;
+			const newTitle = input.value.replace(/\s*[\r\n]+\s*/g, " ").trim();
+			if (input.parentElement !== null) input.parentElement.replaceChild(titleElement, input);
+			if (commit && newTitle.length > 0 && newTitle !== card.title) {
+				titleElement.textContent = newTitle;
+				onTitleChanged(card, newTitle);
+			}
+			cardElement.focus();
+		};
+		input.addEventListener("click", (event) => event.stopPropagation());
+		input.addEventListener("mousedown", (event) => event.stopPropagation());
+		input.addEventListener("contextmenu", (event) => event.stopPropagation());
+		input.addEventListener("input", autoSize);
+		input.addEventListener("keydown", (event) => {
+			event.stopPropagation();
+			if (event.key === "Enter") {
+				event.preventDefault();
+				finish(true);
+			} else if (event.key === "Escape") {
+				event.preventDefault();
+				finish(false);
+			}
+		});
+		input.addEventListener("blur", () => finish(true));
+		cardElement.classList.add("editing");
+		cardElement.draggable = false;
+		titleElement.parentElement?.replaceChild(input, titleElement);
+		autoSize();
+		input.focus();
+		input.select();
+	}
 	function appendCards(container, cards, callbacks) {
 		for (const card of cards) container.appendChild(createCard(card, callbacks));
 	}
@@ -675,7 +1186,7 @@
 			const section = createElement$2("section", "group-section");
 			const header = createElement$2("div", collapsed ? "group-header within collapsed" : "group-header within");
 			header.appendChild(createElement$2("span", "group-chevron", collapsed ? "▸" : "▾"));
-			header.appendChild(createElement$2("span", "group-title", group));
+			header.appendChild(createElement$2("span", "group-title", formatDimensionValue(view.groupBy, group)));
 			header.appendChild(createElement$2("span", "count-pill", String(groupCards.length)));
 			header.addEventListener("click", () => {
 				toggle(view.collapsedGroups, groupKey);
@@ -697,7 +1208,8 @@
 	*/
 	function createColumnHeader(node, column, maxDepth, view, callbacks) {
 		const header = createElement$2("div", node.depth === 0 ? "column-header level-0" : "column-header level-n");
-		if (node.dimension === "status") header.classList.add("state-header-" + node.label.toLowerCase());
+		const stateKey = getStateColorKey(node.dimension, node.value);
+		if (stateKey !== null) header.classList.add("state-header-" + stateKey);
 		if (node.collapsed) header.classList.add("collapsed");
 		let rowSpan = 1;
 		if (node.children.length === 0) rowSpan = maxDepth - node.depth;
@@ -715,6 +1227,27 @@
 			callbacks.onViewChanged();
 		});
 		header.appendChild(title);
+		const siblings = node.siblingValues;
+		if (siblings !== null && siblings.length > 1) header.addEventListener("contextmenu", (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			const index = siblings.indexOf(node.value);
+			showContextMenu(event.clientX, event.clientY, () => [{
+				label: "Move column to the left",
+				disabled: index <= 0,
+				onClick: () => {
+					moveColumn(view, node.dimension, siblings, node.value, -1);
+					callbacks.onViewChanged();
+				}
+			}, {
+				label: "Move column to the right",
+				disabled: index < 0 || index >= siblings.length - 1,
+				onClick: () => {
+					moveColumn(view, node.dimension, siblings, node.value, 1);
+					callbacks.onViewChanged();
+				}
+			}]);
+		});
 		if (node.areaExpanded !== null) {
 			let drillTitle = "Show the sub-areas of '" + node.label + "' as separate columns";
 			if (node.areaExpanded) drillTitle = "Condense the sub-areas of '" + node.label + "' into one column";
@@ -766,9 +1299,10 @@
 			const groupAssignment = createGroupAssignment(view.groupBy, group);
 			const collapsed = view.collapsedGroups.has(groupKey);
 			const groupHeader = createElement$2("div", collapsed ? "group-header cross collapsed" : "group-header cross");
-			if (view.groupBy === "status") groupHeader.classList.add("state-header-" + group.toLowerCase());
+			const groupStateKey = getStateColorKey(view.groupBy, group);
+			if (groupStateKey !== null) groupHeader.classList.add("state-header-" + groupStateKey);
 			groupHeader.appendChild(createElement$2("span", "group-chevron", collapsed ? "▸" : "▾"));
-			groupHeader.appendChild(createElement$2("span", "group-title", group));
+			groupHeader.appendChild(createElement$2("span", "group-title", formatDimensionValue(view.groupBy, group)));
 			groupHeader.appendChild(createElement$2("span", "count-pill", String(groupCards.length)));
 			groupHeader.style.gridColumn = "1 / -1";
 			groupHeader.style.gridRow = String(row);
@@ -828,7 +1362,8 @@
 		leaves.forEach((leaf, index) => {
 			const tab = createElement$2("button", "mobile-tab");
 			tab.type = "button";
-			if (leaf.dimension === "status") tab.classList.add("state-header-" + leaf.label.toLowerCase());
+			const leafStateKey = getStateColorKey(leaf.dimension, leaf.value);
+			if (leafStateKey !== null) tab.classList.add("state-header-" + leafStateKey);
 			tab.appendChild(createElement$2("span", "mobile-tab-title", leaf.path));
 			tab.appendChild(createElement$2("span", "count-pill", String(leaf.cards.length)));
 			tab.addEventListener("click", () => {
@@ -841,7 +1376,7 @@
 			tabElements.push(tab);
 			const page = createElement$2("section", "mobile-page");
 			const header = createElement$2("div", "column-header level-0 mobile-page-header");
-			if (leaf.dimension === "status") header.classList.add("state-header-" + leaf.label.toLowerCase());
+			if (leafStateKey !== null) header.classList.add("state-header-" + leafStateKey);
 			header.appendChild(createElement$2("span", "header-title", leaf.path));
 			header.appendChild(createElement$2("span", "count-pill", String(leaf.cards.length)));
 			page.appendChild(header);
@@ -877,7 +1412,411 @@
 		markActiveTab(pageIndex);
 		return leaves.length;
 	}
+	// src/richTextEditor.ts
+	var MimeTypes = {
+		html: "text/html",
+		markdown: "text/markdown",
+		plain: "text/plain"
+	};
+	var allowedHtmlTags = /* @__PURE__ */ new Set([
+		"a",
+		"b",
+		"blockquote",
+		"br",
+		"code",
+		"del",
+		"div",
+		"em",
+		"h1",
+		"h2",
+		"h3",
+		"h4",
+		"h5",
+		"h6",
+		"hr",
+		"i",
+		"img",
+		"li",
+		"ol",
+		"p",
+		"pre",
+		"s",
+		"span",
+		"strike",
+		"strong",
+		"sub",
+		"sup",
+		"table",
+		"tbody",
+		"td",
+		"th",
+		"thead",
+		"tr",
+		"u",
+		"ul"
+	]);
+	var droppedHtmlTags = /* @__PURE__ */ new Set([
+		"script",
+		"style",
+		"iframe",
+		"object",
+		"embed",
+		"link",
+		"meta",
+		"form",
+		"input",
+		"button",
+		"textarea",
+		"select"
+	]);
+	var allowedHtmlAttributes = /* @__PURE__ */ new Set([
+		"href",
+		"src",
+		"alt",
+		"title",
+		"colspan",
+		"rowspan",
+		"target"
+	]);
+	/**
+	* Detects the kind of the text: by the delivered MIME type, otherwise by a heuristic on the content.
+	*/
+	function detectMimeKind(mimeType, content) {
+		const normalized = (mimeType || "").trim().toLowerCase();
+		if (normalized.indexOf("html") >= 0) return "html";
+		if (normalized.indexOf("markdown") >= 0 || normalized === "text/md") return "markdown";
+		if (normalized === "text/plain") return "plain";
+		const text = content || "";
+		if (/<(p|div|br|ul|ol|li|b|strong|i|em|a|span|table|h[1-6])(\s[^>]*)?\/?>/i.test(text)) return "html";
+		if (/(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s|\d+\.\s|```|>\s)|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)/.test(text)) return "markdown";
+		return "plain";
+	}
+	function isSafeUrl(url) {
+		const trimmed = url.trim().toLowerCase();
+		return !(trimmed.indexOf("javascript:") === 0 || trimmed.indexOf("vbscript:") === 0 || trimmed.indexOf("data:text") === 0);
+	}
+	function sanitizeNode(node, document) {
+		if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent || "");
+		if (node.nodeType !== Node.ELEMENT_NODE) return null;
+		const element = node;
+		const tagName = element.tagName.toLowerCase();
+		if (droppedHtmlTags.has(tagName)) return null;
+		let target;
+		if (allowedHtmlTags.has(tagName)) {
+			const copy = document.createElement(tagName);
+			for (const attribute of Array.from(element.attributes)) {
+				const name = attribute.name.toLowerCase();
+				if (!allowedHtmlAttributes.has(name)) continue;
+				if ((name === "href" || name === "src") && !isSafeUrl(attribute.value)) continue;
+				copy.setAttribute(name, attribute.value);
+			}
+			if (tagName === "a") {
+				copy.setAttribute("target", "_blank");
+				copy.setAttribute("rel", "noopener noreferrer");
+			}
+			target = copy;
+		} else target = document.createDocumentFragment();
+		for (const child of Array.from(element.childNodes)) {
+			const sanitizedChild = sanitizeNode(child, document);
+			if (sanitizedChild !== null) target.appendChild(sanitizedChild);
+		}
+		return target;
+	}
+	/**
+	* Removes scripts, event handlers and unsafe urls (whitelist based).
+	*/
+	function sanitizeHtml(html) {
+		const parsed = new DOMParser().parseFromString("<body>" + (html || "") + "</body>", "text/html");
+		const container = document.createElement("div");
+		for (const child of Array.from(parsed.body.childNodes)) {
+			const sanitized = sanitizeNode(child, document);
+			if (sanitized !== null) container.appendChild(sanitized);
+		}
+		return container.innerHTML;
+	}
+	function escapeHtml(text) {
+		return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+	}
+	function renderInlineMarkdown(text) {
+		let html = escapeHtml(text);
+		html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+		html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+		html = html.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+		html = html.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
+		html = html.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+		html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
+			if (!isSafeUrl(url)) return label;
+			return "<a href=\"" + url + "\">" + label + "</a>";
+		});
+		return html;
+	}
+	/**
+	* Minimal Markdown renderer for the preview (headings, lists, quotes, code blocks, inline formats, links).
+	* The result is sanitized - the Markdown source itself is never modified.
+	*/
+	function renderMarkdown(markdown) {
+		const lines = (markdown || "").replace(/\r\n/g, "\n").split("\n");
+		const output = [];
+		let listTag = "";
+		let inCode = false;
+		let paragraph = [];
+		const flushParagraph = () => {
+			if (paragraph.length > 0) {
+				output.push("<p>" + paragraph.map(renderInlineMarkdown).join("<br>") + "</p>");
+				paragraph = [];
+			}
+		};
+		const closeList = () => {
+			if (listTag) {
+				output.push("</" + listTag + ">");
+				listTag = "";
+			}
+		};
+		for (const line of lines) {
+			if (/^\s*```/.test(line)) {
+				flushParagraph();
+				closeList();
+				output.push(inCode ? "</code></pre>" : "<pre><code>");
+				inCode = !inCode;
+				continue;
+			}
+			if (inCode) {
+				output.push(escapeHtml(line) + "\n");
+				continue;
+			}
+			const heading = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(line);
+			const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
+			const numbered = /^\s*\d+\.\s+(.*)$/.exec(line);
+			const quote = /^\s*>\s?(.*)$/.exec(line);
+			if (heading !== null) {
+				flushParagraph();
+				closeList();
+				const level = heading[1].length;
+				output.push("<h" + level + ">" + renderInlineMarkdown(heading[2]) + "</h" + level + ">");
+			} else if (bullet !== null || numbered !== null) {
+				flushParagraph();
+				const tag = bullet !== null ? "ul" : "ol";
+				if (listTag !== tag) {
+					closeList();
+					output.push("<" + tag + ">");
+					listTag = tag;
+				}
+				const itemText = bullet !== null ? bullet[1] : numbered[1];
+				output.push("<li>" + renderInlineMarkdown(itemText) + "</li>");
+			} else if (quote !== null) {
+				flushParagraph();
+				closeList();
+				output.push("<blockquote>" + renderInlineMarkdown(quote[1]) + "</blockquote>");
+			} else if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) {
+				flushParagraph();
+				closeList();
+				output.push("<hr>");
+			} else if (line.trim().length === 0) {
+				flushParagraph();
+				closeList();
+			} else {
+				closeList();
+				paragraph.push(line);
+			}
+		}
+		flushParagraph();
+		closeList();
+		if (inCode) output.push("</code></pre>");
+		return sanitizeHtml(output.join(""));
+	}
+	/**
+	* Converts plain text into simple HTML (used when a text is switched to rich text explicitly).
+	*/
+	function plainTextToHtml(text) {
+		return text.split(/\n{2,}/).map((block) => "<p>" + escapeHtml(block).replace(/\n/g, "<br>") + "</p>").join("");
+	}
+	function createToolbarButton(text, title, onClick) {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "rte-button";
+		button.textContent = text;
+		button.title = title;
+		button.addEventListener("mousedown", (event) => event.preventDefault());
+		button.addEventListener("click", onClick);
+		return button;
+	}
+	/**
+	* Wraps the selection of a text area with the given markers (Markdown toolbar).
+	*/
+	function wrapSelection(textArea, prefix, suffix) {
+		const start = textArea.selectionStart;
+		const end = textArea.selectionEnd;
+		const value = textArea.value;
+		const selected = value.substring(start, end);
+		textArea.value = value.substring(0, start) + prefix + selected + suffix + value.substring(end);
+		textArea.selectionStart = start + prefix.length;
+		textArea.selectionEnd = end + prefix.length;
+		textArea.focus();
+		textArea.dispatchEvent(new Event("input"));
+	}
+	/**
+	* Creates the editor for the given content. The MIME type delivered by the provider decides the editor kind;
+	* missing MIME types are detected heuristically.
+	*/
+	function createRichTextEditor(content, mimeType, readOnly) {
+		const originalContent = content || "";
+		const kind = detectMimeKind(mimeType, originalContent);
+		const originalMimeType = (mimeType || "").trim() || MimeTypes[kind];
+		const element = document.createElement("div");
+		element.className = "rte rte-" + kind;
+		const toolbar = document.createElement("div");
+		toolbar.className = "rte-toolbar";
+		const badge = document.createElement("span");
+		badge.className = "rte-mime";
+		badge.textContent = originalMimeType;
+		badge.title = "Content type delivered by the connector";
+		let isDirty = false;
+		if (kind === "html") {
+			const sanitizedOriginal = sanitizeHtml(originalContent);
+			const editable = document.createElement("div");
+			editable.className = "rte-content editor-input";
+			editable.innerHTML = sanitizedOriginal;
+			editable.contentEditable = readOnly ? "false" : "true";
+			const source = document.createElement("textarea");
+			source.className = "rte-source editor-input";
+			source.rows = 10;
+			source.hidden = true;
+			source.readOnly = readOnly;
+			editable.addEventListener("input", () => {
+				isDirty = true;
+			});
+			source.addEventListener("input", () => {
+				isDirty = true;
+			});
+			editable.addEventListener("paste", (event) => {
+				if (event.clipboardData === null) return;
+				event.preventDefault();
+				document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
+			});
+			if (!readOnly) {
+				const command = (name, value) => {
+					editable.focus();
+					document.execCommand(name, false, value);
+					isDirty = true;
+				};
+				toolbar.appendChild(createToolbarButton("B", "Bold", () => command("bold")));
+				toolbar.appendChild(createToolbarButton("I", "Italic", () => command("italic")));
+				toolbar.appendChild(createToolbarButton("U", "Underline", () => command("underline")));
+				toolbar.appendChild(createToolbarButton("•", "Bulleted list", () => command("insertUnorderedList")));
+				toolbar.appendChild(createToolbarButton("1.", "Numbered list", () => command("insertOrderedList")));
+				toolbar.appendChild(createToolbarButton("H", "Heading", () => command("formatBlock", "h3")));
+				toolbar.appendChild(createToolbarButton("🔗", "Link", () => {
+					const url = window.prompt("Link URL", "https://");
+					if (url && isSafeUrl(url)) command("createLink", url);
+				}));
+				toolbar.appendChild(createToolbarButton("</>", "Toggle HTML source", () => {
+					if (source.hidden) {
+						source.value = editable.innerHTML;
+						source.hidden = false;
+						editable.hidden = true;
+					} else {
+						editable.innerHTML = sanitizeHtml(source.value);
+						source.hidden = true;
+						editable.hidden = false;
+					}
+				}));
+			}
+			toolbar.appendChild(badge);
+			element.appendChild(toolbar);
+			element.appendChild(editable);
+			element.appendChild(source);
+			return {
+				element,
+				isChanged: () => isDirty && sanitizeHtml(source.hidden ? editable.innerHTML : source.value) !== sanitizedOriginal,
+				getContent: () => sanitizeHtml(source.hidden ? editable.innerHTML : source.value),
+				getMimeType: () => originalMimeType,
+				focus: () => editable.focus()
+			};
+		}
+		const textArea = document.createElement("textarea");
+		textArea.className = "rte-source editor-input";
+		textArea.rows = 10;
+		textArea.value = originalContent;
+		textArea.readOnly = readOnly;
+		textArea.addEventListener("input", () => {
+			isDirty = true;
+		});
+		if (kind === "markdown") {
+			const preview = document.createElement("div");
+			preview.className = "rte-content rte-preview editor-input";
+			const showPreview = (visible) => {
+				if (visible) preview.innerHTML = renderMarkdown(textArea.value);
+				preview.hidden = !visible;
+				textArea.hidden = visible;
+			};
+			if (!readOnly) {
+				toolbar.appendChild(createToolbarButton("B", "Bold", () => wrapSelection(textArea, "**", "**")));
+				toolbar.appendChild(createToolbarButton("I", "Italic", () => wrapSelection(textArea, "*", "*")));
+				toolbar.appendChild(createToolbarButton("•", "Bulleted list", () => wrapSelection(textArea, "\n- ", "")));
+				toolbar.appendChild(createToolbarButton("H", "Heading", () => wrapSelection(textArea, "\n### ", "")));
+				toolbar.appendChild(createToolbarButton("`", "Code", () => wrapSelection(textArea, "`", "`")));
+				toolbar.appendChild(createToolbarButton("🔗", "Link", () => wrapSelection(textArea, "[", "](https://)")));
+			}
+			toolbar.appendChild(createToolbarButton("👁", "Toggle preview / source", () => showPreview(preview.hidden)));
+			preview.addEventListener("dblclick", () => {
+				if (!readOnly) {
+					showPreview(false);
+					textArea.focus();
+				}
+			});
+			toolbar.appendChild(badge);
+			element.appendChild(toolbar);
+			element.appendChild(preview);
+			element.appendChild(textArea);
+			showPreview(originalContent.length > 0);
+			return {
+				element,
+				isChanged: () => isDirty && textArea.value !== originalContent,
+				getContent: () => textArea.value,
+				getMimeType: () => originalMimeType,
+				focus: () => {
+					if (!textArea.hidden) textArea.focus();
+				}
+			};
+		}
+		let effectiveMimeType = originalMimeType;
+		const editable = document.createElement("div");
+		editable.className = "rte-content editor-input";
+		editable.hidden = true;
+		if (!readOnly) toolbar.appendChild(createToolbarButton("Aa", "Convert into rich text (HTML)", () => {
+			if (!editable.hidden) return;
+			editable.innerHTML = plainTextToHtml(textArea.value);
+			editable.contentEditable = "true";
+			editable.hidden = false;
+			textArea.hidden = true;
+			effectiveMimeType = MimeTypes.html;
+			badge.textContent = effectiveMimeType;
+			isDirty = true;
+		}));
+		editable.addEventListener("input", () => {
+			isDirty = true;
+		});
+		toolbar.appendChild(badge);
+		element.appendChild(toolbar);
+		element.appendChild(textArea);
+		element.appendChild(editable);
+		return {
+			element,
+			isChanged: () => {
+				if (!isDirty) return false;
+				if (effectiveMimeType !== originalMimeType) return true;
+				return textArea.value !== originalContent;
+			},
+			getContent: () => {
+				if (effectiveMimeType === MimeTypes.html && !editable.hidden) return sanitizeHtml(editable.innerHTML);
+				return textArea.value;
+			},
+			getMimeType: () => effectiveMimeType,
+			focus: () => textArea.focus()
+		};
+	}
 	// src/cardEditor.ts
+	var otherValueOption = "\0other";
 	var datalistSequence = 0;
 	function asText(value) {
 		if (value === null || value === void 0) return "";
@@ -900,27 +1839,27 @@
 		{
 			fieldName: "ProgressState",
 			label: "State",
-			kind: "text",
+			kind: "choice",
 			suggestions: [],
 			getValue: (card) => asText(card.progressState)
 		},
 		{
 			fieldName: "ConcernArea",
 			label: "Area",
-			kind: "text",
+			kind: "choice",
 			suggestions: [],
 			getValue: (card) => asText(card.concernArea)
 		},
 		{
 			fieldName: "AssignedTo",
 			label: "Assigned to",
-			kind: "text",
+			kind: "choice",
 			suggestions: [],
 			getValue: (card) => asText(card.assignedTo)
 		},
 		{
 			fieldName: "Tags",
-			label: "Tags (comma separated)",
+			label: "Tags",
 			kind: "tags",
 			suggestions: null,
 			getValue: (card) => formatTags(card.tags)
@@ -935,9 +1874,9 @@
 		{
 			fieldName: "BodyContent",
 			label: "Description",
-			kind: "multiline",
+			kind: "richText",
 			suggestions: null,
-			getValue: (card) => asText(card["bodyContent"])
+			getValue: (card) => asText(card.bodyContent)
 		}
 	];
 	/**
@@ -945,9 +1884,15 @@
 	*/
 	function createDynamicField(definition) {
 		let kind = "text";
-		if (definition.fieldType === "html" || definition.fieldType === "plainText") kind = "multiline";
 		let suggestions = null;
-		if (definition.allowedValues && definition.allowedValues.length > 0) suggestions = definition.allowedValues;
+		if (definition.fieldType === "html" || definition.fieldType === "plainText") kind = "multiline";
+		else if (definition.allowedValues && definition.allowedValues.length > 0) {
+			kind = "choice";
+			suggestions = definition.allowedValues;
+		} else if (definition.fieldType === "identity") {
+			kind = "choice";
+			suggestions = getKnownPersons();
+		}
 		return {
 			fieldName: definition.fieldName,
 			label: (definition.label || definition.fieldName) + (definition.isWritable ? "" : " (read-only)"),
@@ -966,37 +1911,178 @@
 			case "ProgressState": return options.states;
 			case "ConcernArea": return options.areas;
 			case "AssignedTo": return options.assignees;
-			default: return field.suggestions;
+			case "Tags": return options.tags;
+			default: return field.suggestions || [];
 		}
 	}
-	function createInput(field, value, options, container) {
-		let input;
-		if (field.kind === "multiline") {
-			const textArea = document.createElement("textarea");
-			textArea.rows = 8;
-			input = textArea;
-		} else {
-			const textInput = document.createElement("input");
-			textInput.type = "text";
-			const suggestions = getSuggestions(field, options);
-			if (suggestions !== null && suggestions.length > 0) {
-				const datalist = document.createElement("datalist");
-				datalist.id = "card-editor-suggestions-" + ++datalistSequence;
-				for (const suggestion of suggestions) {
-					const option = document.createElement("option");
-					option.value = suggestion;
-					datalist.appendChild(option);
-				}
-				container.appendChild(datalist);
-				textInput.setAttribute("list", datalist.id);
-			}
-			input = textInput;
-		}
+	function createTextControl(value, readOnly, suggestions, container) {
+		const input = document.createElement("input");
+		input.type = "text";
 		input.className = "editor-input";
-		input.name = field.fieldName;
 		input.value = value;
-		input.readOnly = options.readOnly || field.definition !== void 0 && !field.definition.isWritable;
-		return input;
+		input.readOnly = readOnly;
+		if (suggestions.length > 0) {
+			const datalist = document.createElement("datalist");
+			datalist.id = "card-editor-suggestions-" + ++datalistSequence;
+			for (const suggestion of suggestions) {
+				const option = document.createElement("option");
+				option.value = suggestion;
+				datalist.appendChild(option);
+			}
+			container.appendChild(datalist);
+			input.setAttribute("list", datalist.id);
+		}
+		return {
+			element: input,
+			read: () => input.value.trim(),
+			focus: () => input.focus()
+		};
+	}
+	function createMultilineControl(value, readOnly) {
+		const textArea = document.createElement("textarea");
+		textArea.className = "editor-input";
+		textArea.rows = 6;
+		textArea.value = value;
+		textArea.readOnly = readOnly;
+		return {
+			element: textArea,
+			read: () => textArea.value,
+			focus: () => textArea.focus()
+		};
+	}
+	/**
+	* Dropdown of the known values; '(other value...)' switches to a free text input (nothing gets lost
+	* if the current value is not part of the catalog - it is always offered).
+	*/
+	function createChoiceControl(value, readOnly, knownValues, allowEmpty) {
+		const wrapper = document.createElement("span");
+		wrapper.className = "editor-choice";
+		const select = document.createElement("select");
+		select.className = "editor-input";
+		select.disabled = readOnly;
+		const input = document.createElement("input");
+		input.type = "text";
+		input.className = "editor-input";
+		input.hidden = true;
+		input.readOnly = readOnly;
+		const values = [];
+		if (allowEmpty) values.push("");
+		for (const knownValue of knownValues) if (values.indexOf(knownValue) < 0) values.push(knownValue);
+		if (values.indexOf(value) < 0) values.push(value);
+		for (const optionValue of values) {
+			const option = document.createElement("option");
+			option.value = optionValue;
+			option.textContent = optionValue.length === 0 ? "(none)" : optionValue;
+			select.appendChild(option);
+		}
+		const otherOption = document.createElement("option");
+		otherOption.value = otherValueOption;
+		otherOption.textContent = "(other value...)";
+		select.appendChild(otherOption);
+		select.value = value;
+		select.addEventListener("change", () => {
+			if (select.value === otherValueOption) {
+				select.hidden = true;
+				input.hidden = false;
+				input.value = "";
+				input.focus();
+			}
+		});
+		wrapper.appendChild(select);
+		wrapper.appendChild(input);
+		return {
+			element: wrapper,
+			read: () => input.hidden ? select.value : input.value.trim(),
+			focus: () => input.hidden ? select.focus() : input.focus()
+		};
+	}
+	/**
+	* Tag input: colored tag bubbles (x = remove) plus an input with the known tags as suggestions
+	* (Enter / comma = add; new tags are allowed).
+	*/
+	function createTagControl(value, readOnly, knownTags, container) {
+		const wrapper = document.createElement("div");
+		wrapper.className = "editor-input editor-tags";
+		const tags = parseTags(value);
+		const input = document.createElement("input");
+		input.type = "text";
+		input.className = "editor-tag-input";
+		input.placeholder = readOnly ? "" : "Add tag...";
+		input.hidden = readOnly;
+		const datalist = document.createElement("datalist");
+		datalist.id = "card-editor-tags-" + ++datalistSequence;
+		for (const knownTag of knownTags) {
+			const option = document.createElement("option");
+			option.value = knownTag;
+			datalist.appendChild(option);
+		}
+		container.appendChild(datalist);
+		input.setAttribute("list", datalist.id);
+		const render = () => {
+			wrapper.replaceChildren();
+			tags.forEach((tag, index) => {
+				const bubble = createTagElement(tag, void 0);
+				if (!readOnly) {
+					const remove = document.createElement("button");
+					remove.type = "button";
+					remove.className = "tag-remove";
+					remove.textContent = "×";
+					remove.title = "Remove tag '" + tag + "'";
+					remove.addEventListener("click", () => {
+						tags.splice(index, 1);
+						render();
+						input.focus();
+					});
+					bubble.appendChild(remove);
+				}
+				wrapper.appendChild(bubble);
+			});
+			wrapper.appendChild(input);
+		};
+		const commit = () => {
+			for (const tag of parseTags(input.value)) {
+				const known = knownTags.find((candidate) => candidate.toLowerCase() === tag.toLowerCase());
+				const effective = known === void 0 ? tag : known;
+				if (!tags.some((existing) => existing.toLowerCase() === effective.toLowerCase())) tags.push(effective);
+			}
+			input.value = "";
+			render();
+			input.focus();
+		};
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter" || event.key === ",") {
+				event.preventDefault();
+				commit();
+			} else if (event.key === "Backspace" && input.value.length === 0 && tags.length > 0) {
+				tags.pop();
+				render();
+				input.focus();
+			}
+		});
+		input.addEventListener("change", () => {
+			if (knownTags.some((candidate) => candidate.toLowerCase() === input.value.trim().toLowerCase())) commit();
+		});
+		wrapper.addEventListener("click", () => input.focus());
+		render();
+		return {
+			element: wrapper,
+			read: () => {
+				const pending = parseTags(input.value);
+				return formatTags(tags.concat(pending));
+			},
+			focus: () => input.focus()
+		};
+	}
+	function createControl(field, card, options, container) {
+		const value = field.getValue(card);
+		const readOnly = options.readOnly || field.definition !== void 0 && !field.definition.isWritable;
+		const suggestions = getSuggestions(field, options);
+		switch (field.kind) {
+			case "multiline": return createMultilineControl(value, readOnly);
+			case "tags": return createTagControl(value, readOnly, suggestions, container);
+			case "choice": return createChoiceControl(value, readOnly, suggestions, field.fieldName !== "ProgressState");
+			default: return createTextControl(value, readOnly, suggestions, container);
+		}
 	}
 	/**
 	* Opens a modal editor for the given card.
@@ -1006,7 +2092,8 @@
 	function openCardEditor(card, options) {
 		return new Promise((resolve) => {
 			const dialog = document.createElement("dialog");
-			dialog.className = "editor-dialog state-border-" + getRootState(card.progressState).toLowerCase();
+			dialog.className = "editor-dialog";
+			dialog.style.borderLeftColor = getCardColor(card);
 			const form = document.createElement("form");
 			form.method = "dialog";
 			form.className = "editor-form";
@@ -1014,16 +2101,13 @@
 			header.className = "editor-header";
 			const heading = document.createElement("h2");
 			heading.className = "editor-title";
-			heading.textContent = options.readOnly ? "Card" : "Edit card";
-			const identity = document.createElement("span");
-			identity.className = "editor-identity";
-			identity.textContent = card.origin + " #" + card.originRelatedId;
+			heading.appendChild(createCardIdentity(card, "editor-identity"));
 			header.appendChild(heading);
-			header.appendChild(identity);
 			form.appendChild(header);
 			const body = document.createElement("div");
 			body.className = "editor-body";
-			const inputs = /* @__PURE__ */ new Map();
+			const controls = /* @__PURE__ */ new Map();
+			let richTextEditor = null;
 			const allFields = editorFields.slice();
 			for (const definition of options.fields) allFields.push(createDynamicField(definition));
 			let isSectionTitleAdded = false;
@@ -1035,16 +2119,22 @@
 					body.appendChild(sectionTitle);
 					isSectionTitleAdded = true;
 				}
-				const row = document.createElement("label");
-				row.className = field.kind === "multiline" ? "editor-row editor-row-wide" : "editor-row";
+				const isWide = field.kind === "multiline" || field.kind === "richText" || field.kind === "tags";
+				const row = document.createElement(field.kind === "richText" || field.kind === "tags" ? "div" : "label");
+				row.className = isWide ? "editor-row editor-row-wide" : "editor-row";
 				const caption = document.createElement("span");
 				caption.className = "editor-caption";
 				caption.textContent = field.label;
 				row.appendChild(caption);
-				const input = createInput(field, field.getValue(card), options, row);
-				row.appendChild(input);
+				if (field.kind === "richText") {
+					richTextEditor = createRichTextEditor(field.getValue(card), card.bodyContentMimetype, options.readOnly);
+					row.appendChild(richTextEditor.element);
+				} else {
+					const control = createControl(field, card, options, row);
+					row.appendChild(control.element);
+					controls.set(field, control);
+				}
 				body.appendChild(row);
-				inputs.set(field, input);
 			}
 			form.appendChild(body);
 			const buttons = document.createElement("div");
@@ -1054,9 +2144,8 @@
 			cancelButton.className = "button button-secondary";
 			cancelButton.textContent = options.readOnly ? "Close" : "Cancel";
 			buttons.appendChild(cancelButton);
-			let saveButton = null;
 			if (!options.readOnly) {
-				saveButton = document.createElement("button");
+				const saveButton = document.createElement("button");
 				saveButton.type = "submit";
 				saveButton.className = "button";
 				saveButton.textContent = "Save";
@@ -1067,11 +2156,15 @@
 			document.body.appendChild(dialog);
 			let result = null;
 			cancelButton.addEventListener("click", () => dialog.close());
+			form.addEventListener("keydown", (event) => {
+				const target = event.target;
+				if (event.key === "Enter" && target.classList.contains("editor-tag-input")) event.preventDefault();
+			});
 			form.addEventListener("submit", () => {
 				if (options.readOnly) return;
 				const changes = {};
-				for (const [field, input] of inputs) {
-					const newText = field.kind === "multiline" ? input.value : input.value.trim();
+				for (const [field, control] of controls) {
+					const newText = control.read();
 					if (newText === field.getValue(card)) continue;
 					if (field.definition !== void 0) {
 						if (!field.definition.isWritable) continue;
@@ -1082,6 +2175,10 @@
 						if (formatTags(newTags) !== field.getValue(card)) changes[field.fieldName] = newTags;
 					} else changes[field.fieldName] = newText;
 				}
+				if (richTextEditor !== null && richTextEditor.isChanged()) {
+					changes["BodyContent"] = richTextEditor.getContent();
+					if (richTextEditor.getMimeType() !== asText(card.bodyContentMimetype)) changes["BodyContentMimetype"] = richTextEditor.getMimeType();
+				}
 				if (Object.keys(changes).length > 0) result = changes;
 			});
 			dialog.addEventListener("close", () => {
@@ -1089,8 +2186,8 @@
 				resolve(result);
 			});
 			dialog.showModal();
-			const firstInput = inputs.get(editorFields[0]);
-			if (firstInput !== void 0 && !options.readOnly) firstInput.focus();
+			const firstControl = controls.get(editorFields[0]);
+			if (firstControl !== void 0 && !options.readOnly) firstControl.focus();
 			else cancelButton.focus();
 		});
 	}
@@ -1143,7 +2240,10 @@
 			allowFullTextApproximation: false,
 			clearableFieldNames: [],
 			fieldSchemaJson: "",
-			promotedFieldNames: []
+			promotedFieldNames: [],
+			teamName: "",
+			hiddenWorkItemClasses: [],
+			tagSemantics: []
 		};
 	}
 	function createElement$1(tagName, className, text) {
@@ -1202,9 +2302,11 @@
 	}
 	/**
 	* Opens the connector configuration (list of connector boards + editor).
+	* 'selectBoardId' preselects a board (e.g. to edit its board properties), 'knownWorkItemClasses' are offered
+	* as checkboxes for the hidden work item types.
 	* Resolves the id of the last saved board (null, if nothing was changed).
 	*/
-	function openConfigurationDialog() {
+	function openConfigurationDialog(selectBoardId = null, knownWorkItemClasses = []) {
 		return new Promise((resolve) => {
 			let changedBoardId = null;
 			let changed = false;
@@ -1270,6 +2372,37 @@
 				const maxIssuesInput = createTextInput(String(configuration.maxIssues), "number");
 				maxIssuesInput.min = "1";
 				maxIssuesInput.max = "5000";
+				const teamSelect = createElement$1("select", "editor-input");
+				const setTeamOptions = (teams, selected) => {
+					teamSelect.replaceChildren();
+					const noneOption = document.createElement("option");
+					noneOption.value = "";
+					noneOption.textContent = "(no team - state categories only)";
+					teamSelect.appendChild(noneOption);
+					const names = teams.slice();
+					if (selected && names.indexOf(selected) < 0) names.unshift(selected);
+					for (const name of names) {
+						const option = document.createElement("option");
+						option.value = name;
+						option.textContent = name;
+						teamSelect.appendChild(option);
+					}
+					teamSelect.value = selected || "";
+				};
+				setTeamOptions([], configuration.teamName || "");
+				const teamField = createElement$1("div", "config-inline");
+				teamField.appendChild(teamSelect);
+				teamField.appendChild(createButton$1("Load teams", "button button-secondary", async () => {
+					if (!validate()) return;
+					setStatus("Loading the teams...", false);
+					try {
+						const teams = await getTeams(collect());
+						setTeamOptions(teams, teamSelect.value);
+						setStatus(teams.length + " teams loaded - choose one and load / promote the field 'TeamBoard.Column'.", false);
+					} catch (error) {
+						setStatus(error instanceof Error ? error.message : String(error), true);
+					}
+				}));
 				let tokenPlaceholder = "";
 				let requiredInputs = [];
 				const rows = [];
@@ -1283,6 +2416,7 @@
 						rows.push(createRow("Organization url", serverUrlInput, void 0, true));
 						rows.push(createRow("Project", projectInput));
 						rows.push(createRow("Type of new work items", workItemTypeInput));
+						rows.push(createRow("Team", teamField, "Optional. The columns of the Kanban board of this team (e.g. 'Signed-Off') are offered as field 'TeamBoard.Column' - promote it below to use it as Columns / Group by. Moving a card into a column also sets the mapped state.", true));
 						break;
 					case "Trello":
 						titleInput.placeholder = "default: Trello: board";
@@ -1414,6 +2548,99 @@
 				}));
 				rows.push(promotedActions);
 				renderPromotedSummary();
+				const hiddenClasses = new Set(configuration.hiddenWorkItemClasses || []);
+				const hiddenList = createElement$1("div", "config-promoted-list editor-row-wide");
+				const hiddenInput = createTextInput("");
+				hiddenInput.placeholder = "e.g. AzureDevOps.Epic";
+				const renderHiddenClasses = () => {
+					hiddenList.replaceChildren();
+					const candidates = new Set(knownWorkItemClasses);
+					for (const value of hiddenClasses) candidates.add(value);
+					if (candidates.size === 0) {
+						hiddenList.appendChild(createElement$1("span", "config-hint", "No work item types known yet - add them by name."));
+						return;
+					}
+					for (const value of Array.from(candidates).sort((a, b) => a.localeCompare(b))) {
+						const checkbox = createCheckbox(hiddenClasses.has(value), value);
+						checkbox.row.classList.add("config-promoted-item");
+						checkbox.input.addEventListener("change", () => {
+							if (checkbox.input.checked) hiddenClasses.add(value);
+							else hiddenClasses.delete(value);
+						});
+						hiddenList.appendChild(checkbox.row);
+					}
+				};
+				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Board properties"));
+				rows.push(createElement$1("span", "config-hint editor-row-wide", "Ticked work item types are never shown on this board (mandatory default filter)."));
+				rows.push(hiddenList);
+				const hiddenActions = createElement$1("div", "config-inline editor-row-wide");
+				hiddenActions.appendChild(hiddenInput);
+				hiddenActions.appendChild(createButton$1("Hide type", "button button-secondary", () => {
+					const value = hiddenInput.value.trim();
+					if (value.length > 0) {
+						hiddenClasses.add(value);
+						hiddenInput.value = "";
+						renderHiddenClasses();
+					}
+				}));
+				rows.push(hiddenActions);
+				renderHiddenClasses();
+				const tagSemantics = (configuration.tagSemantics || []).map((entry) => ({
+					tag: entry.tag,
+					semantic: entry.semantic,
+					value: entry.value
+				}));
+				const tagTable = createElement$1("div", "config-tag-semantics editor-row-wide");
+				const renderTagSemantics = () => {
+					tagTable.replaceChildren();
+					if (tagSemantics.length === 0) tagTable.appendChild(createElement$1("span", "config-hint", "All tags are plain tags."));
+					tagSemantics.forEach((entry, index) => {
+						const line = createElement$1("div", "config-inline");
+						const tagInput = createTextInput(entry.tag);
+						tagInput.placeholder = "tag";
+						tagInput.addEventListener("input", () => {
+							entry.tag = tagInput.value;
+						});
+						const semanticSelect = createElement$1("select", "editor-input");
+						for (const kind of TagSemanticKinds) {
+							const option = document.createElement("option");
+							option.value = kind;
+							option.textContent = kind;
+							semanticSelect.appendChild(option);
+						}
+						semanticSelect.value = entry.semantic || "Tag";
+						semanticSelect.addEventListener("change", () => {
+							entry.semantic = semanticSelect.value;
+						});
+						const valueInput = createTextInput(entry.value);
+						valueInput.placeholder = "value, e.g. /area, Working, Working.Review";
+						valueInput.addEventListener("input", () => {
+							entry.value = valueInput.value;
+						});
+						line.appendChild(tagInput);
+						line.appendChild(semanticSelect);
+						line.appendChild(valueInput);
+						line.appendChild(createButton$1("✖", "button button-secondary", () => {
+							tagSemantics.splice(index, 1);
+							renderTagSemantics();
+						}));
+						tagTable.appendChild(line);
+					});
+				};
+				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Tag meanings"));
+				rows.push(createElement$1("span", "config-hint editor-row-wide", "Gives tags a meaning: ConcernArea (value: area path), State (value: root state), SubState (value: e.g. 'Working.Review'), High/LowPriorityIndicator (priority marker)."));
+				rows.push(tagTable);
+				const tagActions = createElement$1("div", "config-actions editor-row-wide");
+				tagActions.appendChild(createButton$1("+ Add tag meaning", "button button-secondary", () => {
+					tagSemantics.push({
+						tag: "",
+						semantic: "SubState",
+						value: ""
+					});
+					renderTagSemantics();
+				}));
+				rows.push(tagActions);
+				renderTagSemantics();
 				const collect = () => ({
 					boardId: configuration.boardId,
 					title: titleInput.value.trim(),
@@ -1435,7 +2662,14 @@
 					allowFullTextApproximation: fullText.input.checked,
 					clearableFieldNames: clearableInput.value.split(/[,;\n]/).map((name) => name.trim()).filter((name) => name.length > 0),
 					fieldSchemaJson: schemaInput.value.trim(),
-					promotedFieldNames: Array.from(promotedOriginalNames.values())
+					promotedFieldNames: Array.from(promotedOriginalNames.values()),
+					teamName: info.type === "AzureDevOps" ? teamSelect.value : "",
+					hiddenWorkItemClasses: Array.from(hiddenClasses),
+					tagSemantics: tagSemantics.filter((entry) => entry.tag.trim().length > 0).map((entry) => ({
+						tag: entry.tag.trim(),
+						semantic: entry.semantic,
+						value: entry.value.trim()
+					}))
 				});
 				const validate = () => {
 					for (const input of requiredInputs) if (!input.reportValidity()) return false;
@@ -1522,7 +2756,7 @@
 				else resolve(null);
 			});
 			dialog.showModal();
-			reloadList(null).catch((error) => {
+			reloadList(selectBoardId).catch((error) => {
 				setStatus(error instanceof Error ? error.message : String(error), true);
 			});
 		});
@@ -1614,17 +2848,23 @@
 	}
 	/**
 	* Returns the built-in fields plus the PROMOTED additional fields of the board.
+	* 'getKnownValues' provides the known values (catalog) of the built-in fields for the value dropdown.
 	*/
-	function getFilterableFields(fields) {
-		const result = builtInFilterableFields.slice();
+	function getFilterableFields(fields, getKnownValues = null) {
+		const result = builtInFilterableFields.map((field) => {
+			if (getKnownValues === null) return field;
+			return Object.assign({}, field, { allowedValues: getKnownValues(field.fieldName) });
+		});
 		for (const field of fields || []) {
 			if (!field || !field.fieldName || !field.isPromoted) continue;
+			let allowedValues = field.allowedValues || [];
+			if (allowedValues.length === 0 && field.fieldType === "identity" && getKnownValues !== null) allowedValues = getKnownValues("AssignedTo");
 			result.push({
 				fieldName: field.fieldName,
 				label: field.label || field.fieldName,
 				fieldType: field.fieldType,
 				operators: getOperatorsForType(field.fieldType),
-				allowedValues: field.allowedValues || []
+				allowedValues
 			});
 		}
 		return result;
@@ -1736,8 +2976,27 @@
 		return button;
 	}
 	/**
+	* A button with a funnel icon (16x16, stroke = currentColor).
+	*/
+	function createFunnelButton(className, title, onClick) {
+		const button = createButton("", className, title, onClick);
+		button.setAttribute("aria-label", title);
+		const svgNamespace = "http://www.w3.org/2000/svg";
+		const svg = document.createElementNS(svgNamespace, "svg");
+		svg.setAttribute("viewBox", "0 0 16 16");
+		svg.setAttribute("width", "16");
+		svg.setAttribute("height", "16");
+		svg.setAttribute("aria-hidden", "true");
+		svg.setAttribute("class", "icon");
+		const path = document.createElementNS(svgNamespace, "path");
+		path.setAttribute("d", "M2 3h12l-4.5 5.5V13l-3 1.5V8.5z");
+		svg.appendChild(path);
+		button.appendChild(svg);
+		return button;
+	}
+	/**
 	* The filter bar below the toolbar: a full-text input (Enter = new bubble), the filter bubbles
-	* (linked with AND / OR, click = enable/disable, x = remove) and a '+' button to add field conditions.
+	* (linked with AND / OR, click = enable/disable, x = remove) and a funnel button to add field conditions.
 	*/
 	var FilterBar = class {
 		constructor(onChanged) {
@@ -1746,7 +3005,7 @@
 			this.fields = [];
 			this.searchInput = createElement("input", "filter-search");
 			this.chipContainer = createElement("div", "filter-chips");
-			this.addButton = createButton("+", "filter-add", "Add a field filter", () => this.toggleAddForm());
+			this.addButton = createFunnelButton("filter-add", "Add a field filter", () => this.toggleAddForm());
 			this.clearButton = createButton("Clear", "filter-clear", "Remove all filters", () => this.setChips([], true));
 			this.addForm = createElement("div", "filter-add-form");
 			this.onChanged = onChanged;
@@ -1786,6 +3045,24 @@
 		}
 		getChips() {
 			return this.chips.slice();
+		}
+		/**
+		* Adds an AND condition 'Tag contains <tag>' (e.g. after a click on a tag of a card); duplicates are ignored.
+		*/
+		addTagFilter(tag) {
+			if (this.chips.some((chip) => {
+				return chip.kind === "field" && chip.fieldName === "Tags" && chip.operator === "in" && chip.text.toLowerCase() === tag.toLowerCase();
+			})) return;
+			this.addChip({
+				kind: "field",
+				link: "and",
+				fieldName: "Tags",
+				fieldLabel: "Tag",
+				fieldType: "tags",
+				operator: "in",
+				text: tag,
+				isEnabled: true
+			});
 		}
 		notify() {
 			this.onChanged(this.chips.slice());
@@ -1868,8 +3145,46 @@
 			const datalist = document.createElement("datalist");
 			datalist.id = "filter-values-" + ++filterDatalistSequence;
 			valueInput.setAttribute("list", datalist.id);
+			const valueSelect = createElement("select", "filter-input filter-value-select");
+			const freeTextValue = "\0free";
 			const getSelectedField = () => {
 				return this.fields.find((field) => field.fieldName === fieldSelect.value);
+			};
+			const isUsingSelect = () => {
+				const field = getSelectedField();
+				return field !== void 0 && field.allowedValues.length > 0 && operatorSelect.value !== "contains" && !valueSelect.hidden;
+			};
+			const syncValueControl = () => {
+				const field = getSelectedField();
+				const hasValues = field !== void 0 && field.allowedValues.length > 0 && operatorSelect.value !== "contains";
+				valueSelect.replaceChildren();
+				valueSelect.multiple = operatorSelect.value === "in";
+				valueSelect.size = valueSelect.multiple ? Math.min(6, (field === void 0 ? 0 : field.allowedValues.length) + 1) : 0;
+				if (hasValues && field !== void 0) {
+					for (const allowedValue of field.allowedValues) {
+						const option = document.createElement("option");
+						option.value = allowedValue;
+						option.textContent = allowedValue;
+						valueSelect.appendChild(option);
+					}
+					const freeOption = document.createElement("option");
+					freeOption.value = freeTextValue;
+					freeOption.textContent = "(other value...)";
+					valueSelect.appendChild(freeOption);
+				}
+				valueSelect.hidden = !hasValues;
+				valueInput.hidden = hasValues;
+			};
+			valueSelect.addEventListener("change", () => {
+				if (Array.from(valueSelect.selectedOptions).some((option) => option.value === freeTextValue)) {
+					valueSelect.hidden = true;
+					valueInput.hidden = false;
+					valueInput.focus();
+				}
+			});
+			const readValueText = () => {
+				if (isUsingSelect()) return Array.from(valueSelect.selectedOptions).map((option) => option.value).filter((value) => value !== freeTextValue).join(", ");
+				return valueInput.value.trim();
 			};
 			const syncField = () => {
 				const field = getSelectedField();
@@ -1892,6 +3207,7 @@
 			const syncOperator = () => {
 				if (operatorSelect.value === "in") valueInput.placeholder = "value 1, value 2, ...";
 				else valueInput.placeholder = "value";
+				syncValueControl();
 			};
 			fieldSelect.addEventListener("change", () => {
 				syncField();
@@ -1900,10 +3216,11 @@
 			operatorSelect.addEventListener("change", syncOperator);
 			const submit = () => {
 				const field = getSelectedField();
-				const text = valueInput.value.trim();
+				const text = readValueText();
 				if (field === void 0) return;
 				if (text.length === 0) {
-					valueInput.focus();
+					if (isUsingSelect()) valueSelect.focus();
+					else valueInput.focus();
 					return;
 				}
 				this.addChip({
@@ -1925,16 +3242,33 @@
 					submit();
 				} else if (event.key === "Escape") this.toggleAddForm();
 			});
+			valueSelect.addEventListener("keydown", (event) => {
+				if (event.key === "Enter") {
+					event.preventDefault();
+					submit();
+				} else if (event.key === "Escape") this.toggleAddForm();
+			});
 			const okButton = createButton("Add", "button", "Add the filter", submit);
 			const cancelButton = createButton("Cancel", "button button-secondary", "Close", () => this.toggleAddForm());
-			this.addForm.replaceChildren(linkSelect, fieldSelect, operatorSelect, valueInput, datalist, okButton, cancelButton);
+			this.addForm.replaceChildren(linkSelect, fieldSelect, operatorSelect, valueSelect, valueInput, datalist, okButton, cancelButton);
 			syncField();
 			syncOperator();
-			valueInput.focus();
+			if (valueSelect.hidden) valueInput.focus();
+			else valueSelect.focus();
 		}
 	};
 	// src/main.ts
 	var priorityStep = 1e3;
+	/** The offered maximum numbers of loaded cards (Azure DevOps cannot return more than 20000 per query). */
+	var CardLimitOptions = [
+		100,
+		500,
+		1e3,
+		2e3,
+		5e3,
+		1e4,
+		2e4
+	];
 	/**
 	* Fills a dimension selector with the built-in dimensions plus the groupable additional fields of the board.
 	*/
@@ -2034,8 +3368,11 @@
 		}
 		switch (assignment.dimension) {
 			case "none": return;
-			case "status":
+			case "statusCategory":
 				if (getRootState(pending.progressState) !== value) pending.progressState = value;
+				return;
+			case "status":
+				if ((pending.progressState || "New") !== value) pending.progressState = value;
 				return;
 			case "area":
 				if (assignment.subtree) {
@@ -2047,6 +3384,9 @@
 				return;
 			case "assignedTo":
 				pending.assignedTo = value === "(unassigned)" ? "" : value;
+				return;
+			case "workItemType":
+				if (getDimensionValue(pending, "workItemType") !== value) throw new Error("The work item type cannot be changed via drag and drop (the card is no '" + value + "').");
 				return;
 			case "origin": {
 				if (pending.origin === value) return;
@@ -2139,7 +3479,9 @@
 			this.filterStates = /* @__PURE__ */ new Map();
 			this.filterBar = new FilterBar((chips) => this.onFiltersChanged(chips));
 			this.filteredBoardId = "";
+			this.catalogBoardId = "";
 			this.loadSequence = 0;
+			this.pendingUpdate = Promise.resolve();
 			this.boardSelector = document.createElement("select");
 			this.readOnlyBadge = document.createElement("span");
 			this.columnsSelector = createSelect(ColumnDimensionLabels);
@@ -2149,6 +3491,9 @@
 			this.crossColumnField = createSwitch(this.crossColumnSwitch, "Within column", "Cross-column rows");
 			this.reloadButton = document.createElement("button");
 			this.settingsButton = document.createElement("button");
+			this.boardPropertiesButton = document.createElement("button");
+			this.cardLimitSelector = document.createElement("select");
+			this.cardOrderSelector = document.createElement("select");
 			this.statusElement = document.createElement("span");
 			this.boardElement = document.createElement("main");
 			this.mobileQuery = window.matchMedia("(max-width: 700px)");
@@ -2176,12 +3521,42 @@
 			toolbar.appendChild(createCombo("Sub-columns", this.secondLevelSelector));
 			toolbar.appendChild(createCombo("Group by", this.groupBySelector));
 			toolbar.appendChild(this.crossColumnField);
+			toolbar.appendChild(createCombo("Cards", this.cardLimitSelector));
+			toolbar.appendChild(createCombo("Load", this.cardOrderSelector));
 			toolbar.appendChild(this.reloadButton);
+			toolbar.appendChild(this.boardPropertiesButton);
 			toolbar.appendChild(this.settingsButton);
 			toolbar.appendChild(this.statusElement);
 			root.replaceChildren(toolbar, this.filterBar.element, this.boardElement);
 			this.boardSelector.addEventListener("change", () => this.loadCards());
-			this.reloadButton.addEventListener("click", () => this.loadCards());
+			for (const limit of CardLimitOptions) {
+				const option = document.createElement("option");
+				option.value = String(limit);
+				option.textContent = String(limit);
+				this.cardLimitSelector.appendChild(option);
+			}
+			this.cardLimitSelector.title = "Maximum number of cards which are loaded";
+			this.cardLimitSelector.addEventListener("change", () => {
+				this.currentView.cardLimit = Number(this.cardLimitSelector.value) || 1e4;
+				this.loadCards();
+			});
+			const newestOption = document.createElement("option");
+			newestOption.value = "newest";
+			newestOption.textContent = "Newest first";
+			const oldestOption = document.createElement("option");
+			oldestOption.value = "oldest";
+			oldestOption.textContent = "Oldest first";
+			this.cardOrderSelector.appendChild(newestOption);
+			this.cardOrderSelector.appendChild(oldestOption);
+			this.cardOrderSelector.title = "Whether the newest or the oldest cards are loaded (by creation date)";
+			this.cardOrderSelector.addEventListener("change", () => {
+				this.currentView.newestFirst = this.cardOrderSelector.value !== "oldest";
+				this.loadCards();
+			});
+			this.reloadButton.addEventListener("click", () => {
+				this.catalogBoardId = "";
+				this.loadCards(true);
+			});
 			this.settingsButton.type = "button";
 			this.settingsButton.className = "button button-secondary";
 			this.settingsButton.textContent = "⚙ Connectors";
@@ -2189,6 +3564,18 @@
 			this.settingsButton.addEventListener("click", async () => {
 				const savedBoardId = await openConfigurationDialog();
 				if (savedBoardId !== null) await this.loadBoards(savedBoardId);
+			});
+			this.boardPropertiesButton.type = "button";
+			this.boardPropertiesButton.className = "button button-secondary";
+			this.boardPropertiesButton.textContent = "☰ Board";
+			this.boardPropertiesButton.title = "Edit the properties of this board (team, visible work item types, tag meanings, fields)";
+			this.boardPropertiesButton.addEventListener("click", async () => {
+				const knownClasses = Array.from(new Set(this.cards.map((card) => card.class || "").filter((value) => value.length > 0)));
+				const savedBoardId = await openConfigurationDialog(this.currentBoardId || null, knownClasses);
+				if (savedBoardId !== null) {
+					this.catalogBoardId = "";
+					await this.loadBoards(savedBoardId);
+				}
 			});
 			this.columnsSelector.addEventListener("change", () => {
 				const view = this.currentView;
@@ -2226,7 +3613,7 @@
 		get currentView() {
 			let view = this.viewStates.get(this.currentBoardId);
 			if (view === void 0) {
-				view = createDefaultViewState();
+				view = loadViewState(this.currentBoardId);
 				this.viewStates.set(this.currentBoardId, view);
 			}
 			return view;
@@ -2260,9 +3647,13 @@
 				this.reportError(error);
 			}
 		}
-		async loadCards() {
+		async loadCards(refreshCatalog = false) {
 			const boardId = this.currentBoardId;
 			const sequence = ++this.loadSequence;
+			if (boardId && this.catalogBoardId !== boardId) {
+				await this.loadCatalog(boardId, refreshCatalog);
+				if (sequence !== this.loadSequence) return;
+			}
 			this.syncViewControls();
 			if (!boardId) {
 				this.cards = [];
@@ -2274,22 +3665,38 @@
 				this.setStatus("Loading...");
 				const board = this.currentBoard;
 				const filter = buildFilterTree(this.filterBar.getChips(), board === void 0 ? null : board.fullTextFieldNames);
-				const cards = await getCards(boardId, filter);
+				const view = this.currentView;
+				const cards = await getCards(boardId, filter, view.cardLimit, view.newestFirst);
 				if (sequence !== this.loadSequence) return;
 				this.cards = cards;
 				this.render();
-				if (filter === null) this.setStatus(cards.length + " cards");
-				else this.setStatus(cards.length + " cards (filtered)");
+				let statusText = cards.length + " cards";
+				if (cards.length >= view.cardLimit) statusText += view.newestFirst ? " (limit reached - newest shown)" : " (limit reached - oldest shown)";
+				if (filter !== null) statusText += " (filtered)";
+				this.setStatus(statusText);
 			} catch (error) {
 				if (sequence === this.loadSequence) this.reportError(error);
 			}
+		}
+		/**
+		* Loads the catalogs (known areas / persons / tags / types) and the color rules of the board.
+		* The catalog is optional - if it cannot be loaded the board works with the values of its cards.
+		*/
+		async loadCatalog(boardId, refresh) {
+			try {
+				setCatalog(await getBoardCatalog(boardId, refresh));
+			} catch (error) {
+				console.warn("Loading the catalog of board '" + boardId + "' failed.", error);
+				setCatalog(null);
+			}
+			this.catalogBoardId = boardId;
 		}
 		syncViewControls() {
 			const board = this.currentBoard;
 			this.readOnlyBadge.hidden = !(board && board.isReadOnly);
 			const view = this.currentView;
 			setFieldDefinitions(board === void 0 ? [] : board.fields);
-			this.filterBar.setFields(getFilterableFields(board === void 0 ? [] : board.fields));
+			this.filterBar.setFields(getFilterableFields(board === void 0 ? [] : board.fields, (fieldName) => this.getKnownValues(fieldName)));
 			if (this.filteredBoardId !== this.currentBoardId) {
 				this.filteredBoardId = this.currentBoardId;
 				this.filterBar.setChips(this.filterStates.get(this.currentBoardId) || [], false);
@@ -2311,16 +3718,29 @@
 			this.crossColumnSwitch.checked = view.groupingMode === "crossColumn";
 			this.crossColumnSwitch.disabled = view.groupBy === "none";
 			this.crossColumnField.classList.toggle("disabled", view.groupBy === "none");
+			const limitText = String(view.cardLimit);
+			let limitKnown = false;
+			for (const option of Array.from(this.cardLimitSelector.options)) if (option.value === limitText) limitKnown = true;
+			if (!limitKnown) {
+				const option = document.createElement("option");
+				option.value = limitText;
+				option.textContent = limitText;
+				this.cardLimitSelector.appendChild(option);
+			}
+			this.cardLimitSelector.value = limitText;
+			this.cardOrderSelector.value = view.newestFirst ? "newest" : "oldest";
 		}
 		render() {
 			const board = this.currentBoard;
 			const isReadOnly = board === void 0 || board.isReadOnly;
+			if (this.currentBoardId) saveViewState(this.currentBoardId, this.currentView);
 			if (this.mobileQuery.matches) {
 				this.boardElement.classList.add("mobile");
 				renderMobileBoard(this.boardElement, this.cards, this.currentView, {
 					onViewChanged: () => this.render(),
 					onCardDropped: null,
-					onCardOpened: (card) => this.editCard(card)
+					onCardOpened: (card) => this.editCard(card),
+					onTagClicked: (tag) => this.filterBar.addTagFilter(tag)
 				}, this.mobileColumnIndex, (index) => {
 					this.mobileColumnIndex = index;
 				});
@@ -2330,8 +3750,85 @@
 			renderBoard(this.boardElement, this.cards, this.currentView, {
 				onViewChanged: () => this.render(),
 				onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
-				onCardOpened: (card) => this.editCard(card)
+				onCardOpened: (card) => this.editCard(card),
+				onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
+				onTitleChanged: isReadOnly ? void 0 : (card, title) => this.updateCard(card, { Title: title }),
+				onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly)
 			});
+		}
+		/**
+		* Right-click menu of a card: edit title, open the editor and toggle tags (sub-menu with check marks).
+		*/
+		showCardMenu(card, event, startTitleEdit, isReadOnly) {
+			const currentTags = new Set(card.tags || []);
+			showContextMenu(event.clientX, event.clientY, () => {
+				const items = [];
+				items.push({
+					label: "Edit title",
+					disabled: isReadOnly || startTitleEdit === null,
+					onClick: () => {
+						if (startTitleEdit !== null) startTitleEdit();
+					}
+				});
+				items.push({
+					label: "Open...",
+					onClick: () => this.editCard(card)
+				});
+				const knownTags = new Set(this.getKnownValues("Tags"));
+				for (const tag of currentTags) knownTags.add(tag);
+				const tagItems = Array.from(knownTags).sort((a, b) => a.localeCompare(b)).map((tag) => ({
+					label: tag,
+					checked: currentTags.has(tag),
+					disabled: isReadOnly,
+					keepOpen: true,
+					onClick: () => {
+						if (currentTags.has(tag)) currentTags.delete(tag);
+						else currentTags.add(tag);
+						this.updateCard(card, { Tags: Array.from(currentTags) });
+					}
+				}));
+				if (tagItems.length === 0) tagItems.push({
+					label: "(no tags known)",
+					disabled: true
+				});
+				items.push({
+					label: "Tags",
+					children: tagItems
+				});
+				return items;
+			});
+		}
+		/**
+		* Saves a few fields of a card (inline edits) and reloads the board. Concurrent saves are serialized.
+		*/
+		updateCard(card, changedFields) {
+			this.pendingUpdate = this.pendingUpdate.then(async () => {
+				try {
+					this.setStatus("Saving...");
+					if (await tryUpdateCardFields(this.currentBoardId, card, changedFields) === null) throw new Error("The card '" + card.origin + " #" + card.originRelatedId + "' was not found (anymore).");
+					await this.loadCards();
+					this.setStatus("Updated: " + Object.keys(changedFields).join(", "));
+				} catch (error) {
+					this.reportError(error);
+					this.render();
+				}
+			});
+		}
+		/**
+		* Known values of a universal field: the catalog of the backend merged with the values of the loaded cards.
+		*/
+		getKnownValues(fieldName) {
+			switch (fieldName) {
+				case "ConcernArea": return this.collectDistinct((card) => normalizeArea(card.concernArea), getKnownValues(fieldName));
+				case "AssignedTo": return this.collectDistinct((card) => card.assignedTo, getKnownPersons());
+				case "ProgressState": return this.collectDistinct((card) => card.progressState, RootStates);
+				case "Tags": {
+					const values = new Set(getKnownValues(fieldName));
+					for (const card of this.cards) for (const tag of card.tags || []) values.add(tag);
+					return Array.from(values).sort((a, b) => a.localeCompare(b));
+				}
+				default: return getKnownValues(fieldName);
+			}
 		}
 		collectDistinct(selector, initial) {
 			const values = new Set(initial);
@@ -2363,9 +3860,10 @@
 			try {
 				const changedFields = await openCardEditor(card, {
 					readOnly: isReadOnly,
-					states: this.collectDistinct((candidate) => candidate.progressState, RootStates),
-					areas: this.collectDistinct((candidate) => normalizeArea(candidate.concernArea), []),
-					assignees: this.collectDistinct((candidate) => candidate.assignedTo, []),
+					states: this.getKnownValues("ProgressState"),
+					areas: this.getKnownValues("ConcernArea"),
+					assignees: this.getKnownValues("AssignedTo"),
+					tags: this.getKnownValues("Tags"),
 					fields: getPromotedFields()
 				});
 				if (changedFields === null) return;

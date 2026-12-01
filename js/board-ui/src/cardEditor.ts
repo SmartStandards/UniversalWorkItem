@@ -1,133 +1,317 @@
-import { BoardFieldDefinition, WorkItem, getRootState } from "./model";
+import { BoardFieldDefinition, WorkItem } from "./model";
 import { EmptyFieldLabel, formatFieldValue, parseFieldValue, readCardField } from "./viewState";
+import { createCardIdentity, createTagElement } from "./boardRenderer";
+import { getCardColor, getKnownPersons } from "./catalog";
+import { RichTextEditor, createRichTextEditor } from "./richTextEditor";
 
 // Rendering only - no transport code here (the caller persists the returned changes).
 
 export interface CardEditorOptions {
-  /** true = the card is only displayed (no save button). */
-  readOnly: boolean;
-  /** Suggestions for the 'ProgressState' input. */
-  states: string[];
-  /** Suggestions for the 'ConcernArea' input. */
-  areas: string[];
-  /** Suggestions for the 'AssignedTo' input. */
-  assignees: string[];
-  /** The promoted additional fields of the board (shown below the universal fields). */
-  fields: BoardFieldDefinition[];
+	/** true = the card is only displayed (no save button). */
+	readOnly: boolean;
+	/** Known values of 'ProgressState' (dropdown). */
+	states: string[];
+	/** Known values of 'ConcernArea' (dropdown, catalog of the backend + values of the cards). */
+	areas: string[];
+	/** Known persons for 'AssignedTo' and identity fields (dropdown). */
+	assignees: string[];
+	/** Known tags (suggestions of the tag input). */
+	tags: string[];
+	/** The promoted additional fields of the board (shown below the universal fields). */
+	fields: BoardFieldDefinition[];
 }
 
 interface EditorField {
-  /** PascalCase field name (as used by 'TryUpdateEntityFields'). */
-  fieldName: string;
-  label: string;
-  kind: "text" | "multiline" | "tags";
-  suggestions: string[] | null;
-  getValue: (card: WorkItem) => string;
-  /** Set for promoted additional fields (typed values, read-only handling). */
-  definition?: BoardFieldDefinition;
+	/** PascalCase field name (as used by 'TryUpdateEntityFields'). */
+	fieldName: string;
+	label: string;
+	kind: "text" | "choice" | "tags" | "richText" | "multiline";
+	suggestions: string[] | null;
+	getValue: (card: WorkItem) => string;
+	/** Set for promoted additional fields (typed values, read-only handling). */
+	definition?: BoardFieldDefinition;
 }
 
+/**
+ * The input of a field (abstracts text inputs, dropdowns, tag inputs and rich text editors).
+ */
+interface FieldControl {
+	element: HTMLElement;
+	/** The current value as text (tags: comma separated). */
+	read(): string;
+	focus(): void;
+}
+
+const otherValueOption = "\u0000other";
 let datalistSequence = 0;
 
 function asText(value: unknown): string {
-  if (value === null || value === undefined) {
-    return "";
-  }
-  return String(value);
+	if (value === null || value === undefined) {
+		return "";
+	}
+	return String(value);
 }
 
 function parseTags(text: string): string[] {
-  return text
-    .split(",")
-    .map((tag) => tag.trim())
-    .filter((tag) => tag.length > 0);
+	return text
+		.split(",")
+		.map((tag) => tag.trim())
+		.filter((tag) => tag.length > 0);
 }
 
 function formatTags(tags: string[] | null): string {
-  return (tags || []).join(", ");
+	return (tags || []).join(", ");
 }
 
 const editorFields: EditorField[] = [
-  { fieldName: "Title", label: "Title", kind: "text", suggestions: null, getValue: (card) => asText(card.title) },
-  { fieldName: "ProgressState", label: "State", kind: "text", suggestions: [], getValue: (card) => asText(card.progressState) },
-  { fieldName: "ConcernArea", label: "Area", kind: "text", suggestions: [], getValue: (card) => asText(card.concernArea) },
-  { fieldName: "AssignedTo", label: "Assigned to", kind: "text", suggestions: [], getValue: (card) => asText(card.assignedTo) },
-  { fieldName: "Tags", label: "Tags (comma separated)", kind: "tags", suggestions: null, getValue: (card) => formatTags(card.tags) },
-  { fieldName: "ProgressNote", label: "Progress note", kind: "text", suggestions: null, getValue: (card) => asText(card["progressNote"]) },
-  { fieldName: "BodyContent", label: "Description", kind: "multiline", suggestions: null, getValue: (card) => asText(card["bodyContent"]) }
+	{ fieldName: "Title", label: "Title", kind: "text", suggestions: null, getValue: (card) => asText(card.title) },
+	{ fieldName: "ProgressState", label: "State", kind: "choice", suggestions: [], getValue: (card) => asText(card.progressState) },
+	{ fieldName: "ConcernArea", label: "Area", kind: "choice", suggestions: [], getValue: (card) => asText(card.concernArea) },
+	{ fieldName: "AssignedTo", label: "Assigned to", kind: "choice", suggestions: [], getValue: (card) => asText(card.assignedTo) },
+	{ fieldName: "Tags", label: "Tags", kind: "tags", suggestions: null, getValue: (card) => formatTags(card.tags) },
+	{ fieldName: "ProgressNote", label: "Progress note", kind: "text", suggestions: null, getValue: (card) => asText(card["progressNote"]) },
+	{ fieldName: "BodyContent", label: "Description", kind: "richText", suggestions: null, getValue: (card) => asText(card.bodyContent) }
 ];
 
 /**
  * Creates the editor field of a promoted additional field.
  */
 function createDynamicField(definition: BoardFieldDefinition): EditorField {
-  let kind: EditorField["kind"] = "text";
-  if (definition.fieldType === "html" || definition.fieldType === "plainText") {
-    kind = "multiline";
-  }
-  let suggestions: string[] | null = null;
-  if (definition.allowedValues && definition.allowedValues.length > 0) {
-    suggestions = definition.allowedValues;
-  }
-  return {
-    fieldName: definition.fieldName,
-    label: (definition.label || definition.fieldName) + (definition.isWritable ? "" : " (read-only)"),
-    kind: kind,
-    suggestions: suggestions,
-    getValue: (card) => {
-      const text = formatFieldValue(readCardField(card, definition.fieldName));
-      if (text === EmptyFieldLabel) {
-        return "";
-      }
-      return text;
-    },
-    definition: definition
-  };
+	let kind: EditorField["kind"] = "text";
+	let suggestions: string[] | null = null;
+	if (definition.fieldType === "html" || definition.fieldType === "plainText") {
+		kind = "multiline";
+	} else if (definition.allowedValues && definition.allowedValues.length > 0) {
+		kind = "choice";
+		suggestions = definition.allowedValues;
+	} else if (definition.fieldType === "identity") {
+		kind = "choice";
+		suggestions = getKnownPersons();
+	}
+	return {
+		fieldName: definition.fieldName,
+		label: (definition.label || definition.fieldName) + (definition.isWritable ? "" : " (read-only)"),
+		kind: kind,
+		suggestions: suggestions,
+		getValue: (card) => {
+			const text = formatFieldValue(readCardField(card, definition.fieldName));
+			if (text === EmptyFieldLabel) {
+				return "";
+			}
+			return text;
+		},
+		definition: definition
+	};
 }
 
-function getSuggestions(field: EditorField, options: CardEditorOptions): string[] | null {
-  switch (field.fieldName) {
-    case "ProgressState":
-      return options.states;
-    case "ConcernArea":
-      return options.areas;
-    case "AssignedTo":
-      return options.assignees;
-    default:
-      return field.suggestions;
-  }
+function getSuggestions(field: EditorField, options: CardEditorOptions): string[] {
+	switch (field.fieldName) {
+		case "ProgressState":
+			return options.states;
+		case "ConcernArea":
+			return options.areas;
+		case "AssignedTo":
+			return options.assignees;
+		case "Tags":
+			return options.tags;
+		default:
+			return field.suggestions || [];
+	}
 }
 
-function createInput(field: EditorField, value: string, options: CardEditorOptions, container: HTMLElement): HTMLInputElement | HTMLTextAreaElement {
-  let input: HTMLInputElement | HTMLTextAreaElement;
+function createTextControl(value: string, readOnly: boolean, suggestions: string[], container: HTMLElement): FieldControl {
+	const input = document.createElement("input");
+	input.type = "text";
+	input.className = "editor-input";
+	input.value = value;
+	input.readOnly = readOnly;
+	if (suggestions.length > 0) {
+		const datalist = document.createElement("datalist");
+		datalist.id = "card-editor-suggestions-" + (++datalistSequence);
+		for (const suggestion of suggestions) {
+			const option = document.createElement("option");
+			option.value = suggestion;
+			datalist.appendChild(option);
+		}
+		container.appendChild(datalist);
+		input.setAttribute("list", datalist.id);
+	}
+	return { element: input, read: () => input.value.trim(), focus: () => input.focus() };
+}
 
-  if (field.kind === "multiline") {
-    const textArea = document.createElement("textarea");
-    textArea.rows = 8;
-    input = textArea;
-  } else {
-    const textInput = document.createElement("input");
-    textInput.type = "text";
-    const suggestions = getSuggestions(field, options);
-    if (suggestions !== null && suggestions.length > 0) {
-      const datalist = document.createElement("datalist");
-      datalist.id = "card-editor-suggestions-" + (++datalistSequence);
-      for (const suggestion of suggestions) {
-        const option = document.createElement("option");
-        option.value = suggestion;
-        datalist.appendChild(option);
-      }
-      container.appendChild(datalist);
-      textInput.setAttribute("list", datalist.id);
-    }
-    input = textInput;
-  }
+function createMultilineControl(value: string, readOnly: boolean): FieldControl {
+	const textArea = document.createElement("textarea");
+	textArea.className = "editor-input";
+	textArea.rows = 6;
+	textArea.value = value;
+	textArea.readOnly = readOnly;
+	return { element: textArea, read: () => textArea.value, focus: () => textArea.focus() };
+}
 
-  input.className = "editor-input";
-  input.name = field.fieldName;
-  input.value = value;
-  input.readOnly = options.readOnly || (field.definition !== undefined && !field.definition.isWritable);
-  return input;
+/**
+ * Dropdown of the known values; '(other value...)' switches to a free text input (nothing gets lost
+ * if the current value is not part of the catalog - it is always offered).
+ */
+function createChoiceControl(value: string, readOnly: boolean, knownValues: string[], allowEmpty: boolean): FieldControl {
+	const wrapper = document.createElement("span");
+	wrapper.className = "editor-choice";
+	const select = document.createElement("select");
+	select.className = "editor-input";
+	select.disabled = readOnly;
+	const input = document.createElement("input");
+	input.type = "text";
+	input.className = "editor-input";
+	input.hidden = true;
+	input.readOnly = readOnly;
+
+	const values: string[] = [];
+	if (allowEmpty) {
+		values.push("");
+	}
+	for (const knownValue of knownValues) {
+		if (values.indexOf(knownValue) < 0) {
+			values.push(knownValue);
+		}
+	}
+	if (values.indexOf(value) < 0) {
+		values.push(value);
+	}
+	for (const optionValue of values) {
+		const option = document.createElement("option");
+		option.value = optionValue;
+		option.textContent = optionValue.length === 0 ? "(none)" : optionValue;
+		select.appendChild(option);
+	}
+	const otherOption = document.createElement("option");
+	otherOption.value = otherValueOption;
+	otherOption.textContent = "(other value...)";
+	select.appendChild(otherOption);
+	select.value = value;
+
+	select.addEventListener("change", () => {
+		if (select.value === otherValueOption) {
+			select.hidden = true;
+			input.hidden = false;
+			input.value = "";
+			input.focus();
+		}
+	});
+
+	wrapper.appendChild(select);
+	wrapper.appendChild(input);
+
+	return {
+		element: wrapper,
+		read: () => (input.hidden ? select.value : input.value.trim()),
+		focus: () => (input.hidden ? select.focus() : input.focus())
+	};
+}
+
+/**
+ * Tag input: colored tag bubbles (x = remove) plus an input with the known tags as suggestions
+ * (Enter / comma = add; new tags are allowed).
+ */
+function createTagControl(value: string, readOnly: boolean, knownTags: string[], container: HTMLElement): FieldControl {
+	const wrapper = document.createElement("div");
+	wrapper.className = "editor-input editor-tags";
+	const tags: string[] = parseTags(value);
+	const input = document.createElement("input");
+	input.type = "text";
+	input.className = "editor-tag-input";
+	input.placeholder = readOnly ? "" : "Add tag...";
+	input.hidden = readOnly;
+
+	const datalist = document.createElement("datalist");
+	datalist.id = "card-editor-tags-" + (++datalistSequence);
+	for (const knownTag of knownTags) {
+		const option = document.createElement("option");
+		option.value = knownTag;
+		datalist.appendChild(option);
+	}
+	container.appendChild(datalist);
+	input.setAttribute("list", datalist.id);
+
+	const render = (): void => {
+		wrapper.replaceChildren();
+		tags.forEach((tag, index) => {
+			const bubble = createTagElement(tag, undefined);
+			if (!readOnly) {
+				const remove = document.createElement("button");
+				remove.type = "button";
+				remove.className = "tag-remove";
+				remove.textContent = "\u00D7";
+				remove.title = "Remove tag '" + tag + "'";
+				remove.addEventListener("click", () => {
+					tags.splice(index, 1);
+					render();
+					input.focus();
+				});
+				bubble.appendChild(remove);
+			}
+			wrapper.appendChild(bubble);
+		});
+		wrapper.appendChild(input);
+	};
+
+	const commit = (): void => {
+		for (const tag of parseTags(input.value)) {
+			// reuse the spelling of a known tag
+			const known = knownTags.find((candidate) => candidate.toLowerCase() === tag.toLowerCase());
+			const effective = known === undefined ? tag : known;
+			if (!tags.some((existing) => existing.toLowerCase() === effective.toLowerCase())) {
+				tags.push(effective);
+			}
+		}
+		input.value = "";
+		render();
+		input.focus();
+	};
+
+	input.addEventListener("keydown", (event) => {
+		if (event.key === "Enter" || event.key === ",") {
+			event.preventDefault();
+			commit();
+		} else if (event.key === "Backspace" && input.value.length === 0 && tags.length > 0) {
+			tags.pop();
+			render();
+			input.focus();
+		}
+	});
+	// a value picked from the suggestions is added immediately
+	input.addEventListener("change", () => {
+		if (knownTags.some((candidate) => candidate.toLowerCase() === input.value.trim().toLowerCase())) {
+			commit();
+		}
+	});
+	wrapper.addEventListener("click", () => input.focus());
+
+	render();
+
+	return {
+		element: wrapper,
+		read: () => {
+			const pending = parseTags(input.value);
+			return formatTags(tags.concat(pending));
+		},
+		focus: () => input.focus()
+	};
+}
+
+function createControl(field: EditorField, card: WorkItem, options: CardEditorOptions, container: HTMLElement): FieldControl {
+	const value = field.getValue(card);
+	const readOnly = options.readOnly || (field.definition !== undefined && !field.definition.isWritable);
+	const suggestions = getSuggestions(field, options);
+
+	switch (field.kind) {
+		case "multiline":
+			return createMultilineControl(value, readOnly);
+		case "tags":
+			return createTagControl(value, readOnly, suggestions, container);
+		case "choice":
+			return createChoiceControl(value, readOnly, suggestions, field.fieldName !== "ProgressState");
+		default:
+			return createTextControl(value, readOnly, suggestions, container);
+	}
 }
 
 /**
@@ -136,126 +320,146 @@ function createInput(field: EditorField, value: string, options: CardEditorOptio
  * or null if the editor was cancelled / nothing was changed.
  */
 export function openCardEditor(card: WorkItem, options: CardEditorOptions): Promise<Record<string, unknown> | null> {
-  return new Promise<Record<string, unknown> | null>((resolve) => {
-    const dialog = document.createElement("dialog");
-    dialog.className = "editor-dialog state-border-" + getRootState(card.progressState).toLowerCase();
+	return new Promise<Record<string, unknown> | null>((resolve) => {
+		const dialog = document.createElement("dialog");
+		dialog.className = "editor-dialog";
+		dialog.style.borderLeftColor = getCardColor(card);
 
-    const form = document.createElement("form");
-    form.method = "dialog";
-    form.className = "editor-form";
+		const form = document.createElement("form");
+		form.method = "dialog";
+		form.className = "editor-form";
 
-    const header = document.createElement("div");
-    header.className = "editor-header";
-    const heading = document.createElement("h2");
-    heading.className = "editor-title";
-    heading.textContent = options.readOnly ? "Card" : "Edit card";
-    const identity = document.createElement("span");
-    identity.className = "editor-identity";
-    identity.textContent = card.origin + " #" + card.originRelatedId;
-    header.appendChild(heading);
-    header.appendChild(identity);
-    form.appendChild(header);
+		const header = document.createElement("div");
+		header.className = "editor-header";
+		const heading = document.createElement("h2");
+		heading.className = "editor-title";
+		heading.appendChild(createCardIdentity(card, "editor-identity"));
+		header.appendChild(heading);
+		form.appendChild(header);
 
-    const body = document.createElement("div");
-    body.className = "editor-body";
-    const inputs = new Map<EditorField, HTMLInputElement | HTMLTextAreaElement>();
-    const allFields: EditorField[] = editorFields.slice();
-    for (const definition of options.fields) {
-      allFields.push(createDynamicField(definition));
-    }
-    let isSectionTitleAdded = false;
+		const body = document.createElement("div");
+		body.className = "editor-body";
+		const controls = new Map<EditorField, FieldControl>();
+		let richTextEditor: RichTextEditor | null = null;
+		const allFields: EditorField[] = editorFields.slice();
+		for (const definition of options.fields) {
+			allFields.push(createDynamicField(definition));
+		}
+		let isSectionTitleAdded = false;
 
-    for (const field of allFields) {
-      if (field.definition !== undefined && !isSectionTitleAdded) {
-        const sectionTitle = document.createElement("div");
-        sectionTitle.className = "editor-section-title editor-row-wide";
-        sectionTitle.textContent = "Fields";
-        body.appendChild(sectionTitle);
-        isSectionTitleAdded = true;
-      }
-      const row = document.createElement("label");
-      row.className = field.kind === "multiline" ? "editor-row editor-row-wide" : "editor-row";
-      const caption = document.createElement("span");
-      caption.className = "editor-caption";
-      caption.textContent = field.label;
-      row.appendChild(caption);
-      const input = createInput(field, field.getValue(card), options, row);
-      row.appendChild(input);
-      body.appendChild(row);
-      inputs.set(field, input);
-    }
-    form.appendChild(body);
+		for (const field of allFields) {
+			if (field.definition !== undefined && !isSectionTitleAdded) {
+				const sectionTitle = document.createElement("div");
+				sectionTitle.className = "editor-section-title editor-row-wide";
+				sectionTitle.textContent = "Fields";
+				body.appendChild(sectionTitle);
+				isSectionTitleAdded = true;
+			}
+			const isWide = field.kind === "multiline" || field.kind === "richText" || field.kind === "tags";
+			// 'div' instead of 'label': a label would forward clicks into the first control (e.g. toolbar buttons)
+			const row = document.createElement(field.kind === "richText" || field.kind === "tags" ? "div" : "label");
+			row.className = isWide ? "editor-row editor-row-wide" : "editor-row";
+			const caption = document.createElement("span");
+			caption.className = "editor-caption";
+			caption.textContent = field.label;
+			row.appendChild(caption);
 
-    const buttons = document.createElement("div");
-    buttons.className = "confirm-buttons";
+			if (field.kind === "richText") {
+				richTextEditor = createRichTextEditor(field.getValue(card), card.bodyContentMimetype, options.readOnly);
+				row.appendChild(richTextEditor.element);
+			} else {
+				const control = createControl(field, card, options, row);
+				row.appendChild(control.element);
+				controls.set(field, control);
+			}
+			body.appendChild(row);
+		}
+		form.appendChild(body);
 
-    const cancelButton = document.createElement("button");
-    cancelButton.type = "button";
-    cancelButton.className = "button button-secondary";
-    cancelButton.textContent = options.readOnly ? "Close" : "Cancel";
-    buttons.appendChild(cancelButton);
+		const buttons = document.createElement("div");
+		buttons.className = "confirm-buttons";
 
-    let saveButton: HTMLButtonElement | null = null;
-    if (!options.readOnly) {
-      saveButton = document.createElement("button");
-      saveButton.type = "submit";
-      saveButton.className = "button";
-      saveButton.textContent = "Save";
-      buttons.appendChild(saveButton);
-    }
-    form.appendChild(buttons);
+		const cancelButton = document.createElement("button");
+		cancelButton.type = "button";
+		cancelButton.className = "button button-secondary";
+		cancelButton.textContent = options.readOnly ? "Close" : "Cancel";
+		buttons.appendChild(cancelButton);
 
-    dialog.appendChild(form);
-    document.body.appendChild(dialog);
+		if (!options.readOnly) {
+			const saveButton = document.createElement("button");
+			saveButton.type = "submit";
+			saveButton.className = "button";
+			saveButton.textContent = "Save";
+			buttons.appendChild(saveButton);
+		}
+		form.appendChild(buttons);
 
-    let result: Record<string, unknown> | null = null;
+		dialog.appendChild(form);
+		document.body.appendChild(dialog);
 
-    cancelButton.addEventListener("click", () => dialog.close());
+		let result: Record<string, unknown> | null = null;
 
-    form.addEventListener("submit", () => {
-      if (options.readOnly) {
-        return;
-      }
-      const changes: Record<string, unknown> = {};
-      for (const [field, input] of inputs) {
-        const newText = field.kind === "multiline" ? input.value : input.value.trim();
-        if (newText === field.getValue(card)) {
-          continue;
-        }
-        if (field.definition !== undefined) {
-          if (!field.definition.isWritable) {
-            continue;
-          }
-          if (newText.length === 0) {
-            changes[field.fieldName] = null;
-          } else {
-            changes[field.fieldName] = parseFieldValue(field.definition, newText);
-          }
-        } else if (field.kind === "tags") {
-          const newTags = parseTags(newText);
-          if (formatTags(newTags) !== field.getValue(card)) {
-            changes[field.fieldName] = newTags;
-          }
-        } else {
-          changes[field.fieldName] = newText;
-        }
-      }
-      if (Object.keys(changes).length > 0) {
-        result = changes;
-      }
-    });
+		cancelButton.addEventListener("click", () => dialog.close());
 
-    dialog.addEventListener("close", () => {
-      dialog.remove();
-      resolve(result);
-    });
+		// Enter within single line inputs (e.g. the tag input) must not submit the form
+		form.addEventListener("keydown", (event) => {
+			const target = event.target as HTMLElement;
+			if (event.key === "Enter" && target.classList.contains("editor-tag-input")) {
+				event.preventDefault();
+			}
+		});
 
-    dialog.showModal();
-    const firstInput = inputs.get(editorFields[0]);
-    if (firstInput !== undefined && !options.readOnly) {
-      firstInput.focus();
-    } else {
-      cancelButton.focus();
-    }
-  });
+		form.addEventListener("submit", () => {
+			if (options.readOnly) {
+				return;
+			}
+			const changes: Record<string, unknown> = {};
+			for (const [field, control] of controls) {
+				const newText = control.read();
+				if (newText === field.getValue(card)) {
+					continue;
+				}
+				if (field.definition !== undefined) {
+					if (!field.definition.isWritable) {
+						continue;
+					}
+					if (newText.length === 0) {
+						changes[field.fieldName] = null;
+					} else {
+						changes[field.fieldName] = parseFieldValue(field.definition, newText);
+					}
+				} else if (field.kind === "tags") {
+					const newTags = parseTags(newText);
+					if (formatTags(newTags) !== field.getValue(card)) {
+						changes[field.fieldName] = newTags;
+					}
+				} else {
+					changes[field.fieldName] = newText;
+				}
+			}
+			// the description is only written if it was really edited (untouched HTML / Markdown stays byte-identical)
+			if (richTextEditor !== null && richTextEditor.isChanged()) {
+				changes["BodyContent"] = richTextEditor.getContent();
+				if (richTextEditor.getMimeType() !== asText(card.bodyContentMimetype)) {
+					changes["BodyContentMimetype"] = richTextEditor.getMimeType();
+				}
+			}
+			if (Object.keys(changes).length > 0) {
+				result = changes;
+			}
+		});
+
+		dialog.addEventListener("close", () => {
+			dialog.remove();
+			resolve(result);
+		});
+
+		dialog.showModal();
+		const firstControl = controls.get(editorFields[0]);
+		if (firstControl !== undefined && !options.readOnly) {
+			firstControl.focus();
+		} else {
+			cancelButton.focus();
+		}
+	});
 }

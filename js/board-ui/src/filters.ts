@@ -82,19 +82,32 @@ function getOperatorsForType(fieldType: string): FilterOperator[] {
 
 /**
  * Returns the built-in fields plus the PROMOTED additional fields of the board.
+ * 'getKnownValues' provides the known values (catalog) of the built-in fields for the value dropdown.
  */
-export function getFilterableFields(fields: BoardFieldDefinition[] | null | undefined): FilterableField[] {
-  const result: FilterableField[] = builtInFilterableFields.slice();
+export function getFilterableFields(
+  fields: BoardFieldDefinition[] | null | undefined,
+  getKnownValues: ((fieldName: string) => string[]) | null = null
+): FilterableField[] {
+  const result: FilterableField[] = builtInFilterableFields.map((field) => {
+    if (getKnownValues === null) {
+      return field;
+    }
+    return Object.assign({}, field, { allowedValues: getKnownValues(field.fieldName) });
+  });
   for (const field of fields || []) {
     if (!field || !field.fieldName || !field.isPromoted) {
       continue;
+    }
+    let allowedValues: string[] = field.allowedValues || [];
+    if (allowedValues.length === 0 && field.fieldType === "identity" && getKnownValues !== null) {
+      allowedValues = getKnownValues("AssignedTo");
     }
     result.push({
       fieldName: field.fieldName,
       label: field.label || field.fieldName,
       fieldType: field.fieldType,
       operators: getOperatorsForType(field.fieldType),
-      allowedValues: field.allowedValues || []
+      allowedValues: allowedValues
     });
   }
   return result;

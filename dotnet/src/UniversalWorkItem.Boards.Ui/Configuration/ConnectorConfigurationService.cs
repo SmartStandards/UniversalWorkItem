@@ -47,6 +47,12 @@ namespace Collaboration.WorkTracking.Boards {
     /// </summary>
     BoardFieldDefinition[] GetFieldDefinitions(ConnectorConfigurationDto configuration);
 
+    /// <summary>
+    /// AzureDevOps: returns the teams of the project of the given (unsaved) settings. Selecting a team offers the
+    /// columns of its Kanban board (e.g. 'Signed-Off') as field 'TeamBoard.Column'.
+    /// </summary>
+    string[] GetTeams(ConnectorConfigurationDto configuration);
+
   }
 
   /// <summary>
@@ -111,6 +117,7 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.ServerUrl = configuration.ServerUrl;
 				dto.ProjectName = configuration.ProjectName;
 				dto.WorkItemType = configuration.WorkItemType;
+				dto.TeamName = configuration.TeamName;
 				dto.ExternalBoardId = configuration.ExternalBoardId;
 				dto.DirectoryPath = configuration.DirectoryPath;
 				dto.IsReadOnly = configuration.IsReadOnly;
@@ -123,6 +130,8 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.ClearableFieldNames = NormalizeFieldNames(configuration.ClearableFieldNames);
 				dto.FieldSchemaJson = Trim(configuration.FieldSchemaJson);
 				dto.PromotedFieldNames = NormalizeFieldNames(configuration.PromotedFieldNames);
+				dto.HiddenWorkItemClasses = NormalizeFieldNames(configuration.HiddenWorkItemClasses);
+				dto.TagSemantics = BoardTagSemantics.Normalize(configuration.TagSemantics);
 
 				result.Add(dto);
 			}
@@ -247,6 +256,7 @@ namespace Collaboration.WorkTracking.Boards {
 				result.ServerUrl = Trim(dto.ServerUrl).TrimEnd('/');
 				result.ProjectName = Trim(dto.ProjectName).Trim('/');
 				result.WorkItemType = Trim(dto.WorkItemType);
+				result.TeamName = Trim(dto.TeamName);
 
 				if (result.ServerUrl.Length == 0 || result.ProjectName.Length == 0) {
 					throw new ArgumentException("Organization url and project must be specified.");
@@ -342,6 +352,8 @@ namespace Collaboration.WorkTracking.Boards {
 
 			result.FieldSchemaJson = Trim(dto.FieldSchemaJson);
 			result.PromotedFieldNames = NormalizeFieldNames(dto.PromotedFieldNames);
+			result.HiddenWorkItemClasses = NormalizeFieldNames(dto.HiddenWorkItemClasses);
+			result.TagSemantics = BoardTagSemantics.Normalize(dto.TagSemantics);
 
 			// validates the overlay (throws an ArgumentException with a readable message)
 			BoardFieldSchema.Parse(result.FieldSchemaJson);
@@ -402,7 +414,42 @@ namespace Collaboration.WorkTracking.Boards {
 		}
 
 		/// <summary>
-		/// Returns the fields of the connected system (only Azure DevOps publishes its fields - the other connectors
+		/// AzureDevOps: returns the teams of the project (empty for all other connectors).
+		/// </summary>
+		public string[] GetTeams(ConnectorConfigurationDto configuration) {
+
+			ConnectorConfiguration effective = this.Merge(configuration);
+
+			if (effective.ConnectorType != ConnectorTypes.AzureDevOps) {
+				return new string[0];
+			}
+
+			IWorkItemRepository repository = CreateRepository(effective);
+
+			try {
+
+				AzureDevOpsWorkItemRepository azureDevOpsRepository = repository as AzureDevOpsWorkItemRepository;
+
+				if (azureDevOpsRepository == null) {
+					return new string[0];
+				}
+
+				return azureDevOpsRepository.GetTeamNames();
+			}
+			finally {
+
+				IDisposable disposable = repository as IDisposable;
+
+				if (disposable != null) {
+					disposable.Dispose();
+				}
+
+			}
+
+		}
+
+		/// <summary>
+		/// Returns the fields of the connected system (only Azure DevOps publishes its fields
 		/// return an empty array, their additional fields can be declared via the field schema overlay).
 		/// </summary>
 		internal static BoardFieldDefinition[] DiscoverFields(IWorkItemRepository repository) {
@@ -566,7 +613,30 @@ namespace Collaboration.WorkTracking.Boards {
 				GetFullTextFieldNames(configuration), CanSearchLongTexts(configuration)
 			);
 
-			registry.Register(configuration.BoardId, configuration.Title, configuration.IsReadOnly, repository, fieldSchemaProvider);
+			IWorkItemRepository boardRepository = repository;
+
+			if (BoardScopeWorkItemRepository.IsRequired(configuration.HiddenWorkItemClasses, configuration.TagSemantics)) {
+				// the decorator owns the provider repository (disposing the board disposes the provider)
+				boardRepository = new BoardScopeWorkItemRepository(repository, configuration.HiddenWorkItemClasses, configuration.TagSemantics);
+			}
+
+			registry.Register(
+				configuration.BoardId, configuration.Title, configuration.IsReadOnly, boardRepository, fieldSchemaProvider, CreateCatalogProvider(repository)
+			);
+		}
+
+		/// <summary>
+		/// Creates the catalog provider of the connector (null = the catalog is built from the cards only).
+		/// </summary>
+		private static IBoardCatalogProvider CreateCatalogProvider(IWorkItemRepository repository) {
+
+			AzureDevOpsWorkItemRepository azureDevOpsRepository = repository as AzureDevOpsWorkItemRepository;
+
+			if (azureDevOpsRepository != null) {
+				return new AzureDevOpsBoardCatalogProvider(azureDevOpsRepository);
+			}
+
+			return null;
 		}
 
 		/// <summary>
@@ -611,6 +681,7 @@ namespace Collaboration.WorkTracking.Boards {
 				);
 				azureDevOpsRepository.AllowFullTextApproximation = configuration.AllowFullTextApproximation;
 				azureDevOpsRepository.ClearableFieldNames = NormalizeFieldNames(configuration.ClearableFieldNames);
+				azureDevOpsRepository.TeamName = Trim(configuration.TeamName);
 
 				return azureDevOpsRepository;
 			}

@@ -135,8 +135,8 @@ namespace Collaboration.WorkTracking.Boards {
 
     /// <summary>
     /// Brings the predicate values of a filter which was deserialized from the wire (JToken / JsonElement, or only
-    /// 'ValueSerialized' set) into plain CLR values (string, long, double, bool, string[]) and keeps 'Value' and
-    /// 'ValueSerialized' consistent. So every connector receives the same shape, independent of the serializer.
+    /// 'ValueSerialized' set) into a canonical JSON serialization of plain CLR values (string, long, double, bool,
+    /// string[]). So every connector receives the same shape, independent of the serializer.
     /// </summary>
     internal static ExpressionTree NormalizeFilter(ExpressionTree filter) {
 
@@ -169,9 +169,9 @@ namespace Collaboration.WorkTracking.Boards {
 
     private static void NormalizePredicate(FieldPredicate predicate) {
 
-      object rawValue = predicate.Value;
+      object rawValue = null;
 
-      if (rawValue == null && !string.IsNullOrEmpty(predicate.ValueSerialized)) {
+      if (!string.IsNullOrEmpty(predicate.ValueSerialized)) {
 
         try {
           rawValue = JToken.Parse(predicate.ValueSerialized);
@@ -186,7 +186,6 @@ namespace Collaboration.WorkTracking.Boards {
       object clrValue = ToClrValue(rawValue);
 
       predicate.ValueSerialized = JsonConvert.SerializeObject(clrValue);
-      predicate.Value = clrValue;
     }
 
     private static object ToClrValue(object value) {

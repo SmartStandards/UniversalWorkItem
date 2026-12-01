@@ -1,10 +1,13 @@
 import {
+  BoardTagSemantic,
   ConnectorConfiguration,
   ConnectorType,
+  TagSemanticKinds,
   deleteConnectorConfiguration,
   discoverFieldSchema,
   getConnectorConfigurations,
   getFieldDefinitions,
+  getTeams,
   saveConnectorConfiguration,
   testConnectorConfiguration
 } from "./boardApi";
@@ -57,7 +60,10 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     allowFullTextApproximation: false,
     clearableFieldNames: [],
     fieldSchemaJson: "",
-    promotedFieldNames: []
+    promotedFieldNames: [],
+    teamName: "",
+    hiddenWorkItemClasses: [],
+    tagSemantics: []
   };
 }
 
@@ -129,9 +135,11 @@ function describeSource(configuration: ConnectorConfiguration): string {
 
 /**
  * Opens the connector configuration (list of connector boards + editor).
+ * 'selectBoardId' preselects a board (e.g. to edit its board properties), 'knownWorkItemClasses' are offered
+ * as checkboxes for the hidden work item types.
  * Resolves the id of the last saved board (null, if nothing was changed).
  */
-export function openConfigurationDialog(): Promise<string | null> {
+export function openConfigurationDialog(selectBoardId: string | null = null, knownWorkItemClasses: string[] = []): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
     let changedBoardId: string | null = null;
     let changed = false;
@@ -211,6 +219,43 @@ export function openConfigurationDialog(): Promise<string | null> {
       maxIssuesInput.min = "1";
       maxIssuesInput.max = "5000";
 
+      // AzureDevOps team (the options are loaded on demand, because the settings may not be saved yet)
+      const teamSelect = createElement<HTMLSelectElement>("select", "editor-input");
+      const setTeamOptions = (teams: string[], selected: string): void => {
+        teamSelect.replaceChildren();
+        const noneOption = document.createElement("option");
+        noneOption.value = "";
+        noneOption.textContent = "(no team - state categories only)";
+        teamSelect.appendChild(noneOption);
+        const names = teams.slice();
+        if (selected && names.indexOf(selected) < 0) {
+          names.unshift(selected);
+        }
+        for (const name of names) {
+          const option = document.createElement("option");
+          option.value = name;
+          option.textContent = name;
+          teamSelect.appendChild(option);
+        }
+        teamSelect.value = selected || "";
+      };
+      setTeamOptions([], configuration.teamName || "");
+      const teamField = createElement("div", "config-inline");
+      teamField.appendChild(teamSelect);
+      teamField.appendChild(createButton("Load teams", "button button-secondary", async () => {
+        if (!validate()) {
+          return;
+        }
+        setStatus("Loading the teams...", false);
+        try {
+          const teams = await getTeams(collect());
+          setTeamOptions(teams, teamSelect.value);
+          setStatus(teams.length + " teams loaded - choose one and load / promote the field 'TeamBoard.Column'.", false);
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error), true);
+        }
+      }));
+
       let tokenPlaceholder = "";
       let requiredInputs: HTMLInputElement[] = [];
       const rows: HTMLElement[] = [];
@@ -226,6 +271,13 @@ export function openConfigurationDialog(): Promise<string | null> {
           rows.push(createRow("Organization url", serverUrlInput, undefined, true));
           rows.push(createRow("Project", projectInput));
           rows.push(createRow("Type of new work items", workItemTypeInput));
+          rows.push(createRow(
+            "Team",
+            teamField,
+            "Optional. The columns of the Kanban board of this team (e.g. 'Signed-Off') are offered as field " +
+            "'TeamBoard.Column' - promote it below to use it as Columns / Group by. Moving a card into a column also sets the mapped state.",
+            true
+          ));
           break;
         case "Trello":
           titleInput.placeholder = "default: Trello: board";
@@ -449,6 +501,115 @@ export function openConfigurationDialog(): Promise<string | null> {
       rows.push(promotedActions);
       renderPromotedSummary();
 
+      // board properties: hidden work item types
+      const hiddenClasses = new Set<string>(configuration.hiddenWorkItemClasses || []);
+      const hiddenList = createElement("div", "config-promoted-list editor-row-wide");
+      const hiddenInput = createTextInput("");
+      hiddenInput.placeholder = "e.g. AzureDevOps.Epic";
+
+      const renderHiddenClasses = (): void => {
+        hiddenList.replaceChildren();
+        const candidates = new Set<string>(knownWorkItemClasses);
+        for (const value of hiddenClasses) {
+          candidates.add(value);
+        }
+        if (candidates.size === 0) {
+          hiddenList.appendChild(createElement("span", "config-hint", "No work item types known yet - add them by name."));
+          return;
+        }
+        for (const value of Array.from(candidates).sort((a, b) => a.localeCompare(b))) {
+          const checkbox = createCheckbox(hiddenClasses.has(value), value);
+          checkbox.row.classList.add("config-promoted-item");
+          checkbox.input.addEventListener("change", () => {
+            if (checkbox.input.checked) {
+              hiddenClasses.add(value);
+            } else {
+              hiddenClasses.delete(value);
+            }
+          });
+          hiddenList.appendChild(checkbox.row);
+        }
+      };
+
+      rows.push(createElement("div", "config-section-title editor-row-wide", "Board properties"));
+      rows.push(createElement(
+        "span", "config-hint editor-row-wide",
+        "Ticked work item types are never shown on this board (mandatory default filter)."
+      ));
+      rows.push(hiddenList);
+      const hiddenActions = createElement("div", "config-inline editor-row-wide");
+      hiddenActions.appendChild(hiddenInput);
+      hiddenActions.appendChild(createButton("Hide type", "button button-secondary", () => {
+        const value = hiddenInput.value.trim();
+        if (value.length > 0) {
+          hiddenClasses.add(value);
+          hiddenInput.value = "";
+          renderHiddenClasses();
+        }
+      }));
+      rows.push(hiddenActions);
+      renderHiddenClasses();
+
+      // board properties: tag semantics
+      const tagSemantics: BoardTagSemantic[] = (configuration.tagSemantics || []).map((entry) => ({
+        tag: entry.tag, semantic: entry.semantic, value: entry.value
+      }));
+      const tagTable = createElement("div", "config-tag-semantics editor-row-wide");
+
+      const renderTagSemantics = (): void => {
+        tagTable.replaceChildren();
+        if (tagSemantics.length === 0) {
+          tagTable.appendChild(createElement("span", "config-hint", "All tags are plain tags."));
+        }
+        tagSemantics.forEach((entry, index) => {
+          const line = createElement("div", "config-inline");
+          const tagInput = createTextInput(entry.tag);
+          tagInput.placeholder = "tag";
+          tagInput.addEventListener("input", () => {
+            entry.tag = tagInput.value;
+          });
+          const semanticSelect = createElement<HTMLSelectElement>("select", "editor-input");
+          for (const kind of TagSemanticKinds) {
+            const option = document.createElement("option");
+            option.value = kind;
+            option.textContent = kind;
+            semanticSelect.appendChild(option);
+          }
+          semanticSelect.value = entry.semantic || "Tag";
+          semanticSelect.addEventListener("change", () => {
+            entry.semantic = semanticSelect.value;
+          });
+          const valueInput = createTextInput(entry.value);
+          valueInput.placeholder = "value, e.g. /area, Working, Working.Review";
+          valueInput.addEventListener("input", () => {
+            entry.value = valueInput.value;
+          });
+          line.appendChild(tagInput);
+          line.appendChild(semanticSelect);
+          line.appendChild(valueInput);
+          line.appendChild(createButton("\u2716", "button button-secondary", () => {
+            tagSemantics.splice(index, 1);
+            renderTagSemantics();
+          }));
+          tagTable.appendChild(line);
+        });
+      };
+
+      rows.push(createElement("div", "config-section-title editor-row-wide", "Tag meanings"));
+      rows.push(createElement(
+        "span", "config-hint editor-row-wide",
+        "Gives tags a meaning: ConcernArea (value: area path), State (value: root state), SubState (value: e.g. 'Working.Review'), " +
+        "High/LowPriorityIndicator (priority marker)."
+      ));
+      rows.push(tagTable);
+      const tagActions = createElement("div", "config-actions editor-row-wide");
+      tagActions.appendChild(createButton("+ Add tag meaning", "button button-secondary", () => {
+        tagSemantics.push({ tag: "", semantic: "SubState", value: "" });
+        renderTagSemantics();
+      }));
+      rows.push(tagActions);
+      renderTagSemantics();
+
       const collect = (): ConnectorConfiguration => ({
         boardId: configuration.boardId,
         title: titleInput.value.trim(),
@@ -470,7 +631,12 @@ export function openConfigurationDialog(): Promise<string | null> {
         allowFullTextApproximation: fullText.input.checked,
         clearableFieldNames: clearableInput.value.split(/[,;\n]/).map((name) => name.trim()).filter((name) => name.length > 0),
         fieldSchemaJson: schemaInput.value.trim(),
-        promotedFieldNames: Array.from(promotedOriginalNames.values())
+        promotedFieldNames: Array.from(promotedOriginalNames.values()),
+        teamName: info.type === "AzureDevOps" ? teamSelect.value : "",
+        hiddenWorkItemClasses: Array.from(hiddenClasses),
+        tagSemantics: tagSemantics
+          .filter((entry) => entry.tag.trim().length > 0)
+          .map((entry) => ({ tag: entry.tag.trim(), semantic: entry.semantic, value: entry.value.trim() }))
       });
 
       const validate = (): boolean => {
@@ -595,7 +761,7 @@ export function openConfigurationDialog(): Promise<string | null> {
 
     dialog.showModal();
 
-    reloadList(null).catch((error) => {
+    reloadList(selectBoardId).catch((error) => {
       setStatus(error instanceof Error ? error.message : String(error), true);
     });
   });

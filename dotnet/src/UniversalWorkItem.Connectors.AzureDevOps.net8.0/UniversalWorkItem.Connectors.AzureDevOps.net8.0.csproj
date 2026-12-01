@@ -40,12 +40,12 @@
   <Import Project="..\UniversalWorkItem.Connectors.AzureDevOps\UniversalWorkItem.Connectors.AzureDevOps.projitems" Label="Shared" />
 
   <ItemGroup>
-    <PackageReference Include="FUSE-fx.EntityAnnotations" Version="4.2.2" />
-    <PackageReference Include="FUSE-fx.ModelDescription" Version="2.0.22" />
-    <PackageReference Include="FUSE-fx.ModelReader" Version="0.2.20" />
-    <PackageReference Include="FUSE-fx.RepositoryContract" Version="1.0.2" />
+    <PackageReference Include="FUSE-fx.EntityAnnotations" Version="4.3.0" />
+    <PackageReference Include="FUSE-fx.ModelDescription" Version="2.1.0" />
+    <PackageReference Include="FUSE-fx.ModelReader" Version="0.3.0" />
+    <PackageReference Include="FUSE-fx.RepositoryContract" Version="3.1.0-customfieldsupport" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageReference Include="SmartStandards.Logging" Version="3.4.3" />
+    <PackageReference Include="SmartStandards.Logging" Version="3.4.4" />
   </ItemGroup>
 
   <ItemGroup>

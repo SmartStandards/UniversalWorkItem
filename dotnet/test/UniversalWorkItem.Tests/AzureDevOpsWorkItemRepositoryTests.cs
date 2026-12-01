@@ -325,7 +325,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       FieldPredicate predicate = new FieldPredicate();
       predicate.FieldName = "Title";
       predicate.Operator = FieldOperators.StartsWith;
-      predicate.Value = "A";
+      predicate.ValueSerialized = "\"A\"";
 
       ExpressionTree filter = ExpressionTree.And(predicate);
 
@@ -421,6 +421,34 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         Assert.AreEqual(_Origin, repository.GetOriginIdentity());
 
       }
+
+    }
+
+    [TestMethod]
+    public void ParseTeamBoard_ReadsColumnFieldAndStateMappings() {
+
+      JObject boardJson = JObject.Parse(
+        "{\"fields\":{\"columnField\":{\"referenceName\":\"WEF_1_Kanban.Column\"}}," +
+        "\"columns\":[{\"name\":\"New\",\"stateMappings\":{\"Task\":\"New\"}}," +
+        "{\"name\":\"Signed-Off\",\"stateMappings\":{\"Task\":\"Closed\",\"Bug\":\"Resolved\"}}]}"
+      );
+
+      AzureDevOpsWorkItemRepository.TeamBoardInfo board = AzureDevOpsWorkItemRepository.ParseTeamBoard(boardJson);
+
+      Assert.IsNotNull(board);
+      Assert.AreEqual("WEF_1_Kanban.Column", board.ColumnFieldReferenceName);
+      Assert.HasCount(2, board.Columns);
+      Assert.AreEqual("Closed", board.FindColumn("signed-off").GetMappedState("Task"));
+      Assert.IsNull(board.FindColumn("Signed-Off").GetMappedState("Epic"));
+      Assert.IsTrue(board.MapsWorkItemType("Bug"));
+      Assert.IsFalse(board.MapsWorkItemType("Epic"));
+
+    }
+
+    [TestMethod]
+    public void ParseTeamBoard_WithoutColumnField_ReturnsNull() {
+
+      Assert.IsNull(AzureDevOpsWorkItemRepository.ParseTeamBoard(JObject.Parse("{\"columns\":[{\"name\":\"New\"}]}")));
 
     }
 

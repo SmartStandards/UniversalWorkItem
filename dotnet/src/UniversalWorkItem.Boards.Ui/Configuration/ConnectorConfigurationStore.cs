@@ -139,6 +139,7 @@ namespace Collaboration.WorkTracking.Boards {
         copy.ServerUrl = configuration.ServerUrl;
         copy.ProjectName = configuration.ProjectName;
         copy.WorkItemType = configuration.WorkItemType;
+        copy.TeamName = configuration.TeamName;
         copy.ExternalBoardId = configuration.ExternalBoardId;
         copy.ApiKey = this.Protect(configuration.ApiKey);
         copy.DirectoryPath = configuration.DirectoryPath;
@@ -146,6 +147,8 @@ namespace Collaboration.WorkTracking.Boards {
         copy.ClearableFieldNames = configuration.ClearableFieldNames;
         copy.FieldSchemaJson = configuration.FieldSchemaJson;
         copy.PromotedFieldNames = configuration.PromotedFieldNames;
+        copy.HiddenWorkItemClasses = configuration.HiddenWorkItemClasses;
+        copy.TagSemantics = configuration.TagSemantics;
         copy.AccessToken = this.Protect(configuration.AccessToken);
 
         protectedCopies.Add(copy);

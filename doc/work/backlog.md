@@ -32,6 +32,9 @@
 | medium | Authentication; real tenant / user resolution instead of defaults. | Persistence is already scoped (D8). |
 | medium | Organization-level GitHub setup (credentials once, repository listing). | Application-level convenience. |
 | low | Replication cache / two-way sync. | Successor of the sync worker idea. |
+| high | Create-card dialog (incl. tag chips / catalog dropdowns of the card editor). | Azure DevOps Board parity; no create flow in the UI yet. |
+| medium | Configurable card color rules (e.g. per column / field values) and tag colors maintained in the board UI. | Contract `BoardColorRule` already exists; today: provider rules + default per work item type. |
+| medium | Persist `BodyContentMimetype` changes in the connectors (e.g. plain text converted to HTML). | Azure DevOps always delivers `text/html`. |
 
 ## Continuous
 

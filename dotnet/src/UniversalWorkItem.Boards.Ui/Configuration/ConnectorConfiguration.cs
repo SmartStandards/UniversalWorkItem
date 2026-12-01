@@ -35,6 +35,47 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _ClearableFieldNames = new string[0];
     private string _FieldSchemaJson = string.Empty;
     private string[] _PromotedFieldNames = new string[0];
+    private string[] _HiddenWorkItemClasses = new string[0];
+    private BoardTagSemantic[] _TagSemantics = new BoardTagSemantic[0];
+    private string _TeamName = string.Empty;
+
+    /// <summary>
+    /// AzureDevOps: the team whose Kanban board columns are exposed as sub-states (e.g. 'Signed-Off').
+    /// Empty = no team board (only the native work item states are used).
+    /// </summary>
+    public string TeamName {
+      get {
+        return _TeamName;
+      }
+      set {
+        _TeamName = value;
+      }
+    }
+
+    /// <summary>
+    /// Work item types (classes, e.g. 'AzureDevOps.Epic') which are never shown on this board - a mandatory
+    /// default filter which is combined with every query (default: none = all types are shown).
+    /// </summary>
+    public string[] HiddenWorkItemClasses {
+      get {
+        return _HiddenWorkItemClasses;
+      }
+      set {
+        _HiddenWorkItemClasses = value;
+      }
+    }
+
+    /// <summary>
+    /// The meaning of tags on this board (tags without entry are plain tags), see <see cref="BoardTagSemantics"/>.
+    /// </summary>
+    public BoardTagSemantic[] TagSemantics {
+      get {
+        return _TagSemantics;
+      }
+      set {
+        _TagSemantics = value;
+      }
+    }
 
     /// <summary>
     /// The (discovered or overlay) fields which are promoted to 'real' board fields: they are offered within the
@@ -270,6 +311,36 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _ClearableFieldNames = new string[0];
     private string _FieldSchemaJson = string.Empty;
     private string[] _PromotedFieldNames = new string[0];
+    private string[] _HiddenWorkItemClasses = new string[0];
+    private BoardTagSemantic[] _TagSemantics = new BoardTagSemantic[0];
+    private string _TeamName = string.Empty;
+
+    public string TeamName {
+      get {
+        return _TeamName;
+      }
+      set {
+        _TeamName = value;
+      }
+    }
+
+    public string[] HiddenWorkItemClasses {
+      get {
+        return _HiddenWorkItemClasses;
+      }
+      set {
+        _HiddenWorkItemClasses = value;
+      }
+    }
+
+    public BoardTagSemantic[] TagSemantics {
+      get {
+        return _TagSemantics;
+      }
+      set {
+        _TagSemantics = value;
+      }
+    }
 
     public string[] PromotedFieldNames {
       get {

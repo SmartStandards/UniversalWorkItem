@@ -1,6 +1,13 @@
-import { BoardFieldDefinition, WorkItem, RootStates, getAreaRoot, getRootState } from "./model";
+import { BoardFieldDefinition, WorkItem, RootStates, getAreaRoot, getRootState, getSubStateLabel } from "./model";
+import { getClassLabel } from "./catalog";
 
-export type BuiltInDimension = "none" | "status" | "areaRoot" | "area" | "assignedTo" | "origin";
+/**
+ * 'status' = the full (detailed) state of a card, 'statusCategory' = only its root state (New, Working, Done, ...).
+ */
+export type BuiltInDimension = "none" | "status" | "statusCategory" | "workItemType" | "areaRoot" | "area" | "assignedTo" | "origin";
+
+/** Default number of cards which are loaded per board. */
+export const DefaultCardLimit = 10000;
 
 /**
  * A built-in dimension or an additional field of the board ('field:' + field name, e.g. 'field:Custom.Severity').
@@ -31,6 +38,12 @@ export interface ViewState {
   /** Area columns which are drilled down into their sub-areas (default: not drilled down). */
   expandedAreas: Set<string>;
   collapsedGroups: Set<string>;
+  /** User-defined order of the column values per dimension (values not listed follow in their default order). */
+  columnOrders: Record<string, string[]>;
+  /** Maximum number of cards which are loaded. */
+  cardLimit: number;
+  /** True = the newest cards are loaded (default), false = the oldest ones. */
+  newestFirst: boolean;
 }
 
 export const UnassignedLabel = "(unassigned)";
@@ -38,6 +51,8 @@ export const UnassignedLabel = "(unassigned)";
 export const DimensionLabels: Record<BuiltInDimension, string> = {
   none: "(none)",
   status: "Status",
+  statusCategory: "Status category",
+  workItemType: "Work item type",
   areaRoot: "Area root (source)",
   area: "Area (tree)",
   assignedTo: "Assigned to",
@@ -47,6 +62,8 @@ export const DimensionLabels: Record<BuiltInDimension, string> = {
 /** The first column level always needs a dimension ('none' is not offered). */
 export const ColumnDimensionLabels: Record<Exclude<BuiltInDimension, "none">, string> = {
   status: "Status",
+  statusCategory: "Status category",
+  workItemType: "Work item type",
   areaRoot: "Area root (source)",
   area: "Area (tree)",
   assignedTo: "Assigned to",
@@ -178,8 +195,164 @@ export function createDefaultViewState(): ViewState {
     collapsedColumns: new Set<string>(),
     toggledSplits: new Set<string>(),
     expandedAreas: new Set<string>(),
-    collapsedGroups: new Set<string>()
+    collapsedGroups: new Set<string>(),
+    columnOrders: {},
+    cardLimit: DefaultCardLimit,
+    newestFirst: true
   };
+}
+
+/**
+ * The text which is displayed for a column / group value (e.g. 'Working.Signed-Off' -> 'Signed-Off').
+ */
+export function formatDimensionValue(dimension: Dimension, value: string): string {
+  if (dimension === "status") {
+    return getSubStateLabel(value);
+  }
+  return value;
+}
+
+/**
+ * The root state of a column / group value of a status dimension (used for coloring), null for other dimensions.
+ */
+export function getStateColorKey(dimension: Dimension, value: string): string | null {
+  if (dimension === "status" || dimension === "statusCategory") {
+    return getRootState(value).toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * Maps dimensions of older stored views onto the current ones ('status' was the root state, 'detailedStatus' the full state).
+ */
+function migrateDimension(value: string, version: number): Dimension {
+  if (version < 2) {
+    if (value === "status") {
+      return "statusCategory";
+    }
+    if (value === "detailedStatus") {
+      return "status";
+    }
+  }
+  return value as Dimension;
+}
+
+const viewStorageKeyPrefix = "uwi-board-view:";
+
+/**
+ * Persists the view of a board in the local storage of the browser (failures are ignored - the view is optional).
+ */
+export function saveViewState(boardId: string, view: ViewState): void {
+  try {
+    const stored = {
+      version: 2,
+      cardLimit: view.cardLimit,
+      newestFirst: view.newestFirst,
+      columns: view.columns,
+      secondLevel: view.secondLevel,
+      groupBy: view.groupBy,
+      groupingMode: view.groupingMode,
+      collapsedColumns: Array.from(view.collapsedColumns),
+      toggledSplits: Array.from(view.toggledSplits),
+      expandedAreas: Array.from(view.expandedAreas),
+      collapsedGroups: Array.from(view.collapsedGroups),
+      columnOrders: view.columnOrders
+    };
+    window.localStorage.setItem(viewStorageKeyPrefix + boardId, JSON.stringify(stored));
+  } catch (error) {
+    console.warn("The view of board '" + boardId + "' could not be stored.", error);
+  }
+}
+
+/**
+ * Loads the persisted view of a board (unknown / ill-typed values fall back to the defaults).
+ */
+export function loadViewState(boardId: string): ViewState {
+  const view = createDefaultViewState();
+  try {
+    const text = window.localStorage.getItem(viewStorageKeyPrefix + boardId);
+    if (!text) {
+      return view;
+    }
+    const stored = JSON.parse(text) as Record<string, unknown>;
+    const readString = (value: unknown, fallback: string): string => (typeof value === "string" && value.length > 0 ? value : fallback);
+    const readSet = (value: unknown): Set<string> => new Set<string>(Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : []);
+
+    let version = 1;
+    if (typeof stored["version"] === "number") {
+      version = stored["version"] as number;
+    }
+
+    view.columns = migrateDimension(readString(stored["columns"], view.columns), version);
+    view.secondLevel = migrateDimension(readString(stored["secondLevel"], view.secondLevel), version);
+    view.groupBy = migrateDimension(readString(stored["groupBy"], view.groupBy), version);
+
+    const cardLimit = stored["cardLimit"];
+    if (typeof cardLimit === "number" && cardLimit > 0) {
+      view.cardLimit = Math.floor(cardLimit);
+    }
+    if (stored["newestFirst"] === false) {
+      view.newestFirst = false;
+    }
+    view.groupingMode = stored["groupingMode"] === "withinColumn" ? "withinColumn" : "crossColumn";
+    view.collapsedColumns = readSet(stored["collapsedColumns"]);
+    view.toggledSplits = readSet(stored["toggledSplits"]);
+    view.expandedAreas = readSet(stored["expandedAreas"]);
+    view.collapsedGroups = readSet(stored["collapsedGroups"]);
+
+    const orders = stored["columnOrders"];
+    if (orders !== null && typeof orders === "object" && !Array.isArray(orders)) {
+      for (const [dimension, values] of Object.entries(orders as Record<string, unknown>)) {
+        if (Array.isArray(values)) {
+          view.columnOrders[migrateDimension(dimension, version)] = values.filter((entry) => typeof entry === "string");
+        }
+      }
+    }
+  } catch (error) {
+    console.warn("The stored view of board '" + boardId + "' could not be read.", error);
+  }
+  return view;
+}
+
+/**
+ * Applies the user-defined order of a dimension to the given values (unlisted values keep their order behind them).
+ */
+export function applyColumnOrder(view: ViewState, dimension: Dimension, values: string[]): string[] {
+  const order = view.columnOrders[dimension];
+  if (!order || order.length === 0) {
+    return values;
+  }
+  const rank = (value: string): number => {
+    const index = order.indexOf(value);
+    return index < 0 ? order.length : index;
+  };
+  return values
+    .map((value, index) => ({ value: value, index: index }))
+    .sort((a, b) => (rank(a.value) - rank(b.value)) || (a.index - b.index))
+    .map((entry) => entry.value);
+}
+
+/**
+ * Moves a column value one position to the left (-1) or right (+1) within the currently displayed values.
+ */
+export function moveColumn(view: ViewState, dimension: Dimension, displayedValues: string[], value: string, direction: number): void {
+  const values = displayedValues.slice();
+  const index = values.indexOf(value);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= values.length) {
+    return;
+  }
+  values[index] = values[target];
+  values[target] = value;
+
+  // keep the positions of values which are currently not displayed
+  const previous = view.columnOrders[dimension] || [];
+  for (const known of previous) {
+    if (values.indexOf(known) < 0) {
+      values.push(known);
+    }
+  }
+  view.columnOrders[dimension] = values;
 }
 
 /**
@@ -207,7 +380,11 @@ export function getDimensionValue(card: WorkItem, dimension: Dimension): string 
   }
   switch (dimension) {
     case "status":
+      return card.progressState || "New";
+    case "statusCategory":
       return getRootState(card.progressState);
+    case "workItemType":
+      return getClassLabel(card.class) || "(none)";
     case "areaRoot":
       return getAreaRoot(card.concernArea);
     case "area":
@@ -227,8 +404,11 @@ export function getDistinctValues(cards: WorkItem[], dimension: Dimension): stri
     values.add(getDimensionValue(card, dimension));
   }
   const result = Array.from(values);
-  if (dimension === "status") {
+  if (dimension === "statusCategory") {
     return result.sort((a, b) => getStateOrder(a) - getStateOrder(b));
+  }
+  if (dimension === "status") {
+    return result.sort((a, b) => (getStateOrder(getRootState(a)) - getStateOrder(getRootState(b))) || a.localeCompare(b));
   }
   const field = getFieldDefinition(dimension);
   if (field !== undefined && field.allowedValues && field.allowedValues.length > 0) {
@@ -266,7 +446,7 @@ export function getAllFieldValues(cards: WorkItem[], dimension: Dimension): stri
  */
 export function getAllStateValues(cards: WorkItem[]): string[] {
   const states = RootStates.slice();
-  for (const value of getDistinctValues(cards, "status")) {
+  for (const value of getDistinctValues(cards, "statusCategory")) {
     if (states.indexOf(value) < 0) {
       states.push(value);
     }

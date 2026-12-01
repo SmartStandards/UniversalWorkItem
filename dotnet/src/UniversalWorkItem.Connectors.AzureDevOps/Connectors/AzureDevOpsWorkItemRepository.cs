@@ -35,6 +35,16 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     private Dictionary<string, AdoFieldDefinition> _AdoFieldDefinitions = null;
     private bool _AllowFullTextApproximation = false;
     private string[] _ClearableFieldNames = new string[0];
+    private string _TeamName = string.Empty;
+    private readonly object _TeamBoardSync = new object();
+    private TeamBoardInfo _TeamBoard = null;
+    private bool _TeamBoardLoaded = false;
+
+    /// <summary>
+    /// Name of the (virtual) additional field which carries the column of the card on the Kanban board of the
+    /// configured team (see <see cref="TeamName"/>), e.g. 'Signed-Off'.
+    /// </summary>
+    public const string TeamBoardColumnFieldName = "TeamBoard.Column";
 
     private const string _AzureDevOpsClassPrefix = "AzureDevOps.";
     private const string _AdoFieldId = "System.Id";
@@ -308,6 +318,207 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         }
 
       }
+    }
+
+    /// <summary>
+    /// OPT-IN: the team whose Kanban board columns (e.g. 'Signed-Off') are offered via the additional field
+    /// <see cref="TeamBoardColumnFieldName"/>. Empty (default) = no team board columns.
+    /// </summary>
+    public string TeamName {
+      get {
+        return _TeamName;
+      }
+      set {
+
+        string normalized = string.Empty;
+
+        if (value != null) {
+          normalized = value.Trim();
+        }
+
+        lock (_TeamBoardSync) {
+          _TeamName = normalized;
+          _TeamBoard = null;
+          _TeamBoardLoaded = false;
+        }
+
+      }
+    }
+
+    /// <summary>
+    /// Returns the names of the teams of the project (ordered by name).
+    /// </summary>
+    public string[] GetTeamNames() {
+
+      string projectSegment = Uri.EscapeDataString(this.ProjectName);
+      JObject response = _Client.GetJson(_Client.BuildOrgApiUrl("projects/" + projectSegment + "/teams?$top=500&api-version=7.1"));
+      JArray values = response["value"] as JArray;
+      List<string> result = new List<string>();
+
+      if (values == null) {
+        return result.ToArray();
+      }
+
+      foreach (JObject team in values.OfType<JObject>()) {
+
+        string name = (string)team["name"];
+
+        if (!string.IsNullOrWhiteSpace(name)) {
+          result.Add(name.Trim());
+        }
+
+      }
+
+      result.Sort(StringComparer.OrdinalIgnoreCase);
+
+      return result.ToArray();
+    }
+
+    /// <summary>
+    /// Returns the ordered column names of the team board (empty, if no team is configured or the board cannot be loaded).
+    /// </summary>
+    public string[] GetTeamBoardColumnNames() {
+
+      TeamBoardInfo board = this.GetTeamBoard();
+
+      if (board == null) {
+        return new string[0];
+      }
+
+      return board.Columns.Select((column) => column.Name).ToArray();
+    }
+
+    /// <summary>
+    /// Returns the (cached) Kanban board of the configured team which contains the default work item type
+    /// (null = no team configured or the board could not be loaded).
+    /// </summary>
+    private TeamBoardInfo GetTeamBoard() {
+
+      lock (_TeamBoardSync) {
+
+        if (_TeamBoardLoaded) {
+          return _TeamBoard;
+        }
+
+        if (_TeamName.Length > 0) {
+          _TeamBoard = this.TryLoadTeamBoard(_TeamName);
+        }
+
+        _TeamBoardLoaded = true;
+
+        return _TeamBoard;
+      }
+
+    }
+
+    /// <summary>
+    /// Loads the boards of the team and picks the one whose columns map the default work item type (else the first one).
+    /// Failures are not fatal (the board columns are optional).
+    /// </summary>
+    private TeamBoardInfo TryLoadTeamBoard(string teamName) {
+
+      try {
+
+        JObject boards = _Client.GetJson(_Client.BuildTeamApiUrl(this.ProjectName, teamName, "work/boards?api-version=7.1"));
+        JArray boardArray = boards["value"] as JArray;
+        TeamBoardInfo fallback = null;
+
+        if (boardArray == null) {
+          return null;
+        }
+
+        foreach (JObject boardReference in boardArray.OfType<JObject>()) {
+
+          string boardId = (string)boardReference["id"];
+
+          if (string.IsNullOrWhiteSpace(boardId)) {
+            continue;
+          }
+
+          JObject boardJson = _Client.GetJson(_Client.BuildTeamApiUrl(
+            this.ProjectName, teamName, "work/boards/" + Uri.EscapeDataString(boardId) + "?api-version=7.1"
+          ));
+
+          TeamBoardInfo board = ParseTeamBoard(boardJson);
+
+          if (board == null) {
+            continue;
+          }
+
+          if (board.MapsWorkItemType(_DefaultWorkItemType)) {
+            return board;
+          }
+
+          if (fallback == null) {
+            fallback = board;
+          }
+
+        }
+
+        return fallback;
+      }
+      catch (Exception ex) when (ex is InvalidOperationException || ex is HttpRequestException || ex is JsonException) {
+        System.Diagnostics.Trace.TraceWarning("Loading the board of the Azure DevOps team '" + teamName + "' failed: " + ex.Message);
+        return null;
+      }
+
+    }
+
+    /// <summary>
+    /// Parses a team board document (columns with their state mappings and the reference name of the column field).
+    /// </summary>
+    internal static TeamBoardInfo ParseTeamBoard(JObject boardJson) {
+
+      if (boardJson == null) {
+        return null;
+      }
+
+      string columnFieldReferenceName = (string)boardJson.SelectToken("fields.columnField.referenceName");
+
+      if (string.IsNullOrWhiteSpace(columnFieldReferenceName)) {
+        return null;
+      }
+
+      JArray columnArray = boardJson["columns"] as JArray;
+      List<TeamBoardColumn> columns = new List<TeamBoardColumn>();
+
+      if (columnArray != null) {
+
+        foreach (JObject column in columnArray.OfType<JObject>()) {
+
+          string name = (string)column["name"];
+
+          if (string.IsNullOrWhiteSpace(name)) {
+            continue;
+          }
+
+          Dictionary<string, string> stateMappings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+          JObject mappings = column["stateMappings"] as JObject;
+
+          if (mappings != null) {
+
+            foreach (JProperty mapping in mappings.Properties()) {
+
+              string state = (string)mapping.Value;
+
+              if (!string.IsNullOrWhiteSpace(state)) {
+                stateMappings[mapping.Name] = state.Trim();
+              }
+
+            }
+
+          }
+
+          columns.Add(new TeamBoardColumn(name.Trim(), stateMappings));
+        }
+
+      }
+
+      if (columns.Count == 0) {
+        return null;
+      }
+
+      return new TeamBoardInfo(columnFieldReferenceName.Trim(), columns.ToArray());
     }
 
     /// <summary>
@@ -976,7 +1187,75 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         ));
       }
 
+      string[] teamBoardColumns = this.GetTeamBoardColumnNames();
+
+      if (teamBoardColumns.Length > 0) {
+        result.Add(new AzureDevOpsFieldInfo(
+          TeamBoardColumnFieldName, "Board column (" + _TeamName + ")", "string", true, teamBoardColumns
+        ));
+      }
+
       return result.ToArray();
+    }
+
+    /// <summary>
+    /// Loads the catalogs of the project: the area paths (restricted to the area scope of the storage area), the members
+    /// of all teams of the project, the tags and the enabled work item types including their colors.
+    /// Every part is loaded independently - a part which cannot be loaded (e.g. missing PAT scope) stays empty.
+    /// </summary>
+    public AzureDevOpsCatalog GetCatalog() {
+
+      AzureDevOpsCatalog catalog = new AzureDevOpsCatalog();
+
+      catalog.Areas = this.TryLoadCatalogPart("areas", () => {
+
+        JObject rootNode = _Client.GetJson(_Client.BuildProjectApiUrl(
+          this.ProjectName, "wit/classificationnodes/areas?$depth=10&api-version=7.1"
+        ));
+
+        return AzureDevOpsCatalogParser.ParseAreas(rootNode, ConvertAdoPathToUniversalPath(this.AreaScopePath, this.ProjectName));
+      });
+
+      catalog.Tags = this.TryLoadCatalogPart("tags", () => {
+        return AzureDevOpsCatalogParser.ParseTags(_Client.GetJson(_Client.BuildProjectApiUrl(this.ProjectName, "wit/tags?api-version=7.1")));
+      });
+
+      catalog.WorkItemTypes = this.TryLoadCatalogPart("work item types", () => {
+        return AzureDevOpsCatalogParser.ParseWorkItemTypes(_Client.GetJson(_Client.BuildProjectApiUrl(this.ProjectName, "wit/workitemtypes?api-version=7.1")));
+      });
+
+      catalog.Persons = this.TryLoadCatalogPart("team members", () => {
+
+        string projectSegment = Uri.EscapeDataString(this.ProjectName);
+        JObject teams = _Client.GetJson(_Client.BuildOrgApiUrl("projects/" + projectSegment + "/teams?$top=200&api-version=7.1"));
+        Dictionary<string, AzureDevOpsCatalogEntry> persons = new Dictionary<string, AzureDevOpsCatalogEntry>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string teamId in AzureDevOpsCatalogParser.ParseTeamIds(teams)) {
+
+          JObject members = _Client.GetJson(_Client.BuildOrgApiUrl(
+            "projects/" + projectSegment + "/teams/" + Uri.EscapeDataString(teamId) + "/members?$top=1000&api-version=7.1"
+          ));
+
+          AzureDevOpsCatalogParser.AddTeamMembers(members, persons);
+        }
+
+        return persons.Values.ToArray();
+      });
+
+      return catalog;
+    }
+
+    private AzureDevOpsCatalogEntry[] TryLoadCatalogPart(string partName, Func<AzureDevOpsCatalogEntry[]> load) {
+
+      try {
+        return load.Invoke();
+      }
+      catch (Exception ex) when (ex is InvalidOperationException || ex is HttpRequestException || ex is JsonException) {
+        // the catalogs are optional (e.g. the PAT may lack the scope to read the teams)
+        System.Diagnostics.Trace.TraceWarning("Loading the " + partName + " of Azure DevOps failed: " + ex.Message);
+        return new AzureDevOpsCatalogEntry[0];
+      }
+
     }
 
     /// <summary>
@@ -1466,6 +1745,11 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
       foreach (KeyValuePair<string, object> field in entity.AdditionalFields) {
 
+        if (string.Equals(field.Key, TeamBoardColumnFieldName, StringComparison.OrdinalIgnoreCase)) {
+          this.AddTeamBoardColumnUpdatePatch(ops, field.Value, currentFields);
+          continue;
+        }
+
         if (!this.IsWritableAdditionalAdoField(field.Key)) {
           continue;
         }
@@ -1570,6 +1854,11 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       }
 
       foreach (KeyValuePair<string, object> field in entity.AdditionalFields) {
+
+        // the team board column of a new work item results from its state
+        if (string.Equals(field.Key, TeamBoardColumnFieldName, StringComparison.OrdinalIgnoreCase)) {
+          continue;
+        }
 
         if (!this.IsWritableAdditionalAdoField(field.Key)) {
           continue;
@@ -1999,6 +2288,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       e.EffortUnit = "hours";
 
       StoreAdditionalAdoFields(e, fields);
+      this.StoreTeamBoardColumn(e, fields);
 
       // Relations -> LinkedItems
       if (wi["relations"] is JArray rels && rels.Count > 0) {
@@ -2034,6 +2324,101 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         }
         entity.SetField(field.Name, field.Value);
       }
+    }
+
+    /// <summary>
+    /// Adds the patch operations for a changed team board column (no-op, if no team is configured).
+    /// </summary>
+    private void AddTeamBoardColumnUpdatePatch(List<JObject> ops, object desiredValue, JObject currentFields) {
+
+      if (_TeamName.Length == 0) {
+        return;
+      }
+
+      TeamBoardInfo board = this.GetTeamBoard();
+      string currentColumn = string.Empty;
+
+      if (board != null) {
+        currentColumn = GetField<string>(currentFields, board.ColumnFieldReferenceName, "");
+      }
+
+      string currentState = GetField<string>(currentFields, _AdoFieldState, "");
+      string workItemType = GetField<string>(currentFields, _AdoFieldWorkItemType, _DefaultWorkItemType);
+
+      this.AddTeamBoardColumnPatch(ops, desiredValue, currentColumn, currentState, workItemType);
+    }
+
+    /// <summary>
+    /// Exposes the column of the team board (if a team is configured) as additional field 'TeamBoard.Column'.
+    /// </summary>
+    private void StoreTeamBoardColumn(WorkItem entity, JObject fields) {
+
+      if (_TeamName.Length == 0) {
+        return;
+      }
+
+      TeamBoardInfo board = this.GetTeamBoard();
+
+      if (board == null) {
+        return;
+      }
+
+      string column = GetField<string>(fields, board.ColumnFieldReferenceName, "");
+
+      if (string.IsNullOrWhiteSpace(column)) {
+        entity.SetField<object>(TeamBoardColumnFieldName, null);
+      }
+      else {
+        entity.SetField(TeamBoardColumnFieldName, column.Trim());
+      }
+
+    }
+
+    /// <summary>
+    /// Adds the patch operations which move a work item into the given column of the team board: the (team specific)
+    /// column field and - if the column maps another state for this work item type - the state.
+    /// </summary>
+    private void AddTeamBoardColumnPatch(List<JObject> ops, object desiredValue, string currentColumn, string currentState, string workItemType) {
+
+      string desiredColumn = string.Empty;
+      JToken desiredToken = ToJToken(desiredValue);
+
+      if (!IsEmptyToken(desiredToken) && desiredToken.Type != JTokenType.Object && desiredToken.Type != JTokenType.Array) {
+        desiredColumn = Convert.ToString(((JValue)desiredToken).Value, CultureInfo.InvariantCulture).Trim();
+      }
+
+      if (desiredColumn.Length == 0) {
+        return;
+      }
+
+      if (string.Equals(desiredColumn, currentColumn, StringComparison.OrdinalIgnoreCase)) {
+        return;
+      }
+
+      TeamBoardInfo board = this.GetTeamBoard();
+
+      if (board == null) {
+        throw new InvalidOperationException("The board of the team '" + _TeamName + "' is not available - the board column cannot be changed.");
+      }
+
+      TeamBoardColumn column = board.FindColumn(desiredColumn);
+
+      if (column == null) {
+        throw new ArgumentException("The column '" + desiredColumn + "' does not exist on the board of the team '" + _TeamName + "'.");
+      }
+
+      string mappedState = column.GetMappedState(workItemType);
+
+      if (mappedState == null) {
+        throw new ArgumentException("The column '" + column.Name + "' does not accept work items of the type '" + workItemType + "'.");
+      }
+
+      if (!string.Equals(mappedState, currentState, StringComparison.OrdinalIgnoreCase)) {
+        ops.RemoveAll((operation) => string.Equals((string)operation["path"], "/fields/" + EscapeJsonPointerSegment(_AdoFieldState), StringComparison.Ordinal));
+        AddFieldPatch(ops, _AdoFieldState, mappedState);
+      }
+
+      AddFieldPatch(ops, board.ColumnFieldReferenceName, column.Name);
     }
 
     /// <summary>
@@ -2490,6 +2875,107 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         get {
           return _IsReadOnly;
         }
+      }
+
+    }
+
+    /// <summary>
+    /// The Kanban board of a team: the (team specific) column field and the ordered columns.
+    /// </summary>
+    internal sealed class TeamBoardInfo {
+
+      private readonly string _ColumnFieldReferenceName;
+      private readonly TeamBoardColumn[] _Columns;
+
+      public TeamBoardInfo(string columnFieldReferenceName, TeamBoardColumn[] columns) {
+        _ColumnFieldReferenceName = columnFieldReferenceName;
+        _Columns = columns;
+      }
+
+      /// <summary>
+      /// The reference name of the column field, e.g. 'WEF_6B1F..._Kanban.Column'.
+      /// </summary>
+      public string ColumnFieldReferenceName {
+        get {
+          return _ColumnFieldReferenceName;
+        }
+      }
+
+      public TeamBoardColumn[] Columns {
+        get {
+          return _Columns;
+        }
+      }
+
+      /// <summary>
+      /// Returns the column with the given name (null = unknown).
+      /// </summary>
+      public TeamBoardColumn FindColumn(string name) {
+
+        if (name == null) {
+          return null;
+        }
+
+        foreach (TeamBoardColumn column in _Columns) {
+
+          if (string.Equals(column.Name, name.Trim(), StringComparison.OrdinalIgnoreCase)) {
+            return column;
+          }
+
+        }
+
+        return null;
+      }
+
+      /// <summary>
+      /// True, if any column maps the given work item type (i.e. the board shows this type).
+      /// </summary>
+      public bool MapsWorkItemType(string workItemType) {
+
+        foreach (TeamBoardColumn column in _Columns) {
+
+          if (column.GetMappedState(workItemType) != null) {
+            return true;
+          }
+
+        }
+
+        return false;
+      }
+
+    }
+
+    /// <summary>
+    /// One column of a team board including the states it maps per work item type.
+    /// </summary>
+    internal sealed class TeamBoardColumn {
+
+      private readonly string _Name;
+      private readonly Dictionary<string, string> _StateMappings;
+
+      public TeamBoardColumn(string name, Dictionary<string, string> stateMappings) {
+        _Name = name;
+        _StateMappings = stateMappings;
+      }
+
+      public string Name {
+        get {
+          return _Name;
+        }
+      }
+
+      /// <summary>
+      /// Returns the state which a work item of the given type gets in this column (null = not mapped).
+      /// </summary>
+      public string GetMappedState(string workItemType) {
+
+        string state;
+
+        if (workItemType != null && _StateMappings.TryGetValue(workItemType.Trim(), out state)) {
+          return state;
+        }
+
+        return null;
       }
 
     }

@@ -10,6 +10,9 @@
  - **new Feature**: Azure DevOps settings `AllowFullTextApproximation` and `ClearableFieldNames` are configurable in the connector configuration UI
  - **new Feature**: board filter bar with full-text and field bubbles (AND / OR), evaluated by the connectors via FUSE `ExpressionTree` (Azure DevOps: WIQL)
  - **new Feature**: per connector, discovered / declared fields can be promoted (`PromotedFieldNames`) - only promoted fields are offered in the selectors, the filter bar and the card details
+ - **new Feature**: UI contract `IBoardCatalogService.GetBoardCatalog` (route `boardApi/catalog`) delivers the known areas, persons, tags (incl. colors), work item types and the card color rules (default: color of the work item type instead of the state); Azure DevOps loads them via REST, other connectors fall back to the values of the cards
+ - **new Feature**: card editor with dropdowns for state / area / assigned to / identity fields, tag chips with suggestions and a MIME aware description editor (HTML = WYSIWYG, Markdown = source + preview, untouched content is never rewritten)
+ - **new Feature**: tags are colored and clickable on the cards (click = tag filter); filter button with funnel icon, narrower full-text box and value dropdowns depending on the selected field
 
 
 

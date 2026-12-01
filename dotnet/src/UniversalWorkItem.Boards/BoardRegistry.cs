@@ -28,6 +28,19 @@ namespace Collaboration.WorkTracking.Boards {
     /// </summary>
     public void Register(string boardId, string title, bool isReadOnly, IWorkItemRepository repository, IBoardFieldSchemaProvider fieldSchemaProvider) {
 
+      this.Register(boardId, title, isReadOnly, repository, fieldSchemaProvider, null);
+
+    }
+
+    /// <summary>
+    /// Registers (or replaces) the board with the given id including the (optional) schema of its additional fields
+    /// and the (optional) provider of its catalogs (areas, persons, tags, work item types and colors).
+    /// </summary>
+    public void Register(
+      string boardId, string title, bool isReadOnly, IWorkItemRepository repository,
+      IBoardFieldSchemaProvider fieldSchemaProvider, IBoardCatalogProvider catalogProvider
+    ) {
+
       if (string.IsNullOrWhiteSpace(boardId)) {
         throw new ArgumentException("The board id must not be empty.", nameof(boardId));
       }
@@ -36,7 +49,7 @@ namespace Collaboration.WorkTracking.Boards {
         throw new ArgumentNullException(nameof(repository));
       }
 
-      BoardRegistration registration = new BoardRegistration(boardId, title, isReadOnly, repository, fieldSchemaProvider);
+      BoardRegistration registration = new BoardRegistration(boardId, title, isReadOnly, repository, fieldSchemaProvider, catalogProvider);
       BoardRegistration replaced = null;
 
       lock (_Boards) {
@@ -128,19 +141,36 @@ namespace Collaboration.WorkTracking.Boards {
     private readonly bool _IsReadOnly;
     private readonly IWorkItemRepository _Repository;
     private readonly IBoardFieldSchemaProvider _FieldSchemaProvider;
+    private readonly IBoardCatalogProvider _CatalogProvider;
 
     public BoardRegistration(string boardId, string title, bool isReadOnly, IWorkItemRepository repository)
-      : this(boardId, title, isReadOnly, repository, null) {
+      : this(boardId, title, isReadOnly, repository, null, null) {
     }
 
     public BoardRegistration(
       string boardId, string title, bool isReadOnly, IWorkItemRepository repository, IBoardFieldSchemaProvider fieldSchemaProvider
+    ) : this(boardId, title, isReadOnly, repository, fieldSchemaProvider, null) {
+    }
+
+    public BoardRegistration(
+      string boardId, string title, bool isReadOnly, IWorkItemRepository repository,
+      IBoardFieldSchemaProvider fieldSchemaProvider, IBoardCatalogProvider catalogProvider
     ) {
       _BoardId = boardId;
       _Title = title;
       _IsReadOnly = isReadOnly;
       _Repository = repository;
       _FieldSchemaProvider = fieldSchemaProvider;
+      _CatalogProvider = catalogProvider;
+    }
+
+    /// <summary>
+    /// The provider of the catalogs of the connected system (null = the catalogs are collected from the cards only).
+    /// </summary>
+    public IBoardCatalogProvider CatalogProvider {
+      get {
+        return _CatalogProvider;
+      }
     }
 
     /// <summary>

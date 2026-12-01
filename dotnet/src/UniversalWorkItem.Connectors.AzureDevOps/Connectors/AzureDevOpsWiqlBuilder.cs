@@ -305,7 +305,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       }
 
       FieldMapping mapping = this.ResolveField(predicate.FieldName.Trim());
-      object value = NormalizeValue(predicate.Value);
+      object value = NormalizeValue(ParseSerializedValue(predicate.ValueSerialized));
       string fieldName = predicate.FieldName.Trim();
 
       switch (mapping.Kind) {
@@ -1433,6 +1433,25 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     #endregion
 
     #region " Values & Literals "
+
+    /// <summary>
+    /// Parses the JSON-serialized predicate value ('FieldPredicate.ValueSerialized').
+    /// Text which is no valid JSON is treated as the (string) value itself.
+    /// </summary>
+    internal static object ParseSerializedValue(string valueSerialized) {
+
+      if (string.IsNullOrEmpty(valueSerialized)) {
+        return null;
+      }
+
+      try {
+        return JToken.Parse(valueSerialized);
+      }
+      catch (Newtonsoft.Json.JsonReaderException) {
+        return valueSerialized;
+      }
+
+    }
 
     /// <summary>
     /// Normalizes a predicate value (JSON tokens, JsonElements, collections) to plain CLR values.
