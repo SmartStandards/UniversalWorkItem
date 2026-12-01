@@ -17,11 +17,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/SmartStandards/UniversalWorkItem.Contract.git.git"
+    "url": "https://github.com/SmartStandards/UniversalWorkItem.git.git"
   },
   "author": "SmartStandards",
   "license": "GPL-3.0-only",
-  "homepage": "https://github.com/SmartStandards/UniversalWorkItem.Contract.git",
+  "homepage": "https://github.com/SmartStandards/UniversalWorkItem.git",
   "devDependencies": {
     "prettier": "^2.6.2",
     "tslint": "^6.1.3",

@@ -17,7 +17,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <OutputPath>..\..\dist\UWIboard.Desktop\</OutputPath>
+    <OutputPath>..\..\dist\UWIboard.Desktop</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
   </PropertyGroup>
@@ -58,5 +58,21 @@
   <ItemGroup>
     <Service Include="{508349b6-6b84-4df5-91f0-309beebad82d}" />
   </ItemGroup>
+
+  <!-- Copies the complete dist\Shared\net10.0 into this artifact (plugins: UniversalWorkItem.Connectors.* and their peer dependencies).
+       The shared libraries target plain net10.0, therefore the folder is named explicitly instead of $(TargetFramework) (net10.0-windows).
+       BEFORE the build, so that the own output and copy-local references overwrite
+       name collisions afterwards: the artifact has the last word. -->
+  <Target Name="CopySharedDist" BeforeTargets="BeforeBuild">
+    <ItemGroup>
+      <SharedDistFiles Include="$(MSBuildProjectDirectory)\..\..\dist\Shared\net10.0\**\*" />
+      <SharedDistTargets Include="@(SharedDistFiles->'$(OutDir)%(RecursiveDir)%(Filename)%(Extension)')" />
+    </ItemGroup>
+    <Message Importance="high" Text="Copying dist\Shared\net10.0 to $(OutDir) ..." />
+    <Copy SourceFiles="@(SharedDistFiles)" DestinationFiles="@(SharedDistTargets)" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <FileWrites Include="@(SharedDistTargets)" />
+    </ItemGroup>
+  </Target>
 
 </Project>

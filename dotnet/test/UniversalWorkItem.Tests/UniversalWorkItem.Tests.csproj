@@ -10,6 +10,12 @@
     <RootNamespace />
   </PropertyGroup>
 
+  <PropertyGroup>
+    <OutputPath>..\..\dist\Test</OutputPath>
+    <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="MSTest" Version="3.11.1" />
     <PackageReference Include="FUSE-fx.EntityAnnotations" Version="4.2.2" />

@@ -12,7 +12,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <OutputPath>..\..\dist\UWIboard.AspNetCore\</OutputPath>
+    <OutputPath>..\..\dist\UWIboard.AspNetCore</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
   </PropertyGroup>
@@ -26,5 +26,20 @@
   <ItemGroup>
     <ProjectReference Include="..\UniversalWorkItem.Boards.Ui\UniversalWorkItem.Boards.Ui.csproj" />
   </ItemGroup>
+
+  <!-- Copies the complete dist\Shared\<tfm> into this artifact (plugins: UniversalWorkItem.Connectors.* and their peer dependencies).
+       BEFORE the build, so that the own output and copy-local references overwrite
+       name collisions afterwards: the artifact has the last word. -->
+  <Target Name="CopySharedDist" BeforeTargets="BeforeBuild">
+    <ItemGroup>
+      <SharedDistFiles Include="$(MSBuildProjectDirectory)\..\..\dist\Shared\$(TargetFramework)\**\*" />
+      <SharedDistTargets Include="@(SharedDistFiles->'$(OutDir)%(RecursiveDir)%(Filename)%(Extension)')" />
+    </ItemGroup>
+    <Message Importance="high" Text="Copying dist\Shared\$(TargetFramework) to $(OutDir) ..." />
+    <Copy SourceFiles="@(SharedDistFiles)" DestinationFiles="@(SharedDistTargets)" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <FileWrites Include="@(SharedDistTargets)" />
+    </ItemGroup>
+  </Target>
 
 </Project>
