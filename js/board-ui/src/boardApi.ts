@@ -1,5 +1,5 @@
 import { invokeUjmw } from "./ujmwClient";
-import { BoardDescriptor, WorkItem } from "./model";
+import { BoardDescriptor, BoardFieldDefinition, FuseExpressionTree, WorkItem } from "./model";
 
 const managementServiceUrl = "boardApi/management/";
 const configurationServiceUrl = "boardApi/configuration/";
@@ -30,6 +30,14 @@ export interface ConnectorConfiguration {
   hasApiKey: boolean;
   isReadOnly: boolean;
   maxIssues: number;
+  /** AzureDevOps: translate 'Contains' on long texts into 'CONTAINS WORDS'. */
+  allowFullTextApproximation: boolean;
+  /** AzureDevOps: fields which may be cleared by full-entity updates. */
+  clearableFieldNames: string[] | null;
+  /** Optional JSON overlay of the field schema (empty = discovered fields only). */
+  fieldSchemaJson: string;
+  /** Fields promoted to 'real' board fields (dropdowns, filters, card details). */
+  promotedFieldNames: string[] | null;
 }
 
 export async function getConnectorConfigurations(): Promise<ConnectorConfiguration[]> {
@@ -58,6 +66,22 @@ export async function deleteConnectorConfiguration(boardId: string): Promise<boo
   return deleted === true;
 }
 
+/**
+ * Discovers the fields of the connected system and returns them as field schema JSON (template for an own overlay).
+ */
+export async function discoverFieldSchema(configuration: ConnectorConfiguration): Promise<string> {
+  const json = await invokeUjmw<string | null>(configurationServiceUrl, "DiscoverFieldSchema", { configuration: configuration });
+  return json || "";
+}
+
+/**
+ * Returns the effective fields (discovered + overlay, 'isPromoted' according to the given settings).
+ */
+export async function getFieldDefinitions(configuration: ConnectorConfiguration): Promise<BoardFieldDefinition[]> {
+  const fields = await invokeUjmw<BoardFieldDefinition[] | null>(configurationServiceUrl, "GetFieldDefinitions", { configuration: configuration });
+  return fields || [];
+}
+
 function getWorkItemServiceUrl(boardId: string): string {
   return "boardApi/workItems/" + encodeURIComponent(boardId) + "/";
 }
@@ -72,10 +96,15 @@ export async function getBoards(): Promise<BoardDescriptor[]> {
 
 /**
  * IWorkItemRepository.GetEntities() of the given board, ordered by the global priority (DESC).
+ * The filter is evaluated by the connector (e.g. translated into WIQL for Azure DevOps); null = all cards.
  */
-export async function getCards(boardId: string, limit: number = 1000): Promise<WorkItem[]> {
+export async function getCards(boardId: string, filter: FuseExpressionTree | null = null, limit: number = 1000): Promise<WorkItem[]> {
+  let effectiveFilter: FuseExpressionTree = { matchAll: true, negate: false, predicates: [], subTree: [] };
+  if (filter !== null) {
+    effectiveFilter = filter;
+  }
   const cards = await invokeUjmw<WorkItem[] | null>(getWorkItemServiceUrl(boardId), "GetEntities", {
-    filter: { matchAll: true, negate: false, predicates: [], subTree: [] },
+    filter: effectiveFilter,
     sortedBy: ["^ManualReorderedPriority"],
     limit: limit,
     skip: 0

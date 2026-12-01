@@ -3,9 +3,11 @@ import {
   Dimension,
   ViewState,
   getAllStateValues,
+  getAllFieldValues,
   getDimensionValue,
   getDistinctValues,
   isAreaWithin,
+  isFieldDimension,
   normalizeArea
 } from "./viewState";
 
@@ -177,6 +179,8 @@ function buildLevel(context: LevelContext, dimensionIndex: number, parent: Colum
   let values: string[];
   if (dimension === "status" && dimensionIndex === 0) {
     values = getAllStateValues(cards);
+  } else if (isFieldDimension(dimension) && dimensionIndex === 0) {
+    values = getAllFieldValues(cards, dimension);
   } else {
     values = getDistinctValues(cards, dimension);
   }

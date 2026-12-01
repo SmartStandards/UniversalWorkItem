@@ -35,6 +35,18 @@ namespace Collaboration.WorkTracking.Boards {
     /// </summary>
     bool DeleteConnectorConfiguration(string boardId);
 
+    /// <summary>
+    /// Discovers the additional fields of the connected system (e.g. Azure DevOps custom fields) and returns them as
+    /// field schema JSON, which can be used as starting point for an own field schema overlay.
+    /// </summary>
+    string DiscoverFieldSchema(ConnectorConfigurationDto configuration);
+
+    /// <summary>
+    /// Returns the effective fields (discovered fields + field schema overlay) of the given (unsaved) settings,
+    /// including the 'IsPromoted' flag according to 'PromotedFieldNames'. Used to offer the fields for promotion.
+    /// </summary>
+    BoardFieldDefinition[] GetFieldDefinitions(ConnectorConfigurationDto configuration);
+
   }
 
   /// <summary>
@@ -107,6 +119,10 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.HasAccessToken = !string.IsNullOrEmpty(configuration.AccessToken);
 				dto.ApiKey = string.Empty;
 				dto.HasApiKey = !string.IsNullOrEmpty(configuration.ApiKey);
+				dto.AllowFullTextApproximation = configuration.AllowFullTextApproximation;
+				dto.ClearableFieldNames = NormalizeFieldNames(configuration.ClearableFieldNames);
+				dto.FieldSchemaJson = Trim(configuration.FieldSchemaJson);
+				dto.PromotedFieldNames = NormalizeFieldNames(configuration.PromotedFieldNames);
 
 				result.Add(dto);
 			}
@@ -315,7 +331,174 @@ namespace Collaboration.WorkTracking.Boards {
 				result.AccessToken = string.Empty;
 			}
 
+			if (connectorType == ConnectorTypes.AzureDevOps) {
+				result.AllowFullTextApproximation = dto.AllowFullTextApproximation;
+				result.ClearableFieldNames = NormalizeFieldNames(dto.ClearableFieldNames);
+			}
+			else {
+				result.AllowFullTextApproximation = false;
+				result.ClearableFieldNames = new string[0];
+			}
+
+			result.FieldSchemaJson = Trim(dto.FieldSchemaJson);
+			result.PromotedFieldNames = NormalizeFieldNames(dto.PromotedFieldNames);
+
+			// validates the overlay (throws an ArgumentException with a readable message)
+			BoardFieldSchema.Parse(result.FieldSchemaJson);
+
 			return result;
+		}
+
+		/// <summary>
+		/// Discovers the additional fields of the connected system and returns them as field schema JSON.
+		/// </summary>
+		public string DiscoverFieldSchema(ConnectorConfigurationDto configuration) {
+
+			ConnectorConfiguration effective = this.Merge(configuration);
+			IWorkItemRepository repository = CreateRepository(effective);
+
+			try {
+				return BoardFieldSchema.CreateTemplateJson(DiscoverFields(repository));
+			}
+			finally {
+
+				IDisposable disposable = repository as IDisposable;
+
+				if (disposable != null) {
+					disposable.Dispose();
+				}
+
+			}
+
+		}
+
+		/// <summary>
+		/// Returns the effective fields of the given settings (discovered fields + overlay, promotion applied).
+		/// </summary>
+		public BoardFieldDefinition[] GetFieldDefinitions(ConnectorConfigurationDto configuration) {
+
+			ConnectorConfiguration effective = this.Merge(configuration);
+			IWorkItemRepository repository = CreateRepository(effective);
+
+			try {
+
+				BoardFieldSchemaProvider provider = new BoardFieldSchemaProvider(
+					() => DiscoverFields(repository), BoardFieldSchema.Parse(effective.FieldSchemaJson), effective.PromotedFieldNames,
+					GetFullTextFieldNames(effective), CanSearchLongTexts(effective)
+				);
+
+				return provider.GetFieldDefinitions();
+			}
+			finally {
+
+				IDisposable disposable = repository as IDisposable;
+
+				if (disposable != null) {
+					disposable.Dispose();
+				}
+
+			}
+
+		}
+
+		/// <summary>
+		/// Returns the fields of the connected system (only Azure DevOps publishes its fields - the other connectors
+		/// return an empty array, their additional fields can be declared via the field schema overlay).
+		/// </summary>
+		internal static BoardFieldDefinition[] DiscoverFields(IWorkItemRepository repository) {
+
+			AzureDevOpsWorkItemRepository azureDevOpsRepository = repository as AzureDevOpsWorkItemRepository;
+
+			if (azureDevOpsRepository == null) {
+				return new BoardFieldDefinition[0];
+			}
+
+			List<BoardFieldDefinition> result = new List<BoardFieldDefinition>();
+
+			foreach (AzureDevOpsFieldInfo fieldInfo in azureDevOpsRepository.GetFieldDefinitions()) {
+				result.Add(ConvertFieldInfo(fieldInfo));
+			}
+
+			return result.ToArray();
+		}
+
+		/// <summary>
+		/// Converts the Azure DevOps field metadata into the connector-neutral board field definition.
+		/// </summary>
+		internal static BoardFieldDefinition ConvertFieldInfo(AzureDevOpsFieldInfo fieldInfo) {
+
+			BoardFieldDefinition definition = new BoardFieldDefinition();
+			definition.FieldName = fieldInfo.ReferenceName;
+			definition.Label = fieldInfo.DisplayName;
+			definition.FieldType = MapAdoFieldType(fieldInfo.AdoType);
+			definition.AllowedValues = fieldInfo.AllowedValues;
+			definition.IsGroupable = BoardFieldTypes.IsGroupable(definition.FieldType);
+			definition.IsWritable = fieldInfo.IsWritable && BoardFieldTypes.IsAssignableFromColumnValue(definition.FieldType);
+
+			return definition;
+		}
+
+		/// <summary>
+		/// Maps an Azure DevOps field type (e.g. 'picklistString', 'treePath') to one of the <see cref="BoardFieldTypes"/>.
+		/// </summary>
+		internal static string MapAdoFieldType(string adoType) {
+
+			string normalized = Trim(adoType).ToLowerInvariant();
+
+			switch (normalized) {
+				case "string":
+				case "pickliststring":
+				case "guid":
+					return BoardFieldTypes.String;
+				case "integer":
+				case "picklistinteger":
+					return BoardFieldTypes.Integer;
+				case "double":
+				case "picklistdouble":
+					return BoardFieldTypes.Double;
+				case "boolean":
+					return BoardFieldTypes.Boolean;
+				case "datetime":
+					return BoardFieldTypes.DateTime;
+				case "treepath":
+					return BoardFieldTypes.TreePath;
+				case "identity":
+					return BoardFieldTypes.Identity;
+				case "html":
+				case "history":
+					return BoardFieldTypes.Html;
+				case "plaintext":
+					return BoardFieldTypes.PlainText;
+				default:
+					return BoardFieldTypes.Other;
+			}
+
+		}
+
+		/// <summary>
+		/// Trims the field names and removes empty entries and duplicates (case-insensitive).
+		/// </summary>
+		internal static string[] NormalizeFieldNames(string[] fieldNames) {
+
+			List<string> result = new List<string>();
+
+			if (fieldNames == null) {
+				return result.ToArray();
+			}
+
+			HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+			foreach (string fieldName in fieldNames) {
+
+				string trimmed = Trim(fieldName);
+
+				if (trimmed.Length > 0 && seen.Add(trimmed)) {
+					result.Add(trimmed);
+				}
+
+			}
+
+			return result.ToArray();
 		}
 
 		/// <summary>
@@ -377,8 +560,41 @@ namespace Collaboration.WorkTracking.Boards {
 		private static void RegisterBoard(BoardRegistry registry, ConnectorConfiguration configuration) {
 
 			IWorkItemRepository repository = CreateRepository(configuration);
+			BoardFieldSchema overlay = BoardFieldSchema.Parse(configuration.FieldSchemaJson);
+			BoardFieldSchemaProvider fieldSchemaProvider = new BoardFieldSchemaProvider(
+				() => DiscoverFields(repository), overlay, NormalizeFieldNames(configuration.PromotedFieldNames),
+				GetFullTextFieldNames(configuration), CanSearchLongTexts(configuration)
+			);
 
-			registry.Register(configuration.BoardId, configuration.Title, configuration.IsReadOnly, repository);
+			registry.Register(configuration.BoardId, configuration.Title, configuration.IsReadOnly, repository, fieldSchemaProvider);
+		}
+
+		/// <summary>
+		/// True, if the connector can filter long text fields with 'Contains' (Azure DevOps only with 'AllowFullTextApproximation',
+		/// all other connectors filter in memory).
+		/// </summary>
+		internal static bool CanSearchLongTexts(ConnectorConfiguration configuration) {
+
+			if (string.Equals(configuration.ConnectorType, ConnectorTypes.AzureDevOps, StringComparison.OrdinalIgnoreCase)) {
+				return configuration.AllowFullTextApproximation;
+			}
+
+			return true;
+		}
+
+		/// <summary>
+		/// Returns the universal fields which are searched by the full-text search of the board.
+		/// The description is only included, if the connector can filter it (see <see cref="CanSearchLongTexts"/>).
+		/// </summary>
+		internal static string[] GetFullTextFieldNames(ConnectorConfiguration configuration) {
+
+			List<string> fieldNames = new List<string>(BoardFieldSchemaProvider.DefaultFullTextFieldNames);
+
+			if (CanSearchLongTexts(configuration)) {
+				fieldNames.Add(nameof(WorkItem.BodyContent));
+			}
+
+			return fieldNames.ToArray();
 		}
 
 		/// <summary>
@@ -389,9 +605,14 @@ namespace Collaboration.WorkTracking.Boards {
 			string connectorType = NormalizeConnectorType(configuration.ConnectorType);
 
 			if (connectorType == ConnectorTypes.AzureDevOps) {
-				return new AzureDevOpsWorkItemRepository(
+
+				AzureDevOpsWorkItemRepository azureDevOpsRepository = new AzureDevOpsWorkItemRepository(
 					configuration.ServerUrl, configuration.AccessToken, configuration.ProjectName, configuration.WorkItemType
 				);
+				azureDevOpsRepository.AllowFullTextApproximation = configuration.AllowFullTextApproximation;
+				azureDevOpsRepository.ClearableFieldNames = NormalizeFieldNames(configuration.ClearableFieldNames);
+
+				return azureDevOpsRepository;
 			}
 
 			if (connectorType == ConnectorTypes.Trello) {

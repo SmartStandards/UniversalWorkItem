@@ -1,0 +1,2780 @@
+﻿<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>FUSE-fx.RepositoryContract</name>
+    </assembly>
+    <members>
+        <member name="T:System.Data.Fuse.Convenience.ConversionHelper">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.ConversionHelper.GetValue(System.Object,System.Data.ModelDescription.IndexSchema)">
+            <summary>
+            returns singular value or null or ICompositeKey
+            </summary>
+            <param name="entity"></param>
+            <param name="propertyGroup"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.ConversionHelper.GetKey(System.Collections.Generic.IEnumerable{System.Reflection.PropertyInfo},System.Object[],System.Boolean)">
+            <summary></summary>
+            <param name="keyProperties"></param>
+            <param name="keyValues"></param>
+            <param name="useKeyPropertyDeclaringType">
+            If the key properties are derivated into a base-class which already represents the composite key,
+            we can use this more concrete one instead of the generic CompositeKey-Touples below...
+            </param>
+            <returns></returns>
+            <exception cref="T:System.InvalidOperationException"></exception>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DataStoreExtensions.GetPrimary1``2(``1,System.Data.Fuse.IDataStore,System.String)">
+            <summary>
+            Only works when Primary Key is int
+            </summary>
+            <typeparam name="TPrimaryEntity"></typeparam>
+            <typeparam name="TForeignEntity"></typeparam>
+            <param name="foreignEntity"></param>
+            <param name="dataStore"></param>
+            <param name="foreignKeyIndexName"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DataStoreExtensions.GetPrimary2``2(``1,System.Data.Fuse.IDataStore,System.String)">
+            <summary>
+            Only works when Primary Key is long
+            </summary>
+            <typeparam name="TPrimaryEntity"></typeparam>
+            <typeparam name="TForeignEntity"></typeparam>
+            <param name="foreignEntity"></param>
+            <param name="dataStore"></param>
+            <param name="foreignKeyIndexName"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DataStoreExtensions.GetPrimary3``2(``1,System.Data.Fuse.IDataStore,System.String)">
+            <summary>
+            Only works when Primary Key is int
+            </summary>
+            <typeparam name="TPrimaryEntity"></typeparam>
+            <typeparam name="TForeignEntity"></typeparam>
+            <param name="foreignEntity"></param>
+            <param name="dataStore"></param>
+            <param name="foreignKeyIndexName"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DataStoreExtensions.GetPrimary4``2(``1,System.Data.Fuse.IDataStore,System.String)">
+            <summary>
+            Only works when Primary Key is string
+            </summary>
+            <typeparam name="TPrimaryEntity"></typeparam>
+            <typeparam name="TForeignEntity"></typeparam>
+            <param name="foreignEntity"></param>
+            <param name="dataStore"></param>
+            <param name="foreignKeyIndexName"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DataStoreExtensions.GetForeign1``2(``0,System.Data.Fuse.IDataStore,System.String)">
+            <summary>
+            Only works when Primary Key is int
+            </summary>
+            <typeparam name="TPrimaryEntity"></typeparam>
+            <typeparam name="TForeignEntity"></typeparam>
+            <param name="primaryEntity"></param>
+            <param name="dataStore"></param>
+            <param name="foreignKeyIndexName"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DataStoreExtensions.GetForeign2``2(``0,System.Data.Fuse.IDataStore,System.String)">
+            <summary>
+            Only works when Primary Key is long
+            </summary>
+            <typeparam name="TPrimaryEntity"></typeparam>
+            <typeparam name="TForeignEntity"></typeparam>
+            <param name="primaryEntity"></param>
+            <param name="dataStore"></param>
+            <param name="foreignKeyIndexName"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DataStoreExtensions.GetForeign3``2(``0,System.Data.Fuse.IDataStore,System.String)">
+            <summary>
+            Only works when Primary Key is Guid
+            </summary>
+            <typeparam name="TPrimaryEntity"></typeparam>
+            <typeparam name="TForeignEntity"></typeparam>
+            <param name="primaryEntity"></param>
+            <param name="dataStore"></param>
+            <param name="foreignKeyIndexName"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DataStoreExtensions.GetForeign4``2(``0,System.Data.Fuse.IDataStore,System.String)">
+            <summary>
+            Only works when Primary Key is string
+            </summary>
+            <typeparam name="TPrimaryEntity"></typeparam>
+            <typeparam name="TForeignEntity"></typeparam>
+            <param name="primaryEntity"></param>
+            <param name="dataStore"></param>
+            <param name="foreignKeyIndexName"></param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1">
+            <summary>
+            Creates Key-Value-Pairs (for Dictionaries) from entity instances
+            </summary>
+            <typeparam name="TEntity"></typeparam>
+        </member>
+        <member name="F:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1._GetterByPropertyName">
+            <summary>
+            Caches compiled property getters per property name for the given TEntity.
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1._SelectionCache">
+            <summary>
+            Caches resolved getter arrays for a specific property-name selection.
+            Key is a normalized string representation of the requested propertyNames.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1.MapEntityToDictionary(`0,System.String[])">
+            <summary>
+            Maps the given entity into a dictionary (property name -> property value),
+            restricted to the provided propertyNames.
+            </summary>
+            <param name="entity">The entity instance to read values from.</param>
+            <param name="propertyNames">The property names to transfer.</param>
+            <returns>
+            Dictionary containing the selected property names as keys and their corresponding values.
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1.GetOrCreateSelection(System.String[])">
+            <summary>
+            Resolves and caches a selection (propertyNames -> getters) for fast repeated mapping calls.
+            </summary>
+            <param name="propertyNames">Property name selection.</param>
+            <returns>Cached selection containing validated property names and getters.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1.BuildSelectionKey(System.String[])">
+            <summary>
+            Builds a stable cache key for a given selection, preserving order.
+            </summary>
+            <param name="propertyNames">Property name selection.</param>
+            <returns>Stable key string.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1.BuildGetterCache">
+            <summary>
+            Builds a per-entity-type cache of compiled property getters.
+            </summary>
+            <returns>Dictionary mapping property name to compiled getter.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1.CompileGetter(System.Reflection.PropertyInfo)">
+            <summary>
+            Compiles a strongly-typed getter (TEntity -> object) for the given property.
+            </summary>
+            <param name="propertyInfo">Property to compile access for.</param>
+            <returns>Compiled getter delegate.</returns>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.EntityToDictionaryMapper`1.CachedSelection">
+            <summary>
+            Holds a cached mapping from a selection of property names to their compiled getters.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.ArrayOrderedResult`2">
+            <summary>
+            A helper class to collect result items by key, preserving the order of requested keys.
+            </summary>
+            <typeparam name="TKey"></typeparam>
+            <typeparam name="TResultItem"></typeparam>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.ArrayOrderedResult`2.GetResultItems(System.Data.Fuse.Convenience.ArrayOrderedResult{`0,`1}.UnprovidedResultHandlingDelegate)">
+            <summary></summary>
+            <param name="unprovidedResulthandler">
+            Used to specify the behaviour when there is an requested key left, having no result-item provided.
+            Default behaviour is to keep an empty field!
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item (may be in addition with assigning dummy values to the 
+                'dummyItemToProvide' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+            </param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.ArrayOrderedResult`2.UnprovidedResultHandlingDelegate">
+            <summary>
+            Used to specify the behaviour when there is an requested key left, having no result-item provided.
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item (may be in addition with assigning dummy values to the 
+                'dummyItemToProvide' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+            </summary>
+            <param name="dummyItemToProvide">
+             Can be used to assign dummy values
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.ExtractSelectorFieldNames``2(System.Linq.Expressions.Expression{System.Func{``0,``1}})">
+            <summary>
+            Extracts a list of field names referenced by the selector.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.ExtractMemberName(System.Linq.Expressions.MemberExpression)">
+            <summary>
+            Extracts the simple field name (no nested properties supported for projections).
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.Map``2(System.Collections.Generic.Dictionary{System.String,System.Object}[],System.Linq.Expressions.Expression{System.Func{``0,``1}})">
+            <summary>
+            Maps a dictionary row array into instances of TSelectedFields.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.MapToDict``1(``0)">
+            <summary>
+            Converts a projection object (which may be an anonymous type or DTO)
+            into a dictionary { fieldName -> value }.
+            Used for mass update operations.
+            </summary>
+            <typeparam name="TSelectedFields">The type of the projection object.</typeparam>
+            <param name="instance">The populated projection instance.</param>
+            <returns>A dictionary mapping property names to values.</returns>
+            <exception cref="T:System.ArgumentNullException">Thrown if instance is null.</exception>
+            <exception cref="T:System.NotSupportedException">Thrown if type contains unsupported members.</exception>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.BuildProjector``2(System.Linq.Expressions.Expression{System.Func{``0,``1}})">
+            <summary>
+            Creates a dictionary-to-object projector from the selector expression.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.BuildSingleMemberProjector``2(System.Linq.Expressions.MemberExpression)">
+            <summary>
+            Builds a projector for single member projections: e => e.Field
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.BuildIdentityProjector``2">
+            <summary>
+            Builds an identity projector for e => e, constructing TSelectedFields from dictionary entries.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.BuildAnonymousProjector``2(System.Linq.Expressions.NewExpression)">
+            <summary>
+            Builds a projector for anonymous type new { X = p.Age, ... }.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.SelectorMapper.BuildObjectInitProjector``2(System.Linq.Expressions.MemberInitExpression)">
+            <summary>
+            Builds a projector for DTO projections: new Dto { X = p.A, Y = p.B }.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.RepoFactoryDataStore">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.#ctor(System.Data.ModelDescription.SchemaRoot)">
+            <summary>
+             creates an InMemoryRepository that is coupled to the virtualDbAddress 'shared'.
+            </summary>
+            <param name="schemaRoot"></param>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.#ctor(System.Data.ModelDescription.SchemaRoot,System.Boolean,System.String)">
+            <summary>
+             creates an InMemoryRepository that is isolated by the given virtualDbAddress.
+            </summary>
+            <param name="schemaRoot"></param>
+            <param name="matchStringsCaseInsensitive"></param>
+            <param name="virtualDbAddress">
+             Use a unique string to identify the virtual database or 'shared'.
+             NULL will disable shared access.
+             WARNING: shared virtual DBs will be kept in memory for ever unless you call the 'TerminateVirtualDb' method!
+            </param>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.GetEntitiesByKey(`1[])">
+            <summary>
+            Loads entities by their keys, in exact order as the given key-array.
+            WARNING: the returned array will contain NULL entries for non-existing entities!
+            </summary>
+            <param name="keysToLoad"></param>
+            <returns>
+            Returns an array with exact the same size as the given 'keysToLoad' array.
+            Non existing keys will be represented by a NULL entry at the corresponding position.
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.GetEntityFieldsByKey(`1[],System.String[])">
+            <summary>
+            Loads entity fields by their keys, in exact order as the given key-array.
+            WARNING: the returned array will contain NULL entries for non-existing entities!
+            </summary>
+            <param name="keysToLoad"></param>
+            <param name="includedFieldNames"></param>
+            <returns>
+            Returns an array with exact the same size as the given 'keysToLoad' array.
+            Non existing keys will be represented by a NULL entry at the corresponding position.
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.GetEntityRefsByKey(`1[])">
+            <summary>
+            Loads entity references by their keys, in exact order as the given key-array.
+            WARNING: the returned array will contain NULL entries for non-existing entities!
+            </summary>
+            <param name="keysToLoad"></param>
+            <returns>
+            Returns an array with exact the same size as the given 'keysToLoad' array.
+            Non existing keys will be represented by a NULL entry at the corresponding position.
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.Massupdate(System.Data.Fuse.ExpressionTree,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="filter">A filter to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.TryAddEntity(`0)">
+            <summary>
+            Adds an new entity and returns its Key on success, otherwise null
+            (also if the entity is already exisiting).
+            Depending on the concrete repository implementation the KEY properties
+            of the entity needs be pre-initialized (see the 'RequiresExternalKeys'-Capability). 
+            </summary>
+            <param name="entity"></param>
+            <returns>The entity key on success, otherwise null</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.TryDeleteEntities(`1[])">
+            <summary>
+            Tries to delete entities by the given keys und returns an array containing the keys of only that entities
+            which were deleted successfully.
+            NOTE: this method can only be used, if the 'CanDeleteEntities'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToDelete"></param>
+            <returns>keys of deleted entities</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.TryUpdateEntity(`0)">
+            <summary>
+            Updates all updatable fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity which to be updated will be addressed by the key values used from this param!
+            </param>
+            <returns>
+            The entity after it was updated or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.TryUpdateEntityFields(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param!
+            If the given dictionary does not contain the key fiels, an exception will be thrown!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.InMemoryRepository`2.TryUpdateKey(`1,`1)">
+            <summary>
+            Changes the KEY for an entity.
+            NOTE: this method can only be used, if the 'SupportsKeyUpdate'-Capability is given for this repository! 
+            </summary>
+            <param name="currentKey"></param>
+            <param name="newKey"></param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.RepositoryCollection">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.DictVsEntityRepository`2">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetOriginIdentity">
+            <summary>
+            Returns an string, representing the "Identity" of the current origin.
+            This can be used to discriminate multiple source repos.
+            (usually it should be related to a SCOPE like {DbServer}+{DbName/Schema}+{EntityName})
+            NOTE: This is an technical disciminator and it is not required, that it is an human-readable
+            "frieldly-name". It can just be an Hash or Uid, so its NOT RECOMMENDED to use it as display label!
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetCapabilities">
+            <summary>
+            Returns an property bag which holds information about the implemented/supported capabilities of this IRepository.
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetEntityRefs(System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetEntityRefsBySearchExpression(System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetEntities(System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetEntitiesBySearchExpression(System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetEntitiesByKey(System.Object[])">
+            <summary> </summary>
+            <param name="keysToLoad"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetEntityFields(System.Data.Fuse.ExpressionTree,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.GetEntityFieldsBySearchExpression(System.String,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.CountBySearchExpression(System.String)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.AddOrUpdateEntityFields(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.AddOrUpdateEntity(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            returns the entity within its new state or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.TryUpdateEntityFields(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param!
+            If the given dictionary does not contain the key fiels, an exception will be thrown!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.TryUpdateEntity(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates all updatable fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity which to be updated will be addressed by the key values used from this param!
+            </param>
+            <returns>
+            The entity after it was updated or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.TryAddEntity(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Adds an new entity and returns its Key on success, otherwise null
+            (also if the entity is already exisiting).
+            Depending on the concrete repository implementation the KEY properties
+            of the entity needs be pre-initialized (see the 'RequiresExternalKeys'-Capability). 
+            </summary>
+            <param name="entity"></param>
+            <returns>The entity key on success, otherwise null</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.MassupdateByKeys(System.Object[],System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToUpdate">Keys for that entities, which sould be updated (non exisiting keys will be ignored).</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns>An array containing the keys of affeced entities.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.Massupdate(System.Data.Fuse.ExpressionTree,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="filter">A filter to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.MassupdateBySearchExpression(System.String,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability and the
+            'SupportsMassupdate'-Capability are given for this repository! 
+            </summary>
+            <param name="searchExpression">A search expression to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.TryDeleteEntities(System.Object[])">
+            <summary>
+            Tries to delete entities by the given keys und returns an array containing the keys of only that entities
+            which were deleted successfully.
+            NOTE: this method can only be used, if the 'CanDeleteEntities'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToDelete"></param>
+            <returns>keys of deleted entities</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.DictVsEntityRepository`2.TryUpdateKey(System.Object,System.Object)">
+            <summary>
+            Changes the KEY for an entity.
+            NOTE: this method can only be used, if the 'SupportsKeyUpdate'-Capability is given for this repository! 
+            </summary>
+            <param name="currentKey"></param>
+            <param name="newKey"></param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.UniversalRepositoryBase">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.GetEntityRefs(System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.GetEntityRefsBySearchExpression(System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.GetEntities(System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.GetEntitiesBySearchExpression(System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.GetEntitiesByKey(System.Object[])">
+            <summary> </summary>
+            <param name="keysToLoad"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.GetEntityFields(System.Data.Fuse.ExpressionTree,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.GetEntityFieldsBySearchExpression(System.String,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.CountBySearchExpression(System.String)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.AddOrUpdateEntityFields(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.AddOrUpdateEntity(System.Object)">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            returns the entity within its new state or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.TryUpdateEntityFields(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param!
+            If the given dictionary does not contain the key fiels, an exception will be thrown!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.TryUpdateEntity(System.Object)">
+            <summary>
+            Updates all updatable fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity which to be updated will be addressed by the key values used from this param!
+            </param>
+            <returns>
+            The entity after it was updated or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.TryAddEntity(System.Object)">
+            <summary>
+            Adds an new entity and returns its Key on success, otherwise null
+            (also if the entity is already exisiting).
+            Depending on the concrete repository implementation the KEY properties
+            of the entity needs be pre-initialized (see the 'RequiresExternalKeys'-Capability). 
+            </summary>
+            <param name="entity"></param>
+            <returns>The entity key on success, otherwise null</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.MassupdateByKeys(System.Object[],System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToUpdate">Keys for that entities, which sould be updated (non exisiting keys will be ignored).</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns>An array containing the keys of affeced entities.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.Massupdate(System.Data.Fuse.ExpressionTree,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="filter">A filter to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.MassupdateBySearchExpression(System.String,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability and the
+            'SupportsMassupdate'-Capability are given for this repository! 
+            </summary>
+            <param name="searchExpression">A search expression to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.TryDeleteEntities(System.Object[])">
+            <summary>
+            Tries to delete entities by the given keys und returns an array containing the keys of only that entities
+            which were deleted successfully.
+            NOTE: this method can only be used, if the 'CanDeleteEntities'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToDelete"></param>
+            <returns>keys of deleted entities</returns>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.Internal.RepositoryUntypingFacade.TryUpdateKey(System.Object,System.Object)">
+            <summary>
+            Changes the KEY for an entity.
+            NOTE: this method can only be used, if the 'SupportsKeyUpdate'-Capability is given for this repository! 
+            </summary>
+            <param name="currentKey"></param>
+            <param name="newKey"></param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.Internal.StringExtensions">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.ModelVsEntityParams`2">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.ModelVsEntityRepository`3">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.ConversionExtensions">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.QueryExtensions">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.Convenience.QueryExtensions.TryGetValuesByFields(System.Collections.Generic.Dictionary{System.String,System.Object},System.Collections.Generic.List{System.Reflection.PropertyInfo})">
+            <summary>
+            For each property in 'properties' tries to get the value from the 'fields' dictionary.
+            If one property is missing, then null is returned.
+            </summary>
+            <param name="fields"></param>
+            <param name="properties"></param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.InMemoryDataStore">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.Convenience.InMemoryModelVsEntityDataStore">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.BuildLinqExpressionFromTree``1(System.Data.Fuse.ExpressionTree,System.Boolean)">
+            <summary>
+            Rebuilds a LINQ Expression&lt;Func&lt;TEntity,bool&gt;&gt; from a FUSE ExpressionTree.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.BuildTreeFromLinqExpression``1(System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}})">
+            <summary>
+            Builds a FUSE ExpressionTree from a given lambda predicate.
+            </summary>
+            <typeparam name="TEntity">The entity type of the predicate.</typeparam>
+            <param name="predicate">The LINQ expression to translate.</param>
+            <returns>A corresponding ExpressionTree instance.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.BuildExpressionTree(System.Linq.Expressions.Expression)">
+            <summary>
+            Recursively builds an ExpressionTree from a boolean expression.
+            </summary>
+            <param name="expression">The expression to translate.</param>
+            <returns>The resulting ExpressionTree.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.BuildLogicalGroup(System.Linq.Expressions.BinaryExpression)">
+            <summary>
+            Builds a logical AND/OR group ExpressionTree for a BinaryExpression with AndAlso/OrElse.
+            </summary>
+            <param name="binaryExpression">The logical binary expression.</param>
+            <returns>The resulting ExpressionTree.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.AddOperandToGroup(System.Data.Fuse.ExpressionTree,System.Linq.Expressions.Expression)">
+            <summary>
+            Adds an operand expression to a logical group, either as atomic predicate or as nested subtree.
+            </summary>
+            <param name="groupTree">The parent logical group.</param>
+            <param name="operand">The operand expression.</param>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.TryBuildFieldPredicate(System.Linq.Expressions.Expression,System.Data.Fuse.FieldPredicate@)">
+            <summary>
+            Tries to build a FieldPredicate directly from a given expression.
+            Supported are binary comparisons, string methods and boolean member access.
+            </summary>
+            <param name="expression">Expression to inspect.</param>
+            <param name="predicate">Resulting predicate if successful.</param>
+            <returns>True if a predicate could be created, otherwise false.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.TryBuildFieldPredicateFromBinary(System.Linq.Expressions.BinaryExpression,System.Data.Fuse.FieldPredicate@)">
+            <summary>
+            Tries to build a FieldPredicate from a binary comparison expression.
+            </summary>
+            <param name="binaryExpression">The binary expression.</param>
+            <param name="predicate">The resulting predicate.</param>
+            <returns>True if the expression could be translated; otherwise false.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.TryBuildFieldPredicateFromMethodCall(System.Linq.Expressions.MethodCallExpression,System.Data.Fuse.FieldPredicate@)">
+            <summary>
+            Tries to build a FieldPredicate from a method call expression
+            (string.Contains, string.StartsWith, string.EndsWith, Enumerable.Contains for "IN").
+            </summary>
+            <param name="methodCallExpression">The method call expression.</param>
+            <param name="predicate">Resulting predicate.</param>
+            <returns>True if the expression could be translated; otherwise false.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.BuildFieldPredicateFromBooleanMember(System.Linq.Expressions.MemberExpression,System.Boolean)">
+            <summary>
+            Builds a predicate for a boolean member access like "x => x.IsActive".
+            This is translated into "Field == true".
+            </summary>
+            <param name="memberExpression">The member expression.</param>
+            <param name="expectedValue">The boolean value to compare against.</param>
+            <returns>A FieldPredicate representing the boolean comparison.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.RemoveConvert(System.Linq.Expressions.Expression)">
+            <summary>
+            Removes Convert/ConvertChecked unary wrappers from an expression.
+            </summary>
+            <param name="expression">The expression to normalize.</param>
+            <returns>The underlying expression without pure conversion nodes.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.IsMemberAccessOnParameter(System.Linq.Expressions.MemberExpression)">
+            <summary>
+            Determines whether the given member expression ultimately points to the lambda parameter
+            (e.g. x.Property or x.Sub.Property).
+            </summary>
+            <param name="memberExpression">The member expression.</param>
+            <returns>True if the access is rooted at a parameter expression.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.ExtractMemberPath(System.Linq.Expressions.MemberExpression)">
+            <summary>
+            Extracts a dot-separated member path from a member expression
+            (e.g. "x.Address.City" becomes "Address.City").
+            </summary>
+            <param name="memberExpression">The member expression.</param>
+            <returns>The extracted member path.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.GetValueFromExpression(System.Linq.Expressions.Expression)">
+            <summary>
+            Evaluates an expression to an object value.
+            Supports constants and arbitrary expressions via a small compiled lambda.
+            </summary>
+            <param name="expression">The expression to evaluate.</param>
+            <returns>The evaluated value.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.ExpressionTreeMapper.ConvertToObjectArray(System.Object)">
+            <summary>
+            Converts a collection value to an object[] array to be used with FieldOperators.In.
+            </summary>
+            <param name="collectionValue">The collection object.</param>
+            <returns>An object[] containing the collection items.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.AggregateSingle``4(``0[],System.Data.Fuse.IRepository{``1,``2},System.Func{``0,``2},System.Func{``0,``1,``3},System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.BrokenIntegrityHandlingDelegate{``2,``1})">
+            <summary>
+            Performs an in-memory join to a foreign repository, which (as far as in-memory is possible) contains some
+            optimization, specifically by pre-resoliving the foreign entitiy-keys and loading them (distinct) in a single call.
+            Note: Creating aggregated entities by the given aggregationSelector will be processed locally after materialization.
+            </summary>
+            <typeparam name="TReferringEntity"></typeparam>
+            <typeparam name="TReferredEntity"></typeparam>
+            <typeparam name="TForeignKey"></typeparam>
+            <typeparam name="TAggregatedEntity"></typeparam>
+            <param name="referringEntities"></param>
+            <param name="repository"></param>
+            <param name="foreignKeySelector">The Foreign Key Field(s) on the referring entity (present in the source array)</param>
+            <param name="aggregationSelector">Method to build-up the aggreagated result...</param>
+            <param name="brokenIntegrityHandler">
+            Used to specify the behaviour when a foreign key could not be resolved.
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item item (may be in addition with assigning dummy values to the 
+                'resolvedTarget' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+              c) Throw an Exception,  
+            </param>
+            <returns></returns>
+            <exception cref="T:System.InvalidOperationException"></exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.AggregateSingle``3(``0[],System.Data.Fuse.IRepository{``1,``2},System.Func{``0,``2},System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.BrokenIntegrityHandlingDelegate{``2,``1})">
+            <summary>
+            Performs an in-memory join to a foreign repository, which (as far as in-memory is possible) contains some
+            optimization, specifically by pre-resoliving the foreign entitiy-keys and loading them (distinct) in a single call.
+            </summary>
+            <typeparam name="TReferringEntity"></typeparam>
+            <typeparam name="TReferredEntity"></typeparam>
+            <typeparam name="TForeignKey"></typeparam>
+            <param name="referringEntities"></param>
+            <param name="repository"></param>
+            <param name="foreignKeySelector">The Foreign Key Field(s) on the referring entity (present in the source array)</param>
+            <param name="brokenIntegrityHandler">
+            Used to specify the behaviour when a foreign key could not be resolved.
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item item (may be in addition with assigning dummy values to the 
+                'resolvedTarget' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+              c) Throw an Exception,  
+            </param>
+            <returns></returns>
+            <exception cref="T:System.InvalidOperationException"></exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.AggregateOptional``4(``0[],System.Data.Fuse.IRepository{``1,``2},System.Func{``0,``2},System.Func{``0,``1,``3},System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.OptionalityHandlingDelegate{``1},System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.BrokenIntegrityHandlingDelegate{``2,``1})">
+            <summary>
+            Performs an in-memory join to a foreign repository, which (as far as in-memory is possible) contains some
+            optimization, specifically by pre-resoliving the foreign entitiy-keys and loading them (distinct) in a single call.
+            Note: Creating aggregated entities by the given aggregationSelector will be processed locally after materialization.
+            </summary>
+            <typeparam name="TReferringEntity"></typeparam>
+            <typeparam name="TReferredEntity"></typeparam>
+            <typeparam name="TForeignKey"></typeparam>
+            <typeparam name="TAggregatedEntity"></typeparam>
+            <param name="referringEntities"></param>
+            <param name="repository"></param>
+            <param name="foreignKeySelector">The Foreign Key Field(s) on the referring entity (present in the source array)</param>
+            <param name="aggregationSelector">Method to build-up the aggreagated result...</param>
+            <param name="optionalityHandler">
+            Used to specify the behaviour when an optional foreign key is NULL (as provided by the 'foreignKeySelector).
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item item (may be in addition with assigning dummy values to the 
+                'resolvedTarget' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+            </param>
+            <param name="brokenIntegrityHandler">
+            Used to specify the behaviour when a foreign key could not be resolved.
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item item (may be in addition with assigning dummy values to the 
+                'resolvedTarget' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+              c) Throw an Exception,  
+            </param>
+            <returns></returns>
+            <exception cref="T:System.InvalidOperationException"></exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.AggregateOptional``3(``0[],System.Data.Fuse.IRepository{``1,``2},System.Func{``0,``2},System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.OptionalityHandlingDelegate{``1},System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.BrokenIntegrityHandlingDelegate{``2,``1})">
+            <summary>
+            Performs an in-memory join to a foreign repository, which (as far as in-memory is possible) contains some
+            optimization, specifically by pre-resoliving the foreign entitiy-keys and loading them (distinct) in a single call.
+            </summary>
+            <typeparam name="TReferringEntity"></typeparam>
+            <typeparam name="TReferredEntity"></typeparam>
+            <typeparam name="TForeignKey"></typeparam>
+            <param name="referringEntities"></param>
+            <param name="repository"></param>
+            <param name="foreignKeySelector">The Foreign Key Field(s) on the referring entity (present in the source array)</param>
+            <param name="optionalityHandler">
+            Used to specify the behaviour when an optional foreign key is NULL (as provided by the 'foreignKeySelector).
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item item (may be in addition with assigning dummy values to the 
+                'resolvedTarget' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+            </param>
+            <param name="brokenIntegrityHandler">
+            Used to specify the behaviour when a foreign key could not be resolved.
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item item (may be in addition with assigning dummy values to the 
+                'resolvedTarget' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+              c) Throw an Exception,  
+            </param>
+            <returns></returns>
+            <exception cref="T:System.InvalidOperationException"></exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.AggregateMany``5(``0[],System.Data.Fuse.IRepository{``1,``2},System.Linq.Expressions.Expression{System.Func{``1,``3}},System.Func{``0,``3},System.Func{``0,System.Collections.Generic.IEnumerable{``1},``4})">
+            <summary>
+            WARNING: This method is intentionally designed for resolving a few referenced entities as 'attachments' to the
+            respective main entities in the source array. Everything is loaded simultaneously and merged in-memory.
+            For reverse navigation over large amounts of data records, this method is NOT suitable -
+            in this case: use clean iterator concepts (possibly with chunks) for mass processing or restructure your data access
+            for forward navigation (see 'AggregateSingle' or 'AggregateOptional').
+            </summary>
+            <typeparam name="TReferredEntity"></typeparam>
+            <typeparam name="TReferringEntity"></typeparam>
+            <typeparam name="TReferringEntityKey"></typeparam>
+            <typeparam name="TForeignKey"></typeparam>
+            <typeparam name="TAggregatedEntity"></typeparam>
+            <param name="referredEntities"></param>
+            <param name="repository"></param>
+            <param name="primaryKeySelector">The Primay Key Field(s) on the referred entity (present in the source array).</param>
+            <param name="foreignKeySelector">The Foreign Key Field(s) on the referring entity (which will be loaded from the given repository).</param>
+            <param name="aggregationSelector">Method to build-up the aggreagated result...</param>
+            <returns></returns>
+            <exception cref="T:System.InvalidOperationException"></exception>
+        </member>
+        <member name="T:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.BrokenIntegrityHandlingDelegate`2">
+            <summary>
+            Used to specify the behaviour when a foreign key could not be resolved.
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item item (may be in addition with assigning dummy values to the 
+                'resolvedTarget' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+              c) Throw an Exception,   
+            </summary>
+            <typeparam name="TReferredEntity"></typeparam>
+            <typeparam name="TForeignKey"></typeparam>
+            <param name="nonExistingFkValue">
+             The given FK value for which no entity was present within the target repo.
+            </param>
+            <param name="dummyTargetToProvide">
+             Can be used to assign dummy values in order to avoid exeptions inside of the 'aggregationSelector'
+            </param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.OptionalityHandlingDelegate`1">
+            <summary>
+            Used to specify the behaviour when an optional foreign key is NULL (as provided by the 'foreignKeySelector).
+            Mostly common is one of the following:
+              a) return false to skip the item (will not be present within the result array any more)
+              b) return true to keep the item item (may be in addition with assigning dummy values to the 
+                'resolvedTarget' paramter in order to avoid exeptions inside of the 'aggregationSelector')
+            </summary>
+            <typeparam name="TReferredEntity"></typeparam>
+            <param name="dummyTargetToProvide">
+             Can be used to assign dummy values in order to avoid exeptions inside of the 'aggregationSelector'
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.AggregateSingle_OptimizedExperimental``3(``0[],System.Data.Fuse.IRepository{``1,``2},System.Func{``0,``2})">
+            <summary>
+            Performs an in-memory join to a foreign repository.
+            Optimizations:
+            - Pre-resolves distinct foreign keys
+            - Loads foreign entities in a single repository call
+            - Builds a dictionary lookup for O(1) mapping per referring entity
+            </summary>
+            <typeparam name="TReferringEntity">Type of the referring entity.</typeparam>
+            <typeparam name="TReferredEntity">Type of the foreign entity.</typeparam>
+            <typeparam name="TForeignKey">Type of the foreign key.</typeparam>
+            <param name="referringEntities">Entities that hold a foreign key.</param>
+            <param name="repository">Repository to load foreign entities by key.</param>
+            <param name="foreignKeySelector">Selects the foreign key from a referring entity.</param>
+            <returns>Array of pairs (referringEntity, foreignEntity). foreignEntity may be null if not found.</returns>
+            <exception cref="T:System.ArgumentNullException">If any parameter is null.</exception>
+            <exception cref="T:System.InvalidOperationException">If repository returns an unexpected number of entities.</exception>
+        </member>
+        <member name="F:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions._SelectorCache">
+            <summary>
+            Cache for selector lambdas to avoid rebuilding expression trees repeatedly.
+            Key: "{EntityType.AssemblyQualifiedName}|{PropertyPath}"
+            Value: LambdaExpression (Expression&lt;Func&lt;TEntity, TKey&gt;&gt;)
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.ApplySorting``1(System.Linq.IQueryable{``0},System.String[])">
+            <summary>
+            Applies sorting to an <see cref="T:System.Linq.IQueryable`1"/> based on string field names.
+            Use '^' as prefix for DESC sorting. Example: ["^Age", "Lastname"].
+            Supports nested paths, e.g. "Address.City".
+            </summary>
+            <typeparam name="TEntity">Entity type.</typeparam>
+            <param name="entities">Source query.</param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results.
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <returns>Sorted query.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.ApplySorting``1(System.Collections.Generic.IEnumerable{``0},System.String[])">
+            <summary>
+            Applies sorting to an <see cref="T:System.Collections.Generic.IEnumerable`1"/> based on string field names.
+            Use '^' as prefix for DESC sorting. Example: ["^Age", "Lastname"].
+            Supports nested paths, e.g. "Address.City".
+            If the runtime instance is actually IQueryable, it will route to the IQueryable overload
+            to avoid unnecessary materialization.
+            </summary>
+            <typeparam name="TEntity">Entity type.</typeparam>
+            <param name="entities">Source sequence.</param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results.
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <returns>Sorted sequence.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.BuildOrGetSelectorLambda(System.Type,System.String)">
+            <summary>
+            Builds (or returns cached) key-selector lambda for a given entity type and property path.
+            Result is a LambdaExpression of type Expression&lt;Func&lt;TEntity, TKey&gt;&gt;.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.BuildMemberAccess(System.Linq.Expressions.Expression,System.Type,System.String,System.Type@)">
+            <summary>
+            Creates an expression that accesses a property/field chain, e.g. "Address.City".
+            Throws an ArgumentException if any segment cannot be resolved.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.FindPropertyOrField(System.Type,System.String)">
+            <summary>
+            Finds a public instance property or field by name (case-sensitive first, then case-insensitive).
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.ApplyQueryableOrderMethod``1(System.Linq.IQueryable{``0},System.Linq.Expressions.LambdaExpression,System.String)">
+            <summary>
+            Applies Queryable.OrderBy/ThenBy (or descending variants) using reflection and the provided selector lambda.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetQueryableGenericOrderMethod(System.String)">
+            <summary>
+            Returns the Queryable.OrderBy / OrderByDescending / ThenBy / ThenByDescending method definition (2 parameters).
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.ApplyEnumerableOrderMethod``1(System.Collections.Generic.IEnumerable{``0},System.Linq.Expressions.LambdaExpression,System.String)">
+            <summary>
+            Applies Enumerable.OrderBy/OrderByDescending using reflection and a typed compiled selector.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.ApplyEnumerableThenMethod``1(System.Linq.IOrderedEnumerable{``0},System.Linq.Expressions.LambdaExpression,System.String)">
+            <summary>
+            Applies Enumerable.ThenBy/ThenByDescending using reflection and a typed compiled selector.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetEnumerableGenericOrderMethod(System.String)">
+            <summary>
+            Returns the Enumerable.OrderBy / OrderByDescending method definition (2 parameters).
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetEnumerableGenericThenMethod(System.String)">
+            <summary>
+            Returns the Enumerable.ThenBy / ThenByDescending method definition (2 parameters).
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetEntityRefsWhere``2(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}},System.String,System.Int32,System.Int32)">
+            <summary>
+            Executes a query against the repository using a LINQ-style predicate that is translated
+            into a FUSE ExpressionTree and passed to IRepository.GetEntityRefs(...).
+            </summary>
+            <typeparam name="TEntity">The entity type of the repository.</typeparam>
+            <typeparam name="TKey">The key type of the repository.</typeparam>
+            <param name="repository">The repository instance to query.</param>
+            <param name="predicate">
+            A predicate describing the filter condition. It is not executed directly but translated
+            into a FUSE ExpressionTree structure.
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns>An array of entities that match the given predicate.</returns>
+            <exception cref="T:System.ArgumentNullException">Thrown if repository or predicate is null.</exception>
+            <exception cref="T:System.NotSupportedException">
+            Thrown if the repository does not support string based search expressions or if
+            the predicate contains unsupported expression constructs.
+            </exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetEntityRefsWhere``2(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}},System.String[],System.Int32,System.Int32)">
+            <summary>
+            Executes a query against the repository using a LINQ-style predicate that is translated
+            into a FUSE ExpressionTree and passed to IRepository.GetEntityRefs(...).
+            </summary>
+            <typeparam name="TEntity">The entity type of the repository.</typeparam>
+            <typeparam name="TKey">The key type of the repository.</typeparam>
+            <param name="repository">The repository instance to query.</param>
+            <param name="predicate">
+            A predicate describing the filter condition. It is not executed directly but translated
+            into a FUSE ExpressionTree structure.
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns>An array of entities that match the given predicate.</returns>
+            <exception cref="T:System.ArgumentNullException">Thrown if repository or predicate is null.</exception>
+            <exception cref="T:System.NotSupportedException">
+            Thrown if the repository does not support string based search expressions or if
+            the predicate contains unsupported expression constructs.
+            </exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetEntitiesWhere``2(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}},System.String,System.Int32,System.Int32)">
+            <summary>
+            Executes a query against the repository using a LINQ-style predicate that is translated
+            into a FUSE ExpressionTree and passed to IRepository.GetEntities(...).
+            </summary>
+            <typeparam name="TEntity">The entity type of the repository.</typeparam>
+            <typeparam name="TKey">The key type of the repository.</typeparam>
+            <param name="repository">The repository instance to query.</param>
+            <param name="predicate">
+            A predicate describing the filter condition. It is not executed directly but translated
+            into a FUSE ExpressionTree structure.
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns>An array of entities that match the given predicate.</returns>
+            <exception cref="T:System.ArgumentNullException">Thrown if repository or predicate is null.</exception>
+            <exception cref="T:System.NotSupportedException">
+            Thrown if the repository does not support string based search expressions or if
+            the predicate contains unsupported expression constructs.
+            </exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetEntitiesWhere``2(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}},System.String[],System.Int32,System.Int32)">
+            <summary>
+            Executes a query against the repository using a LINQ-style predicate that is translated
+            into a FUSE ExpressionTree and passed to IRepository.GetEntities(...).
+            </summary>
+            <typeparam name="TEntity">The entity type of the repository.</typeparam>
+            <typeparam name="TKey">The key type of the repository.</typeparam>
+            <param name="repository">The repository instance to query.</param>
+            <param name="predicate">
+            A predicate describing the filter condition. It is not executed directly but translated
+            into a FUSE ExpressionTree structure.
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns>An array of entities that match the given predicate.</returns>
+            <exception cref="T:System.ArgumentNullException">Thrown if repository or predicate is null.</exception>
+            <exception cref="T:System.NotSupportedException">
+            Thrown if the repository does not support string based search expressions or if
+            the predicate contains unsupported expression constructs.
+            </exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetEntityFieldsWhere``3(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}},System.Linq.Expressions.Expression{System.Func{``0,``2}},System.String,System.Int32,System.Int32)">
+            <summary>
+            Executes a projection query using a FUSE ExpressionTree filter and a LINQ-style selector expression.
+            The repository only returns field dictionaries. This method maps them back into the desired selected type.
+            Supports anonymous type projections.
+            </summary>
+            <typeparam name="TEntity">Entity type.</typeparam>
+            <typeparam name="TKey">Primary key type.</typeparam>
+            <typeparam name="TSelectedFields">Projection type, including anonymous types.</typeparam>
+            <param name="repository">The repository instance.</param>
+            <param name="fieldsSelector">
+            A projection expression defining the return object structure. Can be an anonymous type.
+            </param>
+            <param name="where">
+            A boolean expression describing filter logic, translated into a FUSE ExpressionTree.
+            </param>
+            <param name="sortedBy">Sorting field names.</param>
+            <param name="limit">Limit of items (default 100).</param>
+            <param name="skip">Skip count.</param>
+            <returns>An array of projected objects of type TSelectedFields.</returns>
+            <exception cref="T:System.ArgumentNullException">Thrown if repository or selector is null.</exception>
+            <exception cref="T:System.NotSupportedException">Thrown for unsupported expressions or capabilities.</exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.GetEntityFieldsWhere``3(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}},System.Linq.Expressions.Expression{System.Func{``0,``2}},System.String[],System.Int32,System.Int32)">
+            <summary>
+            Executes a projection query using a FUSE ExpressionTree filter and a LINQ-style selector expression.
+            The repository only returns field dictionaries. This method maps them back into the desired selected type.
+            Supports anonymous type projections.
+            </summary>
+            <typeparam name="TEntity">Entity type.</typeparam>
+            <typeparam name="TKey">Primary key type.</typeparam>
+            <typeparam name="TSelectedFields">Projection type, including anonymous types.</typeparam>
+            <param name="repository">The repository instance.</param>
+            <param name="fieldsSelector">
+            A projection expression defining the return object structure. Can be an anonymous type.
+            </param>
+            <param name="where">
+            A boolean expression describing filter logic, translated into a FUSE ExpressionTree.
+            </param>
+            <param name="sortedBy">Sorting field names.</param>
+            <param name="limit">Limit of items (default 100).</param>
+            <param name="skip">Skip count.</param>
+            <returns>An array of projected objects of type TSelectedFields.</returns>
+            <exception cref="T:System.ArgumentNullException">Thrown if repository or selector is null.</exception>
+            <exception cref="T:System.NotSupportedException">Thrown for unsupported expressions or capabilities.</exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.CountWhere``2(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}})">
+            <summary>
+            Executes a query against the repository using a LINQ-style predicate that is translated
+            into a FUSE ExpressionTree and passed to IRepository.Count(...).
+            </summary>
+            <typeparam name="TEntity"></typeparam>
+            <typeparam name="TKey"></typeparam>
+            <param name="repository">The repository instance to query.</param>
+            <param name="predicate">
+            A predicate describing the filter condition. It is not executed directly but translated
+            into a FUSE ExpressionTree structure.
+            </param>
+            <returns></returns>
+            <exception cref="T:System.ArgumentNullException"></exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.MassupdateWhere``3(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}},``0,System.Func{``0,``2})">
+            <summary>
+            Executes a call against the repository using a LINQ-style predicate that is translated
+            into a FUSE ExpressionTree and passed to IRepository.Massupdate(...).
+            </summary>
+            <typeparam name="TEntity"></typeparam>
+            <typeparam name="TKey"></typeparam>
+            <typeparam name="TSelectedFields"></typeparam>
+            <param name="repository">The repository instance to query.</param>
+            <param name="predicate">
+            A predicate describing the filter condition. It is not executed directly but translated
+            into a FUSE ExpressionTree structure.
+            </param>
+            <param name="entity">The entity-Instance, containing the values (to select a subset from, usig the 'fieldsSelector').</param>
+            <param name="fieldsSelector"></param>
+            <returns></returns>
+            <exception cref="T:System.ArgumentNullException"></exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.TryDeleteEntitiesWhere``2(System.Data.Fuse.IRepository{``0,``1},System.Linq.Expressions.Expression{System.Func{``0,System.Boolean}})">
+            <summary>
+            Executes a call against the repository using a LINQ-style predicate that is translated
+            into a FUSE ExpressionTree and passed to IRepository.TryDeleteEntities(...).
+            </summary>
+            <typeparam name="TEntity"></typeparam>
+            <typeparam name="TKey"></typeparam>
+            <param name="repository">The repository instance to query.</param>
+            <param name="predicate">
+            A predicate describing the filter condition. It is not executed directly but translated
+            into a FUSE ExpressionTree structure.
+            </param>
+            <returns></returns>
+            <exception cref="T:System.ArgumentNullException"></exception>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.GetFilterabilityInfos(System.Type)">
+            <summary>
+            Analyses all public instance properties of a type, including inherited properties,
+            and returns all properties that should participate in generic filtering.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.WhereContentContains``1(System.Linq.IQueryable{``0},System.String)">
+            <summary>
+            Dynamically filters entities by evaluating all filterable properties using OR semantics.
+            Using the 'FilterableAttribute' controls explicit behavior
+            (Note: Substring only applies to strings - if used on non-string properties,
+            ir will result in full equality-matching).
+            Using the 'SystemInternalAttribute' excludes properties entirely.
+            Inherited properties are included.
+            Unsupported parse attempts are ignored per-property.
+            Special characters/operators are treated as literal search text without wildcard or expression semantics.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.WhereContentContains``1(System.Collections.Generic.IEnumerable{``0},System.String)">
+            <summary>
+            Dynamically filters entities by evaluating all filterable properties using OR semantics.
+            Using the 'FilterableAttribute' controls explicit behavior
+            (Note: Substring only applies to strings - if used on non-string properties,
+            ir will result in full equality-matching).
+            Using the 'SystemInternalAttribute' excludes properties entirely.
+            Inherited properties are included.
+            Unsupported parse attempts are ignored per-property.
+            Special characters/operators are treated as literal search text without wildcard or expression semantics.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.BuildSearchExpression``1(System.String)">
+            <summary>
+            Builds a cached LINQ expression for searching across all filterable properties of T.
+            Wildcard-like characters and operators are treated as normal search text.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.AnalyzeFilterabilityInfos(System.Type)">
+            <summary>
+            Performs the type analysis without reading the analysis cache.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.BuildSearchExpressionInternal``1(System.String)">
+            <summary>
+            Builds the actual expression tree for the given concrete search string.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.TryBuildPropertyExpression(System.Linq.Expressions.Expression,System.Type,System.ComponentModel.DataAnnotations.Filterability,System.String)">
+            <summary>
+            Builds one property-specific expression, or returns null when the search string cannot be parsed for that property.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.BuildStringEqualsExpression(System.Linq.Expressions.Expression,System.String)">
+            <summary>
+            Builds a null-safe string equality expression.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.BuildStringContainsExpression(System.Linq.Expressions.Expression,System.String)">
+            <summary>
+            Builds a null-safe string Contains expression.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.TryParseValue(System.String,System.Type,System.Object@)">
+            <summary>
+            Tries to parse supported scalar values from the search string.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.HasAnyContentOrFilterableAttribute(System.Reflection.PropertyInfo[])">
+            <summary>
+            Checks whether at least one property has ContentAttribute or FilterableAttribute.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.IsSupportedProperty(System.Reflection.PropertyInfo)">
+            <summary>
+            Checks whether a property type is supported for generic filtering.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.GetNonNullableType(System.Type)">
+            <summary>
+            Returns the underlying type for Nullable&lt;T&gt;, otherwise the original type.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.IsNullableType(System.Type)">
+            <summary>
+            Checks whether a type is Nullable&lt;T&gt;.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.GetAttribute(System.Reflection.PropertyInfo,System.Type)">
+            <summary>
+            Gets the first attribute matching the given full type name.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.LinqSupport.TextualSearchExpressionHelper.HasAttribute(System.Reflection.PropertyInfo,System.Type)">
+            <summary>
+            Checks whether the property has an attribute matching the given full type name.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.IRepoFactory`2">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.GetEntityRefs``1(System.Data.Fuse.IUniversalRepository,System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.GetEntityRefsBySearchExpression``1(System.Data.Fuse.IUniversalRepository,System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.GetEntities``1(System.Data.Fuse.IUniversalRepository,System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.GetEntitiesBySearchExpression``1(System.Data.Fuse.IUniversalRepository,System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.GetEntitiesByKey``1(System.Data.Fuse.IUniversalRepository,System.Object[])">
+            <summary> </summary>
+            <param name="keysToLoad"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.GetEntityFields``1(System.Data.Fuse.IUniversalRepository,System.String,System.Data.Fuse.ExpressionTree,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="filter"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.GetEntityFieldsBySearchExpression``1(System.Data.Fuse.IUniversalRepository,System.String,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.CountBySearchExpression``1(System.Data.Fuse.IUniversalRepository,System.String)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.AddOrUpdateEntityFields``1(System.Data.Fuse.IUniversalRepository,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.AddOrUpdateEntity``1(System.Data.Fuse.IUniversalRepository,``0)">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            returns the entity within its new state or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.TryUpdateEntityFields``1(System.Data.Fuse.IUniversalRepository,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param!
+            If the given dictionary does not contain the key fiels, an exception will be thrown!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.TryUpdateEntity``1(System.Data.Fuse.IUniversalRepository,``0)">
+            <summary>
+            Updates all updatable fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity which to be updated will be addressed by the key values used from this param!
+            </param>
+            <returns>
+            The entity after it was updated or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.TryAddEntity``1(System.Data.Fuse.IUniversalRepository,``0)">
+            <summary>
+            Adds an new entity and returns its Key on success, otherwise null
+            (also if the entity is already exisiting).
+            Depending on the concrete repository implementation the KEY properties
+            of the entity needs be pre-initialized (see the 'RequiresExternalKeys'-Capability). 
+            </summary>
+            <param name="entity"></param>
+            <returns>The entity key on success, otherwise null</returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.MassupdateByKeys``1(System.Data.Fuse.IUniversalRepository,System.Object[],System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToUpdate">Keys for that entities, which sould be updated (non exisiting keys will be ignored).</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns>An array containing the keys of affeced entities.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.Massupdate``1(System.Data.Fuse.IUniversalRepository,System.Data.Fuse.ExpressionTree,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="filter">A filter to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.MassupdateBySearchExpression``1(System.Data.Fuse.IUniversalRepository,System.String,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability and the
+            'SupportsMassupdate'-Capability are given for this repository! 
+            </summary>
+            <param name="searchExpression">A search expression to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.TryDeleteEntities``1(System.Data.Fuse.IUniversalRepository,System.Object[])">
+            <summary>
+            Tries to delete entities by the given keys und returns an array containing the keys of only that entities
+            which were deleted successfully.
+            NOTE: this method can only be used, if the 'CanDeleteEntities'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToDelete"></param>
+            <returns>keys of deleted entities</returns>
+        </member>
+        <member name="M:System.Data.Fuse.UniversalRepoExtensions.TryUpdateKey``1(System.Data.Fuse.IUniversalRepository,System.Object,System.Object)">
+            <summary>
+            Changes the KEY for an entity.
+            NOTE: this method can only be used, if the 'SupportsKeyUpdate'-Capability is given for this repository! 
+            </summary>
+            <param name="currentKey"></param>
+            <param name="newKey"></param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.ISchemaProvider">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.SchemaResolving.ListBasedEntityResolver">
+            <summary>
+            Provides functionality to get a concrete Type from a entity name (as used in the Schema/ModelDescription).
+            The 'ListBasedEntityResolver' provides the known types just by holding an array of known entities.
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.SchemaResolving.ListBasedEntityResolver.#ctor(System.Type[])">
+            <summary>
+            Provides functionality to get a concrete Type from a entity name (as used in the Schema/ModelDescription).
+            The 'ListBasedEntityResolver' provides the known types just by holding an array of known entities.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.SchemaResolving.ListBasedEntityResolver.Add``1">
+            <summary>
+            Adds the given type to the list.
+            Already present types will be skipped.
+            </summary>
+            <typeparam name="TEntity"></typeparam>
+        </member>
+        <member name="M:System.Data.Fuse.SchemaResolving.ListBasedEntityResolver.Add(System.Type[])">
+            <summary>
+            Adds the given type(s) to the list.
+            Already present types will be skipped.
+            </summary>
+            <param name="knownEntityTypes"></param>
+        </member>
+        <member name="M:System.Data.Fuse.SchemaResolving.ListBasedEntityResolver.TryResolveEntityTypeByName(System.String)">
+            <summary>
+            Runs a looup over the list of known entity types to find one with the given name.
+            Otherwiese it will return null.
+            </summary>
+            <param name="entityTypeName">Name as provided from the Schema/ModelDescription</param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.SchemaResolving.AssemblySearchEntityResolver">
+            <summary>
+            Provides functionality to get a concrete Type from a entity name (as used in the Schema/ModelDescription).
+            The 'AssemblySearchEntityResolver' provides the known types from a internally evaluated list, which
+            is created by crawling the existing types within the given assembly, filtered by the given namespace.
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.SchemaResolving.AssemblySearchEntityResolver.#ctor(System.Reflection.Assembly,System.String)">
+            <summary>
+            Provides functionality to get a concrete Type from a entity name (as used in the Schema/ModelDescription).
+            The 'AssemblySearchEntityResolver' provides the known types from a internally evaluated list, which
+            is created by crawling the existing types within the given assembly, filtered by the given namespace.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.SchemaResolving.AssemblySearchEntityResolver.TryResolveEntityTypeByName(System.String)">
+            <summary>
+            Runs a looup over the list of known entity types to find one with the given name.
+            Otherwiese it will return null.
+            </summary>
+            <param name="entityTypeName">Name as provided from the Schema/ModelDescription</param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.SchemaResolving.IEntityResolver">
+            <summary>
+            Provides functionality to get a concrete Type from a entity name (as used in the Schema/ModelDescription).
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.SchemaResolving.IEntityResolver.TryResolveEntityTypeByName(System.String)">
+            <summary>
+            Runs a looup over the list of known entity types to find one with the given name.
+            Otherwiese it will return null.
+            </summary>
+            <param name="entityTypeName">Name as provided from the Schema/ModelDescription</param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.NavigationRole">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.ICompositeKey">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.CompositeKey2`2">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            
+            Helper-TUMPLE to represent a composite key
+            represented by 2 fields.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.CompositeKey3`3">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            Helper-TUMPLE to represent a composite key
+            represented by 3 fields.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.CompositeKey4`4">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            Helper-TUMPLE to represent a composite key
+            represented by 4 fields.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.CompositeKey5`5">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            Helper-TUMPLE to represent a composite key
+            represented by 5 fields.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.GenericListSearchParams">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.GenericListSearchParams.SortedBy">
+            <summary>
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.ICommitable">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.ICommitableRepository`2">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.IDataStore">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.RepositoryCapabilities">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            An property bag which holds information about the implemented/supported
+            capabilities of an IRepository.
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.RepositoryCapabilities.CanReadContent">
+            <summary> 
+            Indicates, that this repository offers access to load entities(classes) or some their entity fields
+            (if this is false, then only EntityRefs are accessable)
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.RepositoryCapabilities.SupportsStringBasedSearchExpressions">
+            <summary>
+            Server side Content-Search over multiple fields.
+            Depending on the concrete implementation this should be a mixture of
+            A) fulltext-seach (on fields with 'content' semantics) and/or 
+            B) exact-match (on fields with 'Identifier' semantics.
+            Potentially the results are based on an external index-db.
+            This is optimized for the usecase, where the consumer ui offers just a single 'Search'-Textbox,
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.RepositoryCapabilities.RequiresExternalKeys">
+            <summary> 
+            Indicates, that entities can only be added to this repository,
+            if ther key fields are pre-initialized by the caller. If false,
+            then the persistence-technology behind the repository implementation
+            will auto-generate a new key by its own.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.IUniversalRepository">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            A generic repository interface to decouple BL from persistence layers.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetOriginIdentity">
+            <summary>
+            Returns an string, representing the "Identity" of the current origin.
+            This can be used to discriminate multiple source repos.
+            (usually it should be related to a SCOPE like {DbServer}+{DbName/Schema}+{EntityName})
+            NOTE: This is an technical disciminator and it is not required, that it is an human-readable
+            "frieldly-name". It can just be an Hash or Uid, so its NOT RECOMMENDED to use it as display label!
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetCapabilities">
+            <summary>
+            Returns an property bag which holds information about the implemented/supported capabilities of this IRepository.
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetEntityRefs(System.String,System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetEntityRefsBySearchExpression(System.String,System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetEntities(System.String,System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetEntitiesBySearchExpression(System.String,System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetEntitiesByKey(System.String,System.Object[])">
+            <summary> </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="keysToLoad"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetEntityFields(System.String,System.Data.Fuse.ExpressionTree,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="filter"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.GetEntityFieldsBySearchExpression(System.String,System.String,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="searchExpression"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.CountBySearchExpression(System.String,System.String)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="searchExpression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.AddOrUpdateEntityFields(System.String,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.AddOrUpdateEntity(System.String,System.Object)">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="entity">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            returns the entity within its new state or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.TryUpdateEntityFields(System.String,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param!
+            If the given dictionary does not contain the key fiels, an exception will be thrown!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.TryUpdateEntity(System.String,System.Object)">
+            <summary>
+            Updates all updatable fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="entity">
+            NOTE: The target entity which to be updated will be addressed by the key values used from this param!
+            </param>
+            <returns>
+            The entity after it was updated or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.TryAddEntity(System.String,System.Object)">
+            <summary>
+            Adds an new entity and returns its Key on success, otherwise null
+            (also if the entity is already exisiting).
+            Depending on the concrete repository implementation the KEY properties
+            of the entity needs be pre-initialized (see the 'RequiresExternalKeys'-Capability). 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="entity"></param>
+            <returns>The entity key on success, otherwise null</returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.MassupdateByKeys(System.String,System.Object[],System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="keysToUpdate">Keys for that entities, which sould be updated (non exisiting keys will be ignored).</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns>An array containing the keys of affeced entities.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.Massupdate(System.String,System.Data.Fuse.ExpressionTree,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="filter">A filter to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.MassupdateBySearchExpression(System.String,System.String,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability and the
+            'SupportsMassupdate'-Capability are given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="searchExpression">A search expression to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.TryDeleteEntities(System.String,System.Object[])">
+            <summary>
+            Tries to delete entities by the given keys und returns an array containing the keys of only that entities
+            which were deleted successfully.
+            NOTE: this method can only be used, if the 'CanDeleteEntities'-Capability is given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="keysToDelete"></param>
+            <returns>keys of deleted entities</returns>
+        </member>
+        <member name="M:System.Data.Fuse.IUniversalRepository.TryUpdateKey(System.String,System.Object,System.Object)">
+            <summary>
+            Changes the KEY for an entity.
+            NOTE: this method can only be used, if the 'SupportsKeyUpdate'-Capability is given for this repository! 
+            </summary>
+            <param name="entityName"> The name of the Entity-CLASS (selects the concrete store, to work on) </param>
+            <param name="currentKey"></param>
+            <param name="newKey"></param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.IRepository`2">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            A generic repository interface to decouple BL from persistence layers.
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetOriginIdentity">
+            <summary>
+            Returns an string, representing the "Identity" of the current origin.
+            This can be used to discriminate multiple source repos.
+            (usually it should be related to a SCOPE like {DbServer}+{DbName/Schema}+{EntityName})
+            NOTE: This is an technical disciminator and it is not required, that it is an human-readable
+            "frieldly-name". It can just be an Hash or Uid, so its NOT RECOMMENDED to use it as display label!
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetCapabilities">
+            <summary>
+            Returns an property bag which holds information about the implemented/supported capabilities of this IRepository.
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntityRefs(System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntityRefsBySearchExpression(System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntityRefsByKey(`1[])">
+            <summary>
+            Loads entity references by their keys, in exact order as the given key-array.
+            WARNING: the returned array will contain NULL entries for non-existing entities!
+            </summary>
+            <param name="keysToLoad"></param>
+            <returns>
+            Returns an array with exact the same size as the given 'keysToLoad' array.
+            Non existing keys will be represented by a NULL entry at the corresponding position.
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntities(System.Data.Fuse.ExpressionTree,System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntitiesBySearchExpression(System.String,System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntitiesByKey(`1[])">
+            <summary>
+            Loads entities by their keys, in exact order as the given key-array.
+            WARNING: the returned array will contain NULL entries for non-existing entities!
+            </summary>
+            <param name="keysToLoad"></param>
+            <returns>
+            Returns an array with exact the same size as the given 'keysToLoad' array.
+            Non existing keys will be represented by a NULL entry at the corresponding position.
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntityFields(System.Data.Fuse.ExpressionTree,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary> </summary>
+            <param name="filter"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntityFieldsBySearchExpression(System.String,System.String[],System.String[],System.Int32,System.Int32)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <param name="includedFieldNames">
+            An array of field names to be loaded
+            </param>
+            <param name="sortedBy">
+            An array of field names to be used for sorting the results (before 'limit' and 'skip' is processed).
+            Use the character "^" as prefix for DESC sorting. Sample: ['^Age','Lastname']
+            </param>
+            <param name="limit"></param>
+            <param name="skip"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.GetEntityFieldsByKey(`1[],System.String[])">
+            <summary>
+            Loads entity fields by their keys, in exact order as the given key-array.
+            WARNING: the returned array will contain NULL entries for non-existing entities!
+            </summary>
+            <param name="keysToLoad"></param>
+            <param name="includedFieldNames"></param>
+            <returns>
+            Returns an array with exact the same size as the given 'keysToLoad' array.
+            Non existing keys will be represented by a NULL entry at the corresponding position.
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.CountBySearchExpression(System.String)">
+            <summary>
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability is given for this repository! 
+            </summary>
+            <param name="searchExpression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.AddOrUpdateEntityFields(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.AddOrUpdateEntity(`0)">
+            <summary>
+            Creates an new Entity or Updates the given set of fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param,
+            so if the given dictionary contains key fields which are addressing an exisiting record, then it will be updated.
+            (CASE): 
+            If the given dictionary contains NO key fields, then the result is depending on the concrete repository
+            implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will skip crating a record and return null,
+            otherwise it will create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then the
+            result is again depending on the concrete repository implementation (see the 'RequiresExternalKeys'-Capability):
+            If external keys are required, this method will crate a record (using the given key) and return it,
+            otherwise it will skip create a new record (with an new key) and return it.
+            (CASE): 
+            If the given dictionary contains key fields, which are addressing an NOT exisiting entity then
+            it will add it and return it again. Depending on the concrete repository implementation
+            (see the 'RequiresExternalKeys'-Capability) it will either use the given key oder create a assign
+            a new key that will be present within the returned fields). For that reason it is IMPORTANT,
+            that the call needs to evaluate the returned key!
+            </param>
+            returns the entity within its new state or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.TryUpdateEntityFields(System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates the given set of fields for an entity and 
+            returns all fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            </summary>
+            <param name="fields">
+            NOTE: The target entity to be updated will be addressed by the key values used from this param!
+            If the given dictionary does not contain the key fiels, an exception will be thrown!
+            </param>
+            All fields that ARE DIFFERENT from the given values or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.TryUpdateEntity(`0)">
+            <summary>
+            Updates all updatable fields for an entity and 
+            returns the entity within its new state or null, if the entity wasn't found.
+            </summary>
+            <param name="entity">
+            NOTE: The target entity which to be updated will be addressed by the key values used from this param!
+            </param>
+            <returns>
+            The entity after it was updated or null, if the entity wasn't found.
+            NOTE: the returned entity can differ from the given one, because in some cases a field
+            (1) was not updated,
+            (2) was updated using normlized (=modified) value that differs from the given one,
+            (3) was updated implicitely (timestamp's,rowversion's,...) 
+            </returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.TryAddEntity(`0)">
+            <summary>
+            Adds an new entity and returns its Key on success, otherwise null
+            (also if the entity is already exisiting).
+            Depending on the concrete repository implementation the KEY properties
+            of the entity needs be pre-initialized (see the 'RequiresExternalKeys'-Capability). 
+            </summary>
+            <param name="entity"></param>
+            <returns>The entity key on success, otherwise null</returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.MassupdateByKeys(`1[],System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToUpdate">Keys for that entities, which sould be updated (non exisiting keys will be ignored).</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns>An array containing the keys of affeced entities.</returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.Massupdate(System.Data.Fuse.ExpressionTree,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsMassupdate'-Capability is given for this repository! 
+            </summary>
+            <param name="filter">A filter to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.MassupdateBySearchExpression(System.String,System.Collections.Generic.Dictionary{System.String,System.Object})">
+            <summary>
+            Updates a dedicated subset of fields for all addressed entites and
+            returns an array containing the keys of affeced entities. 
+            NOTE: this method can only be used, if the 'SupportsStringBaseSearchExpressions'-Capability and the
+            'SupportsMassupdate'-Capability are given for this repository! 
+            </summary>
+            <param name="searchExpression">A search expression to adress that entities, which sould be updated.</param>
+            <param name="fields">A set of fields and value, that should be update.
+            It MUST NOT contain fields which are part of the Key, otherwise an exception will be thrown!
+            </param>
+            <returns></returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.TryDeleteEntities(`1[])">
+            <summary>
+            Tries to delete entities by the given keys und returns an array containing the keys of only that entities
+            which were deleted successfully.
+            NOTE: this method can only be used, if the 'CanDeleteEntities'-Capability is given for this repository! 
+            </summary>
+            <param name="keysToDelete"></param>
+            <returns>keys of deleted entities</returns>
+        </member>
+        <member name="M:System.Data.Fuse.IRepository`2.TryUpdateKey(`1,`1)">
+            <summary>
+            Changes the KEY for an entity.
+            NOTE: this method can only be used, if the 'SupportsKeyUpdate'-Capability is given for this repository! 
+            </summary>
+            <param name="currentKey"></param>
+            <param name="newKey"></param>
+            <returns></returns>
+        </member>
+        <member name="T:System.Data.Fuse.EntityRef">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            EntityRef (UNTYPED)
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.EntityRef.ToString">
+            <summary> ONLY THE LABEL! </summary>
+        </member>
+        <member name="M:System.Data.Fuse.EntityRef.GetHashCode">
+            <summary> Based ONLY ON THE KEY (the label is not relevant) </summary>
+        </member>
+        <member name="M:System.Data.Fuse.EntityRef.Equals(System.Object)">
+            <summary> Based ONLY ON THE KEY (the label is not relevant) </summary>
+        </member>
+        <member name="T:System.Data.Fuse.EntityRef`1">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            EntityRef with Typed Key (generic)
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.EntityRef`1.From(System.Data.Fuse.EntityRef)">
+            <summary>
+            Creates an generic EntityRef[TKey] from an untyped EntityRef.
+            NOTE: a type missmatch between the runtime type within the untyped input
+            and the given declarative type will cause an conversion exception!
+            </summary>
+        </member>
+        <member name="M:System.Data.Fuse.EntityRef`1.GetHashCode">
+            <summary> Based ONLY ON THE KEY (the label is not relevant) </summary>
+        </member>
+        <member name="T:System.Data.Fuse.ExpressionTree">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.ExpressionTree.MatchAll">
+            <summary>
+            true: AND-Relation | false: OR-Relation
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.ExpressionTree.Negate">
+            <summary>
+            Negates the result
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.ExpressionTree.Predicates">
+            <summary>
+            Can contain ATOMIC predicates (FieldName~Value).
+            NOTE: If there is more than one predicate with the same FieldName in combination with
+            MatchAll=true, then this will lead to an subordinated OR-Expression dedicated to this field.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.FieldOperators">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.NotEqual">
+            <summary> Valid for all data types </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.Equal">
+            <summary> Valid for all data types </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.Less">
+            <summary>
+            Valid for all NUMERIC data types and DATES 
+            (for other data types it will affect in matching never)
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.LessOrEqual">
+            <summary>
+            Valid for all NUMERIC data types and DATES 
+            (for strings it will affect in matching 'SubstringOf')
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.Greater">
+            <summary>
+            Valid for all NUMERIC data types and DATES 
+            (for other data types it will affect in matching never)
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.GreaterOrEqual">
+            <summary>
+            Valid for all NUMERIC data types and DATES 
+            (for strings it will affect in matching 'Contains')
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.StartsWith">
+            <summary>
+            Valid for all STRINGs ONLY
+            (for other data types it will affect in matching never)
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.SubstringOf">
+            <summary>
+            Valid for all STRINGs
+            (for other data types it will affect in matching 'LessOrEqual')
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.EndsWith">
+            <summary>
+            Valid for all STRINGs ONLY
+            (for other data types it will affect in matching never)
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.Contains">
+            <summary>
+            Valid for all STRINGs
+            (for other data types it will affect in matching 'GreaterOrEqual')
+            </summary>
+        </member>
+        <member name="F:System.Data.Fuse.FieldOperators.In">
+            <summary>
+            Valid for all data types.
+            In this special case the given 'value' to match must NOT be scalar!
+            Instead it must be an ARRAY. A match is given if a field equals to
+            at least one value within that array.
+            </summary>
+        </member>
+        <member name="T:System.Data.Fuse.FieldPredicate">
+            <summary>
+            (from 'FUSE-fx.RepositoryContract')
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.FieldPredicate.Operator">
+            <summary>
+            Wellknown operators like '==' '!='
+            (see 'FieldOperators'-Contants).
+            </summary>
+        </member>
+        <member name="P:System.Data.Fuse.FieldPredicate.Value">
+            <summary>
+            The value to match!
+            (NOTE: in th special case of using the 'in' operator,
+            the given 'value' to match must NOT be scalar!
+            Instead it must be an ARRAY. A match is given if a field equals to
+            at least one value within that array.)
+            </summary>
+        </member>
+    </members>
+</doc>

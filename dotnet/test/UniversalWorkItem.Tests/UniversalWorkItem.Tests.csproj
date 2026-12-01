@@ -29,6 +29,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\UniversalWorkItem.Contract.net10.0\UniversalWorkItem.Contract.net10.0.csproj" />
     <ProjectReference Include="..\..\src\UniversalWorkItem.Boards\UniversalWorkItem.Boards.csproj" />
+    <ProjectReference Include="..\..\src\UniversalWorkItem.Connectors.AzureDevOps.net10.0\UniversalWorkItem.Connectors.AzureDevOps.net10.0.csproj" />
   </ItemGroup>
 
 </Project>

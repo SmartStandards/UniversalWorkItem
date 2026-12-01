@@ -2,10 +2,13 @@ import {
   ConnectorConfiguration,
   ConnectorType,
   deleteConnectorConfiguration,
+  discoverFieldSchema,
   getConnectorConfigurations,
+  getFieldDefinitions,
   saveConnectorConfiguration,
   testConnectorConfiguration
 } from "./boardApi";
+import { BoardFieldDefinition } from "./model";
 
 /**
  * UI metadata of the supported connector types.
@@ -50,7 +53,11 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     apiKey: "",
     hasApiKey: false,
     isReadOnly: false,
-    maxIssues: 500
+    maxIssues: 500,
+    allowFullTextApproximation: false,
+    clearableFieldNames: [],
+    fieldSchemaJson: "",
+    promotedFieldNames: []
   };
 }
 
@@ -289,6 +296,159 @@ export function openConfigurationDialog(): Promise<string | null> {
         rows.push(removeToken.row);
       }
 
+      // advanced Azure DevOps settings
+      const fullText = createCheckbox(
+        configuration.allowFullTextApproximation === true,
+        "approximate 'contains' filters on long texts via full-text search ('CONTAINS WORDS', word/prefix matching)"
+      );
+      const clearableInput = createTextInput((configuration.clearableFieldNames || []).join(", "));
+      clearableInput.placeholder = "e.g. Tags, AssignedTo, Custom.Severity (empty = nothing is cleared)";
+
+      if (info.type === "AzureDevOps") {
+        rows.push(createElement("div", "config-section-title editor-row-wide", "Advanced"));
+        rows.push(fullText.row);
+        rows.push(createRow(
+          "Clearable fields",
+          clearableInput,
+          "Fields which may be CLEARED when a whole card is saved with an empty value. By default empty values keep the " +
+          "current value, so no data gets lost. Editing single fields can always clear them.",
+          true
+        ));
+      }
+
+      // field schema overlay (all connector types: declares the additional fields offered as columns / groups)
+      const schemaInput = createElement<HTMLTextAreaElement>("textarea", "editor-input config-schema");
+      schemaInput.rows = 8;
+      schemaInput.spellcheck = false;
+      schemaInput.value = configuration.fieldSchemaJson || "";
+      schemaInput.placeholder =
+        "{\n  \"includeDiscoveredFields\": true,\n  \"fields\": [\n" +
+        "    { \"fieldName\": \"Custom.Severity\", \"label\": \"Severity\", \"allowedValues\": [\"1 - Critical\", \"2 - High\"] },\n" +
+        "    { \"fieldName\": \"System.Reason\", \"hidden\": true }\n  ]\n}";
+
+      let schemaHint = "Optional. Declares/overrides the additional fields which can be chosen as Columns, Sub-columns and Group by " +
+        "(label, type, allowed values, hidden, writable=false). Empty = only the fields discovered from " + info.systemName + ".";
+      if (info.type !== "AzureDevOps") {
+        schemaHint = "Optional. Declares the additional fields of the cards which can be chosen as Columns, Sub-columns and Group by " +
+          "(fieldName, label, type, allowedValues, writable).";
+      }
+      rows.push(createElement("div", "config-section-title editor-row-wide", "Field schema"));
+      rows.push(createRow("Field schema (JSON)", schemaInput, schemaHint, true));
+
+      const formatSchema = (): boolean => {
+        const text = schemaInput.value.trim();
+        if (text.length === 0) {
+          return true;
+        }
+        try {
+          schemaInput.value = JSON.stringify(JSON.parse(text), null, 2);
+          return true;
+        } catch (error) {
+          setStatus("The field schema is no valid JSON: " + (error instanceof Error ? error.message : String(error)), true);
+          schemaInput.focus();
+          return false;
+        }
+      };
+
+      const schemaActions = createElement("div", "config-actions editor-row-wide");
+      schemaActions.appendChild(createButton("Format", "button button-secondary", () => {
+        if (formatSchema()) {
+          setStatus("", false);
+        }
+      }));
+      if (info.type === "AzureDevOps") {
+        schemaActions.appendChild(createButton("Load fields from " + info.systemName, "button button-secondary", async () => {
+          if (!validate()) {
+            return;
+          }
+          if (schemaInput.value.trim().length > 0 &&
+            !window.confirm("Replace the current field schema with the fields discovered from " + info.systemName + "?")) {
+            return;
+          }
+          setStatus("Loading the fields of " + info.systemName + "...", false);
+          try {
+            schemaInput.value = await discoverFieldSchema(collect());
+            setStatus("\u2714 Fields loaded - adjust (rename, hide, restrict) and save.", false);
+          } catch (error) {
+            setStatus(error instanceof Error ? error.message : String(error), true);
+          }
+        }));
+      }
+      rows.push(schemaActions);
+
+      // promoted fields: discovered / declared fields which become "real" board fields (dropdowns, filters, card details)
+      const promotedNames = new Set<string>((configuration.promotedFieldNames || []).map((name) => name.toLowerCase()));
+      const promotedOriginalNames = new Map<string, string>();
+      for (const name of configuration.promotedFieldNames || []) {
+        promotedOriginalNames.set(name.toLowerCase(), name);
+      }
+      const promotedList = createElement("div", "config-promoted-list editor-row-wide");
+
+      const renderPromotedSummary = (): void => {
+        promotedList.replaceChildren();
+        if (promotedOriginalNames.size === 0) {
+          promotedList.appendChild(createElement("span", "config-hint", "No field is promoted yet - load the fields and tick the ones you need."));
+          return;
+        }
+        for (const name of promotedOriginalNames.values()) {
+          promotedList.appendChild(createElement("span", "config-promoted-chip", name));
+        }
+      };
+
+      const renderPromotedFields = (fields: BoardFieldDefinition[]): void => {
+        promotedList.replaceChildren();
+        if (fields.length === 0) {
+          promotedList.appendChild(createElement(
+            "span", "config-hint", "No additional fields found - declare them via the field schema (JSON) above."
+          ));
+          return;
+        }
+        const sorted = fields.slice().sort((a, b) => (a.label || a.fieldName).localeCompare(b.label || b.fieldName));
+        for (const field of sorted) {
+          const key = field.fieldName.toLowerCase();
+          const checkbox = createCheckbox(promotedNames.has(key), (field.label || field.fieldName));
+          checkbox.row.classList.add("config-promoted-item");
+          checkbox.row.title = field.fieldName + " (" + field.fieldType + (field.isWritable ? "" : ", read-only") + ")";
+          checkbox.row.appendChild(createElement("span", "config-promoted-detail", field.fieldName + " \u00B7 " + field.fieldType));
+          checkbox.input.addEventListener("change", () => {
+            if (checkbox.input.checked) {
+              promotedNames.add(key);
+              promotedOriginalNames.set(key, field.fieldName);
+            } else {
+              promotedNames.delete(key);
+              promotedOriginalNames.delete(key);
+            }
+          });
+          promotedList.appendChild(checkbox.row);
+        }
+      };
+
+      const loadPromotableFields = async (): Promise<void> => {
+        if (!validate()) {
+          return;
+        }
+        setStatus("Loading the fields of " + info.systemName + "...", false);
+        try {
+          renderPromotedFields(await getFieldDefinitions(collect()));
+          setStatus("Tick the fields which should be offered as columns, groups, filters and in the card details - then save.", false);
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error), true);
+        }
+      };
+
+      rows.push(createElement("div", "config-section-title editor-row-wide", "Promoted fields"));
+      rows.push(createElement(
+        "span", "config-hint editor-row-wide",
+        "Promoted fields appear in the Columns / Sub-columns / Group by selectors, in the filter bar and in the card details."
+      ));
+      rows.push(promotedList);
+      const promotedActions = createElement("div", "config-actions editor-row-wide");
+      promotedActions.appendChild(createButton("Load fields", "button button-secondary", () => {
+        loadPromotableFields();
+      }));
+      rows.push(promotedActions);
+      renderPromotedSummary();
+
       const collect = (): ConnectorConfiguration => ({
         boardId: configuration.boardId,
         title: titleInput.value.trim(),
@@ -306,7 +466,11 @@ export function openConfigurationDialog(): Promise<string | null> {
         apiKey: apiKeyInput.value.trim(),
         hasApiKey: configuration.hasApiKey,
         isReadOnly: readOnly.input.checked,
-        maxIssues: Number(maxIssuesInput.value) || 500
+        maxIssues: Number(maxIssuesInput.value) || 500,
+        allowFullTextApproximation: fullText.input.checked,
+        clearableFieldNames: clearableInput.value.split(/[,;\n]/).map((name) => name.trim()).filter((name) => name.length > 0),
+        fieldSchemaJson: schemaInput.value.trim(),
+        promotedFieldNames: Array.from(promotedOriginalNames.values())
       });
 
       const validate = (): boolean => {
@@ -315,7 +479,7 @@ export function openConfigurationDialog(): Promise<string | null> {
             return false;
           }
         }
-        return true;
+        return formatSchema();
       };
 
       const actions = createElement("div", "config-actions editor-row-wide");

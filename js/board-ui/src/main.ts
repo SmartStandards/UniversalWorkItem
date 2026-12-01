@@ -4,28 +4,65 @@ import { BoardDescriptor, RootStates, WorkItem, getAreaRoot, getRootState } from
 import { DropTarget, renderBoard, renderMobileBoard } from "./boardRenderer";
 import { openCardEditor } from "./cardEditor";
 import { openConfigurationDialog } from "./configurationDialog";
+import { FilterBar } from "./filterBar";
+import { FilterChip, buildFilterTree, getFilterableFields } from "./filters";
 import { Assignment, isAreaWithin } from "./columns";
 import {
+  BuiltInDimension,
   ColumnDimensionLabels,
   Dimension,
   DimensionLabels,
   UnassignedLabel,
   ViewState,
   createDefaultViewState,
+  getDimensionLabel,
   getDimensionValue,
-  normalizeArea
+  getFieldDefinition,
+  getGroupableFields,
+  getPromotedFields,
+  isDimensionAvailable,
+  isFieldDimension,
+  normalizeArea,
+  parseFieldValue,
+  readCardField,
+  setFieldDefinitions,
+  toFieldDimension
 } from "./viewState";
 
 const priorityStep = 1000;
 
-function createSelect<TValue extends string>(labels: Record<TValue, string>): HTMLSelectElement {
-  const select = document.createElement("select");
-  for (const value of Object.keys(labels) as TValue[]) {
+/**
+ * Fills a dimension selector with the built-in dimensions plus the groupable additional fields of the board.
+ */
+function populateDimensionSelect(select: HTMLSelectElement, labels: Partial<Record<BuiltInDimension, string>>): void {
+  select.replaceChildren();
+  for (const value of Object.keys(labels) as BuiltInDimension[]) {
     const option = document.createElement("option");
     option.value = value;
-    option.textContent = labels[value];
+    option.textContent = labels[value] || value;
     select.appendChild(option);
   }
+
+  const fields = getGroupableFields();
+  if (fields.length === 0) {
+    return;
+  }
+
+  const fieldGroup = document.createElement("optgroup");
+  fieldGroup.label = "Fields";
+  for (const field of fields) {
+    const option = document.createElement("option");
+    option.value = toFieldDimension(field.fieldName);
+    option.textContent = (field.label || field.fieldName) + (field.isWritable ? "" : " (read-only)");
+    option.title = field.fieldName;
+    fieldGroup.appendChild(option);
+  }
+  select.appendChild(fieldGroup);
+}
+
+function createSelect(labels: Partial<Record<BuiltInDimension, string>>): HTMLSelectElement {
+  const select = document.createElement("select");
+  populateDimensionSelect(select, labels);
   return select;
 }
 
@@ -98,8 +135,34 @@ function replaceAreaRoot(area: string, targetRoot: string): string {
  * Applies one assignment of the drop target to the field changes (working on 'pending', the card as it will be).
  * Throws if the dimension cannot be edited or two assignments contradict each other.
  */
-function applyAssignment(pending: WorkItem, assignment: Assignment, board: BoardDescriptor | undefined): void {
+function applyAssignment(
+  pending: WorkItem, assignment: Assignment, board: BoardDescriptor | undefined, fieldChanges: Record<string, unknown>
+): void {
   const value = assignment.value;
+
+  if (isFieldDimension(assignment.dimension)) {
+    const field = getFieldDefinition(assignment.dimension);
+    if (field === undefined) {
+      throw new Error("The field '" + getDimensionLabel(assignment.dimension) + "' is not known for this board.");
+    }
+    if (getDimensionValue(pending, assignment.dimension) === value) {
+      return;
+    }
+    if (!field.isWritable) {
+      throw new Error("The field '" + (field.label || field.fieldName) + "' is read-only - the card cannot be moved there.");
+    }
+    const parsed = parseFieldValue(field, value);
+    // keep the (camelCase normalized) wire key of the card, so the contradiction check reads the new value
+    let cardKey = field.fieldName;
+    for (const key of Object.keys(pending)) {
+      if (key.toLowerCase() === field.fieldName.toLowerCase()) {
+        cardKey = key;
+      }
+    }
+    pending[cardKey] = parsed;
+    fieldChanges[field.fieldName] = parsed;
+    return;
+  }
 
   switch (assignment.dimension) {
     case "none":
@@ -139,7 +202,7 @@ function applyAssignment(pending: WorkItem, assignment: Assignment, board: Board
       return;
     }
     default:
-      throw new Error("The dimension '" + DimensionLabels[assignment.dimension] + "' cannot be changed via drag and drop.");
+      throw new Error("The dimension '" + getDimensionLabel(assignment.dimension) + "' cannot be changed via drag and drop.");
   }
 }
 
@@ -247,13 +310,17 @@ class BoardApp {
   private boards: BoardDescriptor[] = [];
   private cards: WorkItem[] = [];
   private readonly viewStates = new Map<string, ViewState>();
+  /** The filter bubbles per board (kept when switching boards). */
+  private readonly filterStates = new Map<string, FilterChip[]>();
+  private readonly filterBar = new FilterBar((chips) => this.onFiltersChanged(chips));
+  private filteredBoardId = "";
   private loadSequence = 0;
 
   private readonly boardSelector = document.createElement("select");
   private readonly readOnlyBadge = document.createElement("span");
-  private readonly columnsSelector = createSelect<Exclude<Dimension, "none">>(ColumnDimensionLabels);
-  private readonly secondLevelSelector = createSelect<Dimension>(DimensionLabels);
-  private readonly groupBySelector = createSelect<Dimension>(DimensionLabels);
+  private readonly columnsSelector = createSelect(ColumnDimensionLabels);
+  private readonly secondLevelSelector = createSelect(DimensionLabels);
+  private readonly groupBySelector = createSelect(DimensionLabels);
   private readonly crossColumnSwitch = document.createElement("input");
   private readonly crossColumnField = createSwitch(this.crossColumnSwitch, "Within column", "Cross-column rows");
   private readonly reloadButton = document.createElement("button");
@@ -296,7 +363,7 @@ class BoardApp {
     toolbar.appendChild(this.settingsButton);
     toolbar.appendChild(this.statusElement);
 
-    root.replaceChildren(toolbar, this.boardElement);
+    root.replaceChildren(toolbar, this.filterBar.element, this.boardElement);
 
     this.boardSelector.addEventListener("change", () => this.loadCards());
     this.reloadButton.addEventListener("click", () => this.loadCards());
@@ -364,6 +431,14 @@ class BoardApp {
     this.loadBoards();
   }
 
+  /**
+   * Remembers the bubbles of the current board and reloads the cards (the filter is evaluated by the connector).
+   */
+  private onFiltersChanged(chips: FilterChip[]): void {
+    this.filterStates.set(this.currentBoardId, chips);
+    this.loadCards();
+  }
+
   private async loadBoards(preferredBoardId: string = ""): Promise<void> {
     try {
       const previousBoardId = this.currentBoardId;
@@ -401,13 +476,19 @@ class BoardApp {
 
     try {
       this.setStatus("Loading...");
-      const cards = await getCards(boardId);
+      const board = this.currentBoard;
+      const filter = buildFilterTree(this.filterBar.getChips(), board === undefined ? null : board.fullTextFieldNames);
+      const cards = await getCards(boardId, filter);
       if (sequence !== this.loadSequence) {
         return; // a newer load was started meanwhile
       }
       this.cards = cards;
       this.render();
-      this.setStatus(cards.length + " cards");
+      if (filter === null) {
+        this.setStatus(cards.length + " cards");
+      } else {
+        this.setStatus(cards.length + " cards (filtered)");
+      }
     } catch (error) {
       if (sequence === this.loadSequence) {
         this.reportError(error);
@@ -420,6 +501,30 @@ class BoardApp {
     this.readOnlyBadge.hidden = !(board && board.isReadOnly);
 
     const view = this.currentView;
+
+    // the field dimensions depend on the board
+    setFieldDefinitions(board === undefined ? [] : board.fields);
+    this.filterBar.setFields(getFilterableFields(board === undefined ? [] : board.fields));
+    if (this.filteredBoardId !== this.currentBoardId) {
+      this.filteredBoardId = this.currentBoardId;
+      this.filterBar.setChips(this.filterStates.get(this.currentBoardId) || [], false);
+    }
+    populateDimensionSelect(this.columnsSelector, ColumnDimensionLabels);
+    populateDimensionSelect(this.secondLevelSelector, DimensionLabels);
+    populateDimensionSelect(this.groupBySelector, DimensionLabels);
+    if (!isDimensionAvailable(view.columns)) {
+      view.columns = "status";
+      view.collapsedColumns.clear();
+      view.toggledSplits.clear();
+      view.expandedAreas.clear();
+    }
+    if (!isDimensionAvailable(view.secondLevel)) {
+      view.secondLevel = "none";
+    }
+    if (!isDimensionAvailable(view.groupBy)) {
+      view.groupBy = "none";
+    }
+
     this.columnsSelector.value = view.columns;
     this.secondLevelSelector.value = view.secondLevel;
     this.groupBySelector.value = view.groupBy;
@@ -507,7 +612,8 @@ class BoardApp {
         readOnly: isReadOnly,
         states: this.collectDistinct((candidate) => candidate.progressState, RootStates),
         areas: this.collectDistinct((candidate) => normalizeArea(candidate.concernArea), []),
-        assignees: this.collectDistinct((candidate) => candidate.assignedTo, [])
+        assignees: this.collectDistinct((candidate) => candidate.assignedTo, []),
+        fields: getPromotedFields()
       });
 
       if (changedFields === null) {
@@ -543,17 +649,22 @@ class BoardApp {
     const board = this.currentBoard;
     const changedFields: Record<string, unknown> = {};
     const pending: WorkItem = Object.assign({}, card);
+    const fieldChanges: Record<string, unknown> = {};
 
     try {
       for (const assignment of target.assignments) {
-        applyAssignment(pending, assignment, board);
+        applyAssignment(pending, assignment, board, fieldChanges);
       }
 
       for (const assignment of target.assignments) {
         const checkable = assignment.dimension !== "none" && assignment.dimension !== "origin" && !assignment.subtree;
         if (checkable && getDimensionValue(pending, assignment.dimension) !== assignment.value) {
-          throw new Error("The target contradicts itself: '" + DimensionLabels[assignment.dimension] + "' cannot be '" + assignment.value + "' here.");
+          throw new Error("The target contradicts itself: '" + getDimensionLabel(assignment.dimension) + "' cannot be '" + assignment.value + "' here.");
         }
+      }
+
+      for (const fieldName of Object.keys(fieldChanges)) {
+        changedFields[fieldName] = fieldChanges[fieldName];
       }
 
       if (pending.progressState !== card.progressState) {

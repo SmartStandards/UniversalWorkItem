@@ -41,6 +41,11 @@ namespace Collaboration.WorkTracking.Boards {
           descriptor.AllowedOriginTransitions = sourceInfo.GetAllowedOriginTransitions();
         }
 
+        if (board.FieldSchemaProvider != null) {
+          descriptor.Fields = board.FieldSchemaProvider.GetFieldDefinitions();
+          descriptor.FullTextFieldNames = board.FieldSchemaProvider.GetFullTextFieldNames();
+        }
+
         result.Add(descriptor);
       }
 

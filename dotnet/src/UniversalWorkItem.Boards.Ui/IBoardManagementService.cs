@@ -23,6 +23,32 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _IsReadOnly = false;
     private BoardSource[] _Sources = new BoardSource[0];
     private OriginTransition[] _AllowedOriginTransitions = new OriginTransition[0];
+    private BoardFieldDefinition[] _Fields = new BoardFieldDefinition[0];
+    private string[] _FullTextFieldNames = (string[])BoardFieldSchemaProvider.DefaultFullTextFieldNames.Clone();
+
+    /// <summary>
+    /// The fields which are searched by the full-text search of the board UI ('Contains' per field, sent as FUSE filter).
+    /// </summary>
+    public string[] FullTextFieldNames {
+      get {
+        return _FullTextFieldNames;
+      }
+      set {
+        _FullTextFieldNames = value;
+      }
+    }
+
+    /// <summary>
+    /// The additional (e.g. custom) fields of the cards which can be used as column / sub-column / group dimension.
+    /// </summary>
+    public BoardFieldDefinition[] Fields {
+      get {
+        return _Fields;
+      }
+      set {
+        _Fields = value;
+      }
+    }
 
     /// <summary>
     /// Identifier of the board; used as last route segment of the board-specific WorkItem endpoint.

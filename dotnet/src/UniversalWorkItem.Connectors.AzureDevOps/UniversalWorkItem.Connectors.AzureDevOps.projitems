@@ -10,7 +10,13 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\AzureDevOpsClient.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Connectors\AzureDevOpsFieldInfo.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Connectors\AzureDevOpsValueMapping.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Connectors\AzureDevOpsWiqlBuilder.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\WorkItemCustomFieldExtensions.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\AzureDevOpsWorkItemRepository.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)Connectors\AzureDevOpsClient.cs.new" />
   </ItemGroup>
 </Project>

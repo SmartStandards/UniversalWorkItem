@@ -60,6 +60,7 @@ namespace Collaboration.WorkTracking.Connectors {
       object fieldValue = item[predicate.FieldName];
       string expected = GetRawPredicateValue(predicate.ValueSerialized);
       string actual = FormatValue(fieldValue);
+      bool isTextual = IsTextualValue(fieldValue);
 
       switch (predicate.Operator) {
 
@@ -76,9 +77,21 @@ namespace Collaboration.WorkTracking.Connectors {
           return actual.EndsWith(expected, StringComparison.OrdinalIgnoreCase);
 
         case FieldOperators.GreaterOrEqual:
+
+          // NOTE: FieldOperators.Contains == FieldOperators.GreaterOrEqual (text fields: 'Contains')
+          if (isTextual) {
+            return ContainsText(fieldValue, expected);
+          }
+
           return CompareValues(actual, expected) >= 0;
 
         case FieldOperators.LessOrEqual:
+
+          // NOTE: FieldOperators.SubstringOf == FieldOperators.LessOrEqual (text fields: 'SubstringOf')
+          if (isTextual) {
+            return expected.IndexOf(actual, StringComparison.OrdinalIgnoreCase) >= 0;
+          }
+
           return CompareValues(actual, expected) <= 0;
 
         case FieldOperators.Less:
@@ -87,10 +100,101 @@ namespace Collaboration.WorkTracking.Connectors {
         case FieldOperators.Greater:
           return CompareValues(actual, expected) > 0;
 
+        case FieldOperators.In:
+          return MatchesAnyValue(fieldValue, GetRawPredicateValues(predicate.ValueSerialized));
+
         default:
           throw new NotSupportedException("The filter operator '" + predicate.Operator + "' is not supported by this connector.");
       }
 
+    }
+
+    /// <summary>
+    /// True for strings and string collections (e.g. tags) - '&gt;=' / '&lt;=' mean 'Contains' / 'SubstringOf' for them.
+    /// </summary>
+    private static bool IsTextualValue(object value) {
+
+      if (value == null || value is string) {
+        return true;
+      }
+
+      if (value is IFormattable) {
+        return false;
+      }
+
+      return value is System.Collections.IEnumerable;
+    }
+
+    /// <summary>
+    /// Substring search (case-insensitive); for collections (e.g. tags): one element contains the text.
+    /// </summary>
+    private static bool ContainsText(object fieldValue, string expected) {
+
+      if (expected.Length == 0) {
+        return true;
+      }
+
+      if (fieldValue == null) {
+        return false;
+      }
+
+      string text = fieldValue as string;
+
+      if (text != null) {
+        return text.IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0;
+      }
+
+      System.Collections.IEnumerable enumerable = fieldValue as System.Collections.IEnumerable;
+
+      if (enumerable != null) {
+        return enumerable.Cast<object>().Any((element) => FormatValue(element).IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0);
+      }
+
+      return FormatValue(fieldValue).IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    /// <summary>
+    /// 'In': the value equals one of the expected values; for collections (e.g. tags): one element equals one of them.
+    /// </summary>
+    private static bool MatchesAnyValue(object fieldValue, string[] expectedValues) {
+
+      string[] actualValues;
+
+      if (fieldValue != null && !(fieldValue is string) && fieldValue is System.Collections.IEnumerable) {
+        actualValues = ((System.Collections.IEnumerable)fieldValue).Cast<object>().Select((element) => FormatValue(element)).ToArray();
+      }
+      else {
+        actualValues = new string[] { FormatValue(fieldValue) };
+      }
+
+      return actualValues.Any((actual) => expectedValues.Any((expected) => string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// Returns the (JSON serialized) predicate value as list of plain texts (a single value becomes a one-element array).
+    /// </summary>
+    private static string[] GetRawPredicateValues(string valueSerialized) {
+
+      if (string.IsNullOrEmpty(valueSerialized)) {
+        return new string[0];
+      }
+
+      JToken token;
+
+      try {
+        token = JToken.Parse(valueSerialized);
+      }
+      catch (Newtonsoft.Json.JsonReaderException) {
+        return new string[] { valueSerialized };
+      }
+
+      JArray array = token as JArray;
+
+      if (array != null) {
+        return array.Select((element) => GetRawPredicateValue(element.ToString(Newtonsoft.Json.Formatting.None))).ToArray();
+      }
+
+      return new string[] { GetRawPredicateValue(valueSerialized) };
     }
 
     /// <summary>

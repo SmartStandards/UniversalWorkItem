@@ -899,6 +899,175 @@ textarea.editor-input {
 	grid-column: 1 / -1;
 }
 
+/* promoted fields (connector configuration) */
+
+.config-promoted-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+	gap: 4px 12px;
+	grid-column: 1 / -1;
+	max-height: 220px;
+	overflow-y: auto;
+	padding: 6px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+}
+
+.config-promoted-item {
+	flex-wrap: wrap;
+}
+
+.config-promoted-detail {
+	flex-basis: 100%;
+	padding-left: 22px;
+	font-size: 11px;
+	color: var(--muted);
+}
+
+.config-promoted-chip {
+	justify-self: start;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--accent-soft);
+	font-size: 12px;
+}
+
+.editor-section-title {
+	grid-column: 1 / -1;
+	margin-top: 6px;
+	padding-top: 6px;
+	border-top: 1px solid var(--border);
+	font-weight: 600;
+	color: var(--muted);
+}
+
+/* filter bar */
+
+.filter-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 16px;
+	background: var(--surface);
+	border-bottom: 1px solid var(--border);
+}
+
+.filter-icon {
+	opacity: 0.6;
+}
+
+.filter-chips {
+	display: contents;
+}
+
+.filter-search {
+	flex: 1 1 200px;
+	min-width: 160px;
+	padding: 5px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	font: inherit;
+}
+
+.filter-search:focus,
+.filter-input:focus {
+	outline: none;
+	border-color: var(--accent);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.filter-chip {
+	display: inline-flex;
+	align-items: center;
+	border-radius: 999px;
+	background: var(--accent-soft);
+	border: 1px solid var(--accent);
+	font-size: 12px;
+}
+
+.filter-chip-fullText {
+	background: #fef3c7;
+	border-color: #f59e0b;
+}
+
+.filter-chip.disabled {
+	opacity: 0.45;
+	text-decoration: line-through;
+}
+
+.filter-chip-label,
+.filter-chip-remove {
+	border: none;
+	background: transparent;
+	cursor: pointer;
+	padding: 3px 8px;
+	color: var(--text);
+}
+
+.filter-chip-remove {
+	padding-left: 0;
+	font-weight: 700;
+}
+
+.filter-link {
+	border: none;
+	border-radius: 4px;
+	padding: 1px 5px;
+	font-size: 10px;
+	font-weight: 700;
+	cursor: pointer;
+	color: #fff;
+}
+
+.filter-link-and {
+	background: #475569;
+}
+
+.filter-link-or {
+	background: #9333ea;
+}
+
+.filter-add,
+.filter-clear {
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	cursor: pointer;
+	padding: 4px 10px;
+}
+
+.filter-add {
+	font-weight: 700;
+}
+
+.filter-add.active {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+
+.filter-add-form {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	flex-basis: 100%;
+}
+
+.filter-add-form[hidden] {
+	display: none;
+}
+
+.filter-input {
+	padding: 4px 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	font: inherit;
+}
+
+.filter-value {
+	flex: 1 1 160px;
+}
+
 .config-status {
 	min-height: 18px;
 	padding: 6px 20px 0;

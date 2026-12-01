@@ -1,6 +1,9 @@
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Data.Fuse;
+using System.Linq;
 using System.Threading;
 
 namespace Collaboration.WorkTracking.Boards {
@@ -69,7 +72,7 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public int Count(ExpressionTree filter) {
-      return this.CurrentRepository.Count(filter);
+      return this.CurrentRepository.Count(NormalizeFilter(filter));
     }
 
     public int CountAll() {
@@ -85,7 +88,7 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
-      return this.CurrentRepository.GetEntities(filter, sortedBy, limit, skip);
+      return this.CurrentRepository.GetEntities(NormalizeFilter(filter), sortedBy, limit, skip);
     }
 
     public WorkItem[] GetEntitiesByKey(WorkItemIdentity[] keysToLoad) {
@@ -97,7 +100,7 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public Dictionary<string, object>[] GetEntityFields(ExpressionTree filter, string[] includedFieldNames, string[] sortedBy, int limit = 100, int skip = 0) {
-      return this.CurrentRepository.GetEntityFields(filter, includedFieldNames, sortedBy, limit, skip);
+      return this.CurrentRepository.GetEntityFields(NormalizeFilter(filter), includedFieldNames, sortedBy, limit, skip);
     }
 
     public Dictionary<string, object>[] GetEntityFieldsByKey(WorkItemIdentity[] keysToLoad, string[] includedFieldNames) {
@@ -109,7 +112,7 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public EntityRef<WorkItemIdentity>[] GetEntityRefs(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
-      return this.CurrentRepository.GetEntityRefs(filter, sortedBy, limit, skip);
+      return this.CurrentRepository.GetEntityRefs(NormalizeFilter(filter), sortedBy, limit, skip);
     }
 
     public EntityRef<WorkItemIdentity>[] GetEntityRefsByKey(WorkItemIdentity[] keysToLoad) {
@@ -125,8 +128,108 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public WorkItemIdentity[] Massupdate(ExpressionTree filter, Dictionary<string, object> fields) {
-      return this.CurrentRepository.Massupdate(filter, fields);
+      return this.CurrentRepository.Massupdate(NormalizeFilter(filter), fields);
     }
+
+    #region " Filter Normalization "
+
+    /// <summary>
+    /// Brings the predicate values of a filter which was deserialized from the wire (JToken / JsonElement, or only
+    /// 'ValueSerialized' set) into plain CLR values (string, long, double, bool, string[]) and keeps 'Value' and
+    /// 'ValueSerialized' consistent. So every connector receives the same shape, independent of the serializer.
+    /// </summary>
+    internal static ExpressionTree NormalizeFilter(ExpressionTree filter) {
+
+      if (filter == null) {
+        return null;
+      }
+
+      if (filter.Predicates != null) {
+
+        foreach (FieldPredicate predicate in filter.Predicates) {
+
+          if (predicate != null) {
+            NormalizePredicate(predicate);
+          }
+
+        }
+
+      }
+
+      if (filter.SubTree != null) {
+
+        foreach (ExpressionTree subTree in filter.SubTree) {
+          NormalizeFilter(subTree);
+        }
+
+      }
+
+      return filter;
+    }
+
+    private static void NormalizePredicate(FieldPredicate predicate) {
+
+      object rawValue = predicate.Value;
+
+      if (rawValue == null && !string.IsNullOrEmpty(predicate.ValueSerialized)) {
+
+        try {
+          rawValue = JToken.Parse(predicate.ValueSerialized);
+        }
+        catch (JsonReaderException) {
+          // not valid JSON - the serialized text is the value itself
+          rawValue = predicate.ValueSerialized;
+        }
+
+      }
+
+      object clrValue = ToClrValue(rawValue);
+
+      predicate.ValueSerialized = JsonConvert.SerializeObject(clrValue);
+      predicate.Value = clrValue;
+    }
+
+    private static object ToClrValue(object value) {
+
+      if (value == null) {
+        return null;
+      }
+
+      if (value is System.Text.Json.JsonElement) {
+        return ToClrValue(JToken.Parse(((System.Text.Json.JsonElement)value).GetRawText()));
+      }
+
+      JArray array = value as JArray;
+
+      if (array != null) {
+        return array.Select((element) => ToText(ToClrValue(element))).ToArray();
+      }
+
+      JValue jsonValue = value as JValue;
+
+      if (jsonValue != null) {
+        return jsonValue.Value;
+      }
+
+      JToken token = value as JToken;
+
+      if (token != null) {
+        return token.ToString(Formatting.None);
+      }
+
+      return value;
+    }
+
+    private static string ToText(object value) {
+
+      if (value == null) {
+        return string.Empty;
+      }
+
+      return Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    #endregion
 
     public WorkItemIdentity[] MassupdateByKeys(WorkItemIdentity[] keysToUpdate, Dictionary<string, object> fields) {
       return this.CurrentRepository.MassupdateByKeys(keysToUpdate, fields);

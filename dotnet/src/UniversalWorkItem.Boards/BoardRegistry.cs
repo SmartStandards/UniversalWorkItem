@@ -19,6 +19,15 @@ namespace Collaboration.WorkTracking.Boards {
     /// </summary>
     public void Register(string boardId, string title, bool isReadOnly, IWorkItemRepository repository) {
 
+      this.Register(boardId, title, isReadOnly, repository, null);
+
+    }
+
+    /// <summary>
+    /// Registers (or replaces) the board with the given id including the (optional) schema of its additional fields.
+    /// </summary>
+    public void Register(string boardId, string title, bool isReadOnly, IWorkItemRepository repository, IBoardFieldSchemaProvider fieldSchemaProvider) {
+
       if (string.IsNullOrWhiteSpace(boardId)) {
         throw new ArgumentException("The board id must not be empty.", nameof(boardId));
       }
@@ -27,7 +36,7 @@ namespace Collaboration.WorkTracking.Boards {
         throw new ArgumentNullException(nameof(repository));
       }
 
-      BoardRegistration registration = new BoardRegistration(boardId, title, isReadOnly, repository);
+      BoardRegistration registration = new BoardRegistration(boardId, title, isReadOnly, repository, fieldSchemaProvider);
       BoardRegistration replaced = null;
 
       lock (_Boards) {
@@ -118,12 +127,29 @@ namespace Collaboration.WorkTracking.Boards {
     private readonly string _Title;
     private readonly bool _IsReadOnly;
     private readonly IWorkItemRepository _Repository;
+    private readonly IBoardFieldSchemaProvider _FieldSchemaProvider;
 
-    public BoardRegistration(string boardId, string title, bool isReadOnly, IWorkItemRepository repository) {
+    public BoardRegistration(string boardId, string title, bool isReadOnly, IWorkItemRepository repository)
+      : this(boardId, title, isReadOnly, repository, null) {
+    }
+
+    public BoardRegistration(
+      string boardId, string title, bool isReadOnly, IWorkItemRepository repository, IBoardFieldSchemaProvider fieldSchemaProvider
+    ) {
       _BoardId = boardId;
       _Title = title;
       _IsReadOnly = isReadOnly;
       _Repository = repository;
+      _FieldSchemaProvider = fieldSchemaProvider;
+    }
+
+    /// <summary>
+    /// The schema of the additional fields (null = the board does not publish its additional fields).
+    /// </summary>
+    public IBoardFieldSchemaProvider FieldSchemaProvider {
+      get {
+        return _FieldSchemaProvider;
+      }
     }
 
     public string BoardId {

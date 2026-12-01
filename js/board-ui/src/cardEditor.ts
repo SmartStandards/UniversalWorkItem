@@ -1,4 +1,5 @@
-import { WorkItem, getRootState } from "./model";
+import { BoardFieldDefinition, WorkItem, getRootState } from "./model";
+import { EmptyFieldLabel, formatFieldValue, parseFieldValue, readCardField } from "./viewState";
 
 // Rendering only - no transport code here (the caller persists the returned changes).
 
@@ -11,6 +12,8 @@ export interface CardEditorOptions {
   areas: string[];
   /** Suggestions for the 'AssignedTo' input. */
   assignees: string[];
+  /** The promoted additional fields of the board (shown below the universal fields). */
+  fields: BoardFieldDefinition[];
 }
 
 interface EditorField {
@@ -20,6 +23,8 @@ interface EditorField {
   kind: "text" | "multiline" | "tags";
   suggestions: string[] | null;
   getValue: (card: WorkItem) => string;
+  /** Set for promoted additional fields (typed values, read-only handling). */
+  definition?: BoardFieldDefinition;
 }
 
 let datalistSequence = 0;
@@ -51,6 +56,34 @@ const editorFields: EditorField[] = [
   { fieldName: "ProgressNote", label: "Progress note", kind: "text", suggestions: null, getValue: (card) => asText(card["progressNote"]) },
   { fieldName: "BodyContent", label: "Description", kind: "multiline", suggestions: null, getValue: (card) => asText(card["bodyContent"]) }
 ];
+
+/**
+ * Creates the editor field of a promoted additional field.
+ */
+function createDynamicField(definition: BoardFieldDefinition): EditorField {
+  let kind: EditorField["kind"] = "text";
+  if (definition.fieldType === "html" || definition.fieldType === "plainText") {
+    kind = "multiline";
+  }
+  let suggestions: string[] | null = null;
+  if (definition.allowedValues && definition.allowedValues.length > 0) {
+    suggestions = definition.allowedValues;
+  }
+  return {
+    fieldName: definition.fieldName,
+    label: (definition.label || definition.fieldName) + (definition.isWritable ? "" : " (read-only)"),
+    kind: kind,
+    suggestions: suggestions,
+    getValue: (card) => {
+      const text = formatFieldValue(readCardField(card, definition.fieldName));
+      if (text === EmptyFieldLabel) {
+        return "";
+      }
+      return text;
+    },
+    definition: definition
+  };
+}
 
 function getSuggestions(field: EditorField, options: CardEditorOptions): string[] | null {
   switch (field.fieldName) {
@@ -93,7 +126,7 @@ function createInput(field: EditorField, value: string, options: CardEditorOptio
   input.className = "editor-input";
   input.name = field.fieldName;
   input.value = value;
-  input.readOnly = options.readOnly;
+  input.readOnly = options.readOnly || (field.definition !== undefined && !field.definition.isWritable);
   return input;
 }
 
@@ -126,8 +159,20 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
     const body = document.createElement("div");
     body.className = "editor-body";
     const inputs = new Map<EditorField, HTMLInputElement | HTMLTextAreaElement>();
+    const allFields: EditorField[] = editorFields.slice();
+    for (const definition of options.fields) {
+      allFields.push(createDynamicField(definition));
+    }
+    let isSectionTitleAdded = false;
 
-    for (const field of editorFields) {
+    for (const field of allFields) {
+      if (field.definition !== undefined && !isSectionTitleAdded) {
+        const sectionTitle = document.createElement("div");
+        sectionTitle.className = "editor-section-title editor-row-wide";
+        sectionTitle.textContent = "Fields";
+        body.appendChild(sectionTitle);
+        isSectionTitleAdded = true;
+      }
       const row = document.createElement("label");
       row.className = field.kind === "multiline" ? "editor-row editor-row-wide" : "editor-row";
       const caption = document.createElement("span");
@@ -177,7 +222,16 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
         if (newText === field.getValue(card)) {
           continue;
         }
-        if (field.kind === "tags") {
+        if (field.definition !== undefined) {
+          if (!field.definition.isWritable) {
+            continue;
+          }
+          if (newText.length === 0) {
+            changes[field.fieldName] = null;
+          } else {
+            changes[field.fieldName] = parseFieldValue(field.definition, newText);
+          }
+        } else if (field.kind === "tags") {
           const newTags = parseTags(newText);
           if (formatTags(newTags) !== field.getValue(card)) {
             changes[field.fieldName] = newTags;

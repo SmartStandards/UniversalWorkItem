@@ -12,13 +12,65 @@ export interface OriginTransition {
   targetOrigin: string;
 }
 
+/**
+ * An additional (non-universal) field of the cards of a board, e.g. an Azure DevOps custom field.
+ * Discovered from the connected system and/or declared via the field schema overlay of the connector configuration.
+ */
+export interface BoardFieldDefinition {
+  /** Name of the field within the card (e.g. 'Custom.Severity'); also used for writing it. */
+  fieldName: string;
+  label: string;
+  /** string | integer | double | boolean | dateTime | treePath | identity | html | plainText | other */
+  fieldType: string;
+  isWritable: boolean;
+  isGroupable: boolean;
+  /** True, if the field was promoted to a 'real' board field (dropdowns, filters, card details). */
+  isPromoted: boolean;
+  /** Allowed values in display order (empty = free values). */
+  allowedValues: string[] | null;
+}
+
 export interface BoardDescriptor {
   boardId: string;
   title: string;
   isReadOnly: boolean;
   sources: BoardSource[] | null;
   allowedOriginTransitions: OriginTransition[] | null;
+  /** Additional (custom) fields which can be used as column / sub-column / group dimension. */
+  fields: BoardFieldDefinition[] | null;
+  /** The fields which are searched by the full-text search (server-approved, connector-aware). */
+  fullTextFieldNames: string[] | null;
 }
+
+/**
+ * Wire shape of a FUSE 'FieldPredicate'. NOTE: FUSE uses '>=' for 'Contains' and '<=' for 'SubstringOf'.
+ */
+export interface FusePredicate {
+  fieldName: string;
+  operator: string;
+  value: unknown;
+  valueSerialized: string;
+}
+
+/**
+ * Wire shape of a FUSE 'ExpressionTree' (an empty tree matches everything).
+ */
+export interface FuseExpressionTree {
+  matchAll: boolean;
+  negate: boolean;
+  predicates: FusePredicate[];
+  subTree: FuseExpressionTree[];
+}
+
+/** The FUSE operator constants (see System.Data.Fuse.FieldOperators). */
+export const FuseOperators = {
+  equal: "==",
+  notEqual: "!=",
+  less: "<",
+  greater: ">",
+  contains: ">=",
+  in: "in"
+} as const;
 
 /**
  * The (camelCase normalized) wire shape of 'Collaboration.WorkTracking.WorkItem'.

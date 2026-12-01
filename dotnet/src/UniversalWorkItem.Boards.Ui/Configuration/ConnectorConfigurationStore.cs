@@ -142,6 +142,10 @@ namespace Collaboration.WorkTracking.Boards {
         copy.ExternalBoardId = configuration.ExternalBoardId;
         copy.ApiKey = this.Protect(configuration.ApiKey);
         copy.DirectoryPath = configuration.DirectoryPath;
+        copy.AllowFullTextApproximation = configuration.AllowFullTextApproximation;
+        copy.ClearableFieldNames = configuration.ClearableFieldNames;
+        copy.FieldSchemaJson = configuration.FieldSchemaJson;
+        copy.PromotedFieldNames = configuration.PromotedFieldNames;
         copy.AccessToken = this.Protect(configuration.AccessToken);
 
         protectedCopies.Add(copy);

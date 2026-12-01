@@ -31,6 +31,59 @@ namespace Collaboration.WorkTracking.Boards {
     private string _ExternalBoardId = string.Empty;
     private string _ApiKey = string.Empty;
     private string _DirectoryPath = string.Empty;
+    private bool _AllowFullTextApproximation = false;
+    private string[] _ClearableFieldNames = new string[0];
+    private string _FieldSchemaJson = string.Empty;
+    private string[] _PromotedFieldNames = new string[0];
+
+    /// <summary>
+    /// The (discovered or overlay) fields which are promoted to 'real' board fields: they are offered within the
+    /// column / group / filter dropdowns and shown in the card details (default: none).
+    /// </summary>
+    public string[] PromotedFieldNames {
+      get {
+        return _PromotedFieldNames;
+      }
+      set {
+        _PromotedFieldNames = value;
+      }
+    }
+
+    /// <summary>
+    /// AzureDevOps: translate 'Contains' filters on long text fields into 'CONTAINS WORDS' (default: rejected).
+    /// </summary>
+    public bool AllowFullTextApproximation {
+      get {
+        return _AllowFullTextApproximation;
+      }
+      set {
+        _AllowFullTextApproximation = value;
+      }
+    }
+
+    /// <summary>
+    /// AzureDevOps: fields which may be CLEARED by full-entity updates (default: none - empty values keep the current value).
+    /// </summary>
+    public string[] ClearableFieldNames {
+      get {
+        return _ClearableFieldNames;
+      }
+      set {
+        _ClearableFieldNames = value;
+      }
+    }
+
+    /// <summary>
+    /// Optional JSON overlay of the field schema (see BoardFieldSchema), empty = only the discovered fields.
+    /// </summary>
+    public string FieldSchemaJson {
+      get {
+        return _FieldSchemaJson;
+      }
+      set {
+        _FieldSchemaJson = value;
+      }
+    }
 
     /// <summary>
     /// AzureDevOps: the organization url (e.g. 'https://dev.azure.com/MyOrg').
@@ -213,6 +266,46 @@ namespace Collaboration.WorkTracking.Boards {
     private string _ApiKey = string.Empty;
     private bool _HasApiKey = false;
     private string _DirectoryPath = string.Empty;
+    private bool _AllowFullTextApproximation = false;
+    private string[] _ClearableFieldNames = new string[0];
+    private string _FieldSchemaJson = string.Empty;
+    private string[] _PromotedFieldNames = new string[0];
+
+    public string[] PromotedFieldNames {
+      get {
+        return _PromotedFieldNames;
+      }
+      set {
+        _PromotedFieldNames = value;
+      }
+    }
+
+    public bool AllowFullTextApproximation {
+      get {
+        return _AllowFullTextApproximation;
+      }
+      set {
+        _AllowFullTextApproximation = value;
+      }
+    }
+
+    public string[] ClearableFieldNames {
+      get {
+        return _ClearableFieldNames;
+      }
+      set {
+        _ClearableFieldNames = value;
+      }
+    }
+
+    public string FieldSchemaJson {
+      get {
+        return _FieldSchemaJson;
+      }
+      set {
+        _FieldSchemaJson = value;
+      }
+    }
 
     /// <summary>
     /// Read-only information: true, if an API key is stored (the key itself is write-only like the token).

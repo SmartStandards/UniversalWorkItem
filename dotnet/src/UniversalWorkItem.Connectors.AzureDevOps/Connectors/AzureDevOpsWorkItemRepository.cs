@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Data.Fuse;
 using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 
@@ -32,6 +33,8 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     private readonly AzureDevOpsClient _Client;
     private readonly object _AdoFieldDefinitionsSync = new object();
     private Dictionary<string, AdoFieldDefinition> _AdoFieldDefinitions = null;
+    private bool _AllowFullTextApproximation = false;
+    private string[] _ClearableFieldNames = new string[0];
 
     private const string _AzureDevOpsClassPrefix = "AzureDevOps.";
     private const string _AdoFieldId = "System.Id";
@@ -53,6 +56,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     private const string _AdoFieldStackRank = "Microsoft.VSTS.Common.StackRank";
     private const string _AdoFieldRemainingWork = "Microsoft.VSTS.Scheduling.RemainingWork";
     private const string _AdoFieldCompletedWork = "Microsoft.VSTS.Scheduling.CompletedWork";
+    private const string _AdoFieldRevision = "System.Rev";
 
     private static readonly Dictionary<string, string> _StateMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
       { "New", "New" },
@@ -122,11 +126,37 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// <param name="defaultWorkItemType">For example: 'AzureDevOpsWorkItemRepository.KnownWorkItemTypes.ProductBacklogItem'</param>
     public AzureDevOpsWorkItemRepository(
       string originBaseUrl, string personalAccessToken, string storageArea, string defaultWorkItemType
+    ) : this(originBaseUrl, personalAccessToken, storageArea, defaultWorkItemType, new HttpClientHandler()) {
+    }
+
+    /// <summary>
+    /// Ctor which allows to inject the HTTP message handler (e.g. for proxies or offline tests).
+    /// </summary>
+    public AzureDevOpsWorkItemRepository(
+      string originBaseUrl, string personalAccessToken, string storageArea, string defaultWorkItemType, HttpMessageHandler httpMessageHandler
     ) {
       _Origin = originBaseUrl;
-      _Client = new AzureDevOpsClient(originBaseUrl, personalAccessToken);
+      _Client = new AzureDevOpsClient(originBaseUrl, personalAccessToken, httpMessageHandler);
       _Project = NormalizeStorageAreaToProject(storageArea);
       _DefaultWorkItemType = string.IsNullOrWhiteSpace(defaultWorkItemType) ? "Task" : defaultWorkItemType.Trim();
+    }
+
+    /// <summary>
+    /// Parses the numeric Azure DevOps work item id (returns false for non-numeric or non-positive ids).
+    /// </summary>
+    private static bool TryParseWorkItemId(string originRelatedId, out int id) {
+
+      id = 0;
+
+      if (string.IsNullOrWhiteSpace(originRelatedId)) {
+        return false;
+      }
+
+      if (!int.TryParse(originRelatedId.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out id)) {
+        return false;
+      }
+
+      return id > 0;
     }
 
     /// <summary>
@@ -206,69 +236,111 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     }
 
     /// <summary>
-    /// Builds WIQL from ExpressionTree (subset of operators).
+    /// The Azure DevOps team project name (the first segment of the storage area 'Project/Optional/Sub/Area').
     /// </summary>
-    private string BuildWiql(ExpressionTree filter, string[] sortedBy, int limit, int skip) {
-      StringBuilder where = new StringBuilder();
+    private string ProjectName {
+      get {
 
-      if (filter == null) {
-        filter = ExpressionTree.Empty();
-      }
+        int separatorIndex = _Project.IndexOf('/');
 
-      // Group predicates by field.
-      List<string> fragments = new List<string>();
-      foreach (FieldPredicate predicate in filter.Predicates) {
-        string frag = ConvertPredicateToWiql(predicate);
-        if (!string.IsNullOrEmpty(frag)) {
-          fragments.Add(frag);
+        if (separatorIndex >= 0) {
+          return _Project.Substring(0, separatorIndex).Trim();
         }
+
+        return _Project.Trim();
       }
-
-      string joinOp = filter.MatchAll ? " AND " : " OR ";
-      string whereClause = string.Join(joinOp, fragments);
-
-      if (string.IsNullOrEmpty(whereClause)) {
-        whereClause = "[System.Id] > 0";
-      }
-      else {
-        whereClause = "(" + whereClause + ")";
-      }
-
-      // Project scope
-      string proj = string.IsNullOrEmpty(_Project) ? "" : " AND [System.TeamProject] = '" + _Project.Replace("'", "''") + "'";
-
-      // ORDER BY
-      string orderClause = "";
-      if (sortedBy != null && sortedBy.Length > 0) {
-        string[] orderParts = sortedBy.Select(x =>
-        {
-          string field = x;
-          bool desc = false;
-          if (x.StartsWith("^", StringComparison.Ordinal)) {
-            desc = true;
-            field = x.Substring(1);
-          }
-          string adoField = ConvertSortFieldToAdoField(field);
-          if (desc) {
-            return "[" + adoField + "] DESC";
-          }
-          return "[" + adoField + "] ASC";
-        }).ToArray();
-
-        if (orderParts.Length > 0) {
-          orderClause = " ORDER BY " + string.Join(", ", orderParts);
-        }
-      }
-
-      // WIQL supports neither 'TOP' nor sub-queries - the limit is passed via the '$top' url parameter (see BuildWiqlUrl)
-      string wiql = "SELECT [System.Id] FROM WorkItems WHERE " + whereClause + proj + orderClause;
-
-      return wiql;
     }
 
     /// <summary>
-    /// Builds the url of the WIQL endpoint including the '$top' limit
+    /// The native area path ('Project\Sub\Area') which restricts all queries, or an empty string if the
+    /// storage area addresses the whole team project.
+    /// </summary>
+    private string AreaScopePath {
+      get {
+
+        int separatorIndex = _Project.IndexOf('/');
+
+        if (separatorIndex < 0) {
+          return string.Empty;
+        }
+
+        string subArea = _Project.Substring(separatorIndex + 1).Trim('/').Trim();
+
+        if (subArea.Length == 0) {
+          return string.Empty;
+        }
+
+        return this.ProjectName + "\\" + subArea.Replace('/', '\\');
+      }
+    }
+
+    /// <summary>
+    /// OPT-IN: if true, 'Contains' filters on long text fields (like 'BodyContent') are translated into the
+    /// Azure DevOps full-text operator 'CONTAINS WORDS' (word/prefix matching instead of substring matching).
+    /// Default is false: such filters are rejected with a NotSupportedException.
+    /// </summary>
+    public bool AllowFullTextApproximation {
+      get {
+        return _AllowFullTextApproximation;
+      }
+      set {
+        _AllowFullTextApproximation = value;
+      }
+    }
+
+    /// <summary>
+    /// OPT-IN: names of the fields (universal names like 'Tags' or ADO reference names like 'Custom.Foo') which may be
+    /// CLEARED by full-entity updates if the given entity contains an empty value. By default no field is cleared by
+    /// 'AddOrUpdateEntity'/'TryUpdateEntity' (empty/default values just keep the current value, so no data gets lost).
+    /// Field-based updates ('TryUpdateEntityFields'/'AddOrUpdateEntityFields') may always clear the explicitly given fields.
+    /// </summary>
+    public string[] ClearableFieldNames {
+      get {
+        return _ClearableFieldNames;
+      }
+      set {
+
+        if (value == null) {
+          _ClearableFieldNames = new string[0];
+        }
+        else {
+          _ClearableFieldNames = value;
+        }
+
+      }
+    }
+
+    /// <summary>
+    /// Creates the (strict) WIQL builder for this repository.
+    /// </summary>
+    internal AzureDevOpsWiqlBuilder CreateWiqlBuilder() {
+
+      AzureDevOpsWiqlBuilder builder = new AzureDevOpsWiqlBuilder(_Origin, this.ProjectName, this.AreaScopePath, this.ResolveAdoFieldType);
+      builder.AllowFullTextApproximation = _AllowFullTextApproximation;
+
+      return builder;
+    }
+
+    /// <summary>
+    /// Returns the Azure DevOps field type (e.g. 'string', 'integer', 'dateTime', 'html') of a field reference name,
+    /// or null if the field is unknown.
+    /// </summary>
+    private string ResolveAdoFieldType(string fieldReferenceName) {
+
+      Dictionary<string, AdoFieldDefinition> definitions = this.GetAdoFieldDefinitions();
+      AdoFieldDefinition definition;
+
+      if (definitions.TryGetValue(fieldReferenceName, out definition)) {
+        return definition.Type;
+      }
+
+      return null;
+    }
+
+    /// <summary>
+    /// Builds the url of the WIQL endpoint
     /// (Azure DevOps rejects queries returning more than 20000 work items).
+    /// 'timePrecision=true' is required, otherwise the time part of date comparisons is ignored.
     /// </summary>
     private string BuildWiqlUrl(int top) {
 
@@ -280,147 +352,30 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         top = _MaxWiqlResults;
       }
 
-      return _Client.BuildProjectApiUrl(_Project, "wit/wiql?$top=" + top.ToString(CultureInfo.InvariantCulture) + "&api-version=7.1");
+      return _Client.BuildProjectApiUrl(
+        this.ProjectName, "wit/wiql?$top=" + top.ToString(CultureInfo.InvariantCulture) + "&timePrecision=true&api-version=7.1"
+      );
     }
 
     /// <summary>
-    /// Translates known sort aliases to ADO fields.
+    /// Executes a WIQL query and returns the ids of the matching work items (in query order).
     /// </summary>
-    private static string ConvertSortFieldToAdoField(string field) {
-      string adoField = MapFieldNameToAdoField(field);
-      if (!string.IsNullOrWhiteSpace(adoField)) {
-        return adoField;
-      }
-      return _AdoFieldChangedDate;
-    }
+    private int[] ExecuteWiql(string wiql, int top) {
 
-    /// <summary>
-    /// Converts a FUSE FieldPredicate to a WIQL fragment (limited set).
-    /// </summary>
-    private static string ConvertPredicateToWiql(FieldPredicate p) {
-      // Only a handful of fields are supported in WIQL here.
-      string adoField = MapFieldNameToAdoField(p.FieldName);
-      if (string.IsNullOrEmpty(adoField)) {
-        return "";
+      DevLogger.LogTrace(0, 99999, "WIQL: " + wiql);
+
+      JObject wiqlBody = new JObject {
+        ["query"] = wiql
+      };
+
+      JObject wiqlResult = _Client.PostJson(this.BuildWiqlUrl(top), wiqlBody, true);
+      JArray workItems = wiqlResult["workItems"] as JArray;
+
+      if (workItems == null) {
+        return new int[0];
       }
 
-      string op = p.Operator;
-      string valueStr = ConvertValueForWiql(p.Value);
-
-      // Operators
-      if (string.Equals(op, FieldOperators.Equal, StringComparison.Ordinal)) {
-        return "[" + adoField + "] = " + valueStr;
-      }
-      if (string.Equals(op, FieldOperators.NotEqual, StringComparison.Ordinal)) {
-        return "[" + adoField + "] <> " + valueStr;
-      }
-      if (string.Equals(op, FieldOperators.StartsWith, StringComparison.Ordinal)) {
-        return "[" + adoField + "] CONTAINSWORDS " + valueStr;
-      }
-      if (string.Equals(op, FieldOperators.Contains, StringComparison.Ordinal) || string.Equals(op, FieldOperators.SubstringOf, StringComparison.Ordinal)) {
-        return "[" + adoField + "] CONTAINS " + valueStr;
-      }
-      if (string.Equals(op, FieldOperators.Greater, StringComparison.Ordinal)) {
-        return "[" + adoField + "] > " + valueStr;
-      }
-      if (string.Equals(op, FieldOperators.GreaterOrEqual, StringComparison.Ordinal)) {
-        return "[" + adoField + "] >= " + valueStr;
-      }
-      if (string.Equals(op, FieldOperators.Less, StringComparison.Ordinal)) {
-        return "[" + adoField + "] < " + valueStr;
-      }
-      if (string.Equals(op, FieldOperators.LessOrEqual, StringComparison.Ordinal)) {
-        return "[" + adoField + "] <= " + valueStr;
-      }
-      if (string.Equals(op, FieldOperators.In, StringComparison.Ordinal)) {
-        // Expect array of scalars
-        if (p.Value is IEnumerable<object>) {
-          IEnumerable<object> arr = (IEnumerable<object>)p.Value;
-          string[] parts = arr.Select(ConvertValueForWiql).ToArray();
-          return "[" + adoField + "] IN (" + string.Join(",", parts) + ")";
-        }
-      }
-
-      return "";
-    }
-
-    /// <summary>
-    /// Maps known model field names to ADO field references.
-    /// </summary>
-    private static string MapFieldNameToAdoField(string field) {
-      if (string.Equals(field, nameof(WorkItem.Title), StringComparison.OrdinalIgnoreCase)) {
-        return _AdoFieldTitle;
-      }
-      if (string.Equals(field, nameof(WorkItem.BodyContent), StringComparison.OrdinalIgnoreCase)) {
-        return _AdoFieldDescription;
-      }
-      if (string.Equals(field, nameof(WorkItem.ProgressState), StringComparison.OrdinalIgnoreCase)) {
-        return _AdoFieldState;
-      }
-      if (string.Equals(field, nameof(WorkItem.AssignedTo), StringComparison.OrdinalIgnoreCase)) {
-        return _AdoFieldAssignedTo;
-      }
-      if (string.Equals(field, nameof(WorkItem.ConcernArea), StringComparison.OrdinalIgnoreCase)) {
-        return _AdoFieldAreaPath;
-      }
-      if (string.Equals(field, nameof(WorkItem.Tags), StringComparison.OrdinalIgnoreCase)) {
-        return _AdoFieldTags;
-      }
-      if (string.Equals(field, nameof(WorkItem.CreatedTimestamp), StringComparison.OrdinalIgnoreCase)) {
-        return _AdoFieldCreatedDate;
-      }
-      if (string.Equals(field, nameof(WorkItem.ModifiedTimestamp), StringComparison.OrdinalIgnoreCase)) {
-        return _AdoFieldChangedDate;
-      }
-      if (IsSafeAdoReferenceName(field)) {
-        return field;
-      }
-      return null;
-    }
-
-    /// <summary>
-    /// Produces a WIQL literal for a given value.
-    /// </summary>
-    private static string ConvertValueForWiql(object value) {
-
-      if (value == null) {
-        return "NULL";
-      }
-
-      if (value is string) {
-        string s = (string)value;
-        return "'" + s.Replace("'", "''") + "'";
-      }
-
-      if (value is DateTime) {
-        DateTime dt = (DateTime)value;
-        return "'" + FormatDateTimeForWiql(dt) + "'";
-      }
-
-      if (value is DateTimeOffset) {
-        DateTimeOffset dt = (DateTimeOffset)value;
-        return "'" + FormatDateTimeForWiql(dt.UtcDateTime) + "'";
-      }
-
-      if (value is long || value is int || value is double || value is decimal) {
-        return Convert.ToString(value, CultureInfo.InvariantCulture);
-      }
-
-      return "'" + value.ToString().Replace("'", "''") + "'";
-    }
-
-    /// <summary>
-    /// Formats a DateTime value for WIQL date comparisons.
-    /// </summary>
-    private static string FormatDateTimeForWiql(DateTime value) {
-      DateTime normalized;
-      if (value.Kind == DateTimeKind.Unspecified) {
-        normalized = DateTime.SpecifyKind(value, DateTimeKind.Utc);
-      }
-      else {
-        normalized = value.ToUniversalTime();
-      }
-      return normalized.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);
+      return workItems.Select((t) => (int)t["id"]).ToArray();
     }
 
     /// <summary>
@@ -453,17 +408,32 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// </summary>
     public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
       try {
-        string wiql = BuildWiql(filter, sortedBy, limit, skip);
-        DevLogger.LogTrace(0, 99999, "WIQL: " + wiql);
+
+        if (skip < 0) {
+          skip = 0;
+        }
+
+        if (limit <= 0) {
+          limit = 100;
+        }
+
+        if ((long)limit + skip > _MaxWiqlResults) {
+          throw new NotSupportedException(
+            "Azure DevOps cannot return more than " + _MaxWiqlResults.ToString(CultureInfo.InvariantCulture) + " work items per query (limit + skip)."
+          );
+        }
+
+        AzureDevOpsWiqlBuilder builder = this.CreateWiqlBuilder();
+
+        if (builder.IsAlwaysFalse(filter)) {
+          return new WorkItem[0];
+        }
+
+        string wiql = builder.BuildQuery(filter, sortedBy);
 
         // include skip, the first 'skip' items are dropped locally
-        string url = this.BuildWiqlUrl(limit + skip);
-        JObject wiqlBody = new JObject {
-          ["query"] = wiql
-        };
-        JObject wiqlResult = _Client.PostJson(url, wiqlBody);
+        int[] ids = this.ExecuteWiql(wiql, limit + skip);
 
-        int[] ids = wiqlResult["workItems"].Select(t => (int)t["id"]).ToArray();
         if (ids.Length == 0) {
           return new WorkItem[0];
         }
@@ -503,10 +473,20 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       }
 
       try {
-        int[] ids = keysToLoad.Where(k => k != null && !string.IsNullOrWhiteSpace(k.OriginRelatedId))
-                              .Select(k => int.Parse(k.OriginRelatedId, CultureInfo.InvariantCulture))
-                              .ToArray();
-        WorkItem[] result = LoadWorkItemsByIds(ids);
+        List<int> ids = new List<int>();
+
+        foreach (WorkItemIdentity key in keysToLoad) {
+
+          int numericId;
+
+          // non-numeric ids can never exist in Azure DevOps
+          if (key != null && TryParseWorkItemId(key.OriginRelatedId, out numericId) && !ids.Contains(numericId)) {
+            ids.Add(numericId);
+          }
+
+        }
+
+        WorkItem[] result = LoadWorkItemsByIds(ids.ToArray());
         return result;
       }
       catch (Exception ex) {
@@ -531,16 +511,29 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
         int[] chunk = ids.Skip(offset).Take(_MaxBatchIds).ToArray();
 
+        // 'Omit': non-existing (deleted) ids are returned as null instead of failing the whole batch
         JObject body = new JObject {
           ["ids"] = new JArray(chunk),
-          ["$expand"] = "Relations"
+          ["$expand"] = "Relations",
+          ["errorPolicy"] = "Omit"
         };
 
-        JObject result = _Client.PostJson(url, body);
-        JArray value = (JArray)result["value"];
+        JObject result = _Client.PostJson(url, body, true);
+        JArray value = result["value"] as JArray;
+
+        if (value == null) {
+          continue;
+        }
 
         foreach (JToken token in value) {
-          items.Add(FromAdoWorkItem((JObject)token));
+
+          JObject workItem = token as JObject;
+
+          if (workItem == null || workItem["id"] == null) {
+            continue;
+          }
+
+          items.Add(FromAdoWorkItem(workItem));
         }
 
       }
@@ -583,14 +576,22 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// Counts by filter using WIQL.
     /// </summary>
     public int Count(ExpressionTree filter) {
-      string wiql = BuildWiql(filter, new string[] { }, _MaxWiqlResults, 0);
-      string url = this.BuildWiqlUrl(_MaxWiqlResults);
-      JObject wiqlBody = new JObject {
-        ["query"] = wiql
-      };
-      JObject wiqlResult = _Client.PostJson(url, wiqlBody);
-      int count = wiqlResult["workItems"].Count();
-      return count;
+      AzureDevOpsWiqlBuilder builder = this.CreateWiqlBuilder();
+
+      if (builder.IsAlwaysFalse(filter)) {
+        return 0;
+      }
+
+      string wiql = builder.BuildQuery(filter, new string[0]);
+      int[] ids = this.ExecuteWiql(wiql, _MaxWiqlResults);
+
+      if (ids.Length >= _MaxWiqlResults) {
+        throw new NotSupportedException(
+          "The query matches at least " + _MaxWiqlResults.ToString(CultureInfo.InvariantCulture) + " work items - Azure DevOps cannot count beyond this limit."
+        );
+      }
+
+      return ids.Length;
     }
 
     /// <summary>
@@ -602,23 +603,26 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
     /// <summary>
     /// Checks for existence by single key.
+    /// Only 'not found' results in false - other failures (authentication, network, ...) are thrown.
     /// </summary>
     public bool ContainsKey(WorkItemIdentity key) {
-      try {
-        if (key == null || string.IsNullOrWhiteSpace(key.OriginRelatedId)) {
-          return false;
-        }
 
-        string url = _Client.BuildOrgApiUrl("wit/workitems/" + key.OriginRelatedId + "?api-version=7.1-preview.3&fields=System.Id");
-        JObject obj = _Client.GetJson(url);
-        int id = (int)obj["id"];
-        return id > 0;
-      }
-      catch (Exception ex) {
-        // 404 will throw – treat as not found
-        DevLogger.LogTrace(0, 99999, "ContainsKey error treated as not found: " + ex.Message);
+      int numericId;
+
+      if (key == null || !TryParseWorkItemId(key.OriginRelatedId, out numericId)) {
         return false;
       }
+
+      string url = _Client.BuildOrgApiUrl(
+        "wit/workitems/" + numericId.ToString(CultureInfo.InvariantCulture) + "?api-version=7.1-preview.3&fields=System.Id"
+      );
+      JObject obj = _Client.TryGetJson(url);
+
+      if (obj == null || obj["id"] == null) {
+        return false;
+      }
+
+      return (int)obj["id"] > 0;
     }
 
     /// <summary>
@@ -626,17 +630,50 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// For ADO we simply return the persisted current state as dictionary.
     /// </summary>
     public Dictionary<string, object> AddOrUpdateEntityFields(Dictionary<string, object> fields) {
+
       WorkItem entity = this.TryLoadAndApplyFields(fields);
+
       if (entity == null) {
+
         entity = DictionaryToEntity(fields);
+
+        // a given id which does not exist cannot be honored (ids are generated by Azure DevOps)
+        entity.OriginRelatedId = string.Empty;
+
+        WorkItem created = this.AddOrUpdateEntity(entity);
+
+        if (created == null) {
+          return null;
+        }
+
+        return EntityToDictionary(created);
       }
-      WorkItem updated = AddOrUpdateEntity(entity);
+
+      if (!this.UpdateWorkItem(entity, CollectGivenFieldNames(fields))) {
+        return null;
+      }
+
+      WorkItem updated = this.GetEntitiesByKey(new[] { WorkItemIdentity.FromModel(entity) }).FirstOrDefault();
+
       if (updated == null) {
         return null;
       }
 
-      Dictionary<string, object> dict = EntityToDictionary(updated);
-      return dict;
+      return EntityToDictionary(updated);
+    }
+
+    /// <summary>
+    /// Collects the names of the explicitly given fields (these may be cleared by a field-based update).
+    /// </summary>
+    private static HashSet<string> CollectGivenFieldNames(Dictionary<string, object> fields) {
+
+      HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+      foreach (string key in fields.Keys) {
+        names.Add(key);
+      }
+
+      return names;
     }
 
     /// <summary>
@@ -655,7 +692,13 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
           return fresh;
         }
         else {
-          UpdateWorkItem(entity);
+
+          if (!this.UpdateWorkItem(entity, null)) {
+            throw new NotSupportedException(
+              "The work item id '" + entity.OriginRelatedId + "' does not exist - ids are generated by Azure DevOps and cannot be specified when adding work items."
+            );
+          }
+
           WorkItem fresh = GetEntitiesByKey(new[] { WorkItemIdentity.FromModel(entity) }).FirstOrDefault();
           return fresh;
         }
@@ -672,13 +715,21 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     public Dictionary<string, object> TryUpdateEntityFields(Dictionary<string, object> fields) {
       try {
         WorkItem entity = this.TryLoadAndApplyFields(fields);
+
         if (entity == null) {
           return null;
         }
-        WorkItem updated = TryUpdateEntity(entity);
+
+        if (!this.UpdateWorkItem(entity, CollectGivenFieldNames(fields))) {
+          return null;
+        }
+
+        WorkItem updated = this.GetEntitiesByKey(new[] { WorkItemIdentity.FromModel(entity) }).FirstOrDefault();
+
         if (updated == null) {
           return null;
         }
+
         return EntityToDictionary(updated);
       }
       catch (Exception ex) {
@@ -696,12 +747,11 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
           throw new ArgumentException("TryUpdateEntity requires an existing OriginRelatedId.");
         }
 
-        if (!ContainsKey(WorkItemIdentity.FromModel(entity))) {
+        if (!this.UpdateWorkItem(entity, null)) {
           return null;
         }
 
-        UpdateWorkItem(entity);
-        WorkItem fresh = GetEntitiesByKey(new[] { WorkItemIdentity.FromModel(entity) }).FirstOrDefault();
+        WorkItem fresh = this.GetEntitiesByKey(new[] { WorkItemIdentity.FromModel(entity) }).FirstOrDefault();
         return fresh;
       }
       catch (Exception ex) {
@@ -711,7 +761,10 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     }
 
     /// <summary>
-    /// Tries to add entity, returns key or null if duplicate exists.
+    /// Tries to add entity, returns the new key or null if the work item already exists.
+    /// Failures (authentication, validation, network) are thrown and NOT reported as 'duplicate'.
+    /// Because Azure DevOps generates the ids, a given (but not existing) 'OriginRelatedId' cannot be honored
+    /// and results in a NotSupportedException.
     /// </summary>
     public WorkItemIdentity TryAddEntity(WorkItem entity) {
       try {
@@ -720,8 +773,14 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         }
 
         if (!string.IsNullOrWhiteSpace(entity.OriginRelatedId)) {
-          // Already has ID -> consider duplicate
-          return null;
+
+          if (this.ContainsKey(new WorkItemIdentity(_Origin, entity.OriginRelatedId))) {
+            return null;
+          }
+
+          throw new NotSupportedException(
+            "The work item id '" + entity.OriginRelatedId + "' does not exist - ids are generated by Azure DevOps and cannot be specified when adding work items."
+          );
         }
 
         string id = CreateWorkItem(entity);
@@ -733,7 +792,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       }
       catch (Exception ex) {
         DevLogger.LogCritical(ex);
-        return null;
+        throw;
       }
     }
 
@@ -768,12 +827,15 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
       List<WorkItemIdentity> deleted = new List<WorkItemIdentity>();
       foreach (WorkItemIdentity key in keysToDelete) {
-        if (key == null || string.IsNullOrWhiteSpace(key.OriginRelatedId)) {
+
+        int numericId;
+
+        if (key == null || !TryParseWorkItemId(key.OriginRelatedId, out numericId)) {
           continue;
         }
 
         try {
-          string url = _Client.BuildOrgApiUrl("wit/workitems/" + key.OriginRelatedId + "?api-version=7.1-preview.3");
+          string url = _Client.BuildOrgApiUrl("wit/workitems/" + numericId.ToString(CultureInfo.InvariantCulture) + "?api-version=7.1-preview.3");
           bool ok = _Client.Delete(url);
           if (ok) {
             deleted.Add(key);
@@ -808,11 +870,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
       int numericId;
 
-      if (!int.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out numericId)) {
-        return null;
-      }
-
-      if (!this.ContainsKey(new WorkItemIdentity(_Origin, id))) {
+      if (!TryParseWorkItemId(id, out numericId)) {
         return null;
       }
 
@@ -852,6 +910,74 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     // ------------------------------------------------------------
     // Mapping and helpers
     // ------------------------------------------------------------
+
+    /// <summary>
+    /// Discovers the additional (non-universal) fields of the default work item type, e.g. 'Custom.Severity'
+    /// or 'Microsoft.VSTS.Common.Priority', including their allowed values (picklists) and writeability.
+    /// Fields which are already mapped to universal WorkItem properties (title, state, area, ...) are not returned.
+    /// Throws (AzureDevOpsApiException / HttpRequestException) if Azure DevOps cannot be reached.
+    /// </summary>
+    public AzureDevOpsFieldInfo[] GetFieldDefinitions() {
+
+      Dictionary<string, AdoFieldDefinition> organizationFields = this.GetAdoFieldDefinitions();
+
+      string url = _Client.BuildProjectApiUrl(
+        this.ProjectName,
+        "wit/workitemtypes/" + Uri.EscapeDataString(_DefaultWorkItemType) + "/fields?$expand=allowedValues&api-version=7.1"
+      );
+
+      JObject response = _Client.GetJson(url);
+      JArray values = response["value"] as JArray;
+      List<AzureDevOpsFieldInfo> result = new List<AzureDevOpsFieldInfo>();
+
+      if (values == null) {
+        return result.ToArray();
+      }
+
+      foreach (JObject field in values.OfType<JObject>()) {
+
+        string referenceName = (string)field["referenceName"];
+
+        if (string.IsNullOrWhiteSpace(referenceName) || IsMappedAdoField(referenceName)) {
+          continue;
+        }
+
+        string displayName = (string)field["name"];
+
+        if (string.IsNullOrWhiteSpace(displayName)) {
+          displayName = referenceName;
+        }
+
+        string adoType = string.Empty;
+        AdoFieldDefinition organizationField;
+
+        if (organizationFields.TryGetValue(referenceName, out organizationField) && organizationField.Type != null) {
+          adoType = organizationField.Type;
+        }
+
+        List<string> allowedValues = new List<string>();
+        JArray allowedValuesArray = field["allowedValues"] as JArray;
+
+        if (allowedValuesArray != null) {
+
+          foreach (JToken allowedValue in allowedValuesArray) {
+
+            if (allowedValue.Type == JTokenType.Object || allowedValue.Type == JTokenType.Array || allowedValue.Type == JTokenType.Null) {
+              continue;
+            }
+
+            allowedValues.Add(Convert.ToString(((JValue)allowedValue).Value, CultureInfo.InvariantCulture));
+          }
+
+        }
+
+        result.Add(new AzureDevOpsFieldInfo(
+          referenceName, displayName, adoType, this.IsWritableAdditionalAdoField(referenceName), allowedValues.ToArray()
+        ));
+      }
+
+      return result.ToArray();
+    }
 
     /// <summary>
     /// Determines whether the ADO field is already mapped to a typed WorkItem property.
@@ -967,7 +1093,9 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// Creates a new Work Item and returns the new numeric id as string.
     /// </summary>
     private string CreateWorkItem(WorkItem entity) {
+
       string workItemType = _DefaultWorkItemType;
+
       if (!string.IsNullOrWhiteSpace(entity.Class)) {
         // Allow Class like "AzureDevOps.Bug" to select type
         if (entity.Class.StartsWith(_AzureDevOpsClassPrefix, StringComparison.OrdinalIgnoreCase)) {
@@ -975,120 +1103,721 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         }
       }
 
-      string url = _Client.BuildProjectApiUrl(_Project, "wit/workitems/$" + Uri.EscapeDataString(workItemType) + "?api-version=7.1-preview.3");
-      JArray patch = BuildPatchForEntity(entity, false);
+      string url = _Client.BuildProjectApiUrl(this.ProjectName, "wit/workitems/$" + Uri.EscapeDataString(workItemType) + "?api-version=7.1-preview.3");
+      JArray patch = this.BuildCreatePatch(entity);
       JObject created = _Client.PatchJson(url, patch);
       int id = (int)created["id"];
+
       return id.ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>
-    /// Updates an existing Work Item.
+    /// Updates an existing work item NON-DESTRUCTIVELY: the current server state is loaded and only fields whose
+    /// value really differs are patched. Empty/default values (like empty 'Tags' or 'EstimatedEffort' = 0) never
+    /// clear a field, unless the field is listed in 'ClearableFieldNames' or was explicitly given in a field-based update.
+    /// A revision given via the additional field 'System.Rev' is checked (optimistic concurrency) - in any case the
+    /// patch contains a '/rev' test operation, so that changes made between loading and patching are not overwritten.
+    /// Returns false if the work item does not exist.
     /// </summary>
-    private void UpdateWorkItem(WorkItem entity) {
-      string url = _Client.BuildOrgApiUrl("wit/workitems/" + entity.OriginRelatedId + "?api-version=7.1-preview.3");
-      JArray patch = BuildPatchForEntity(entity, true);
-      _Client.PatchJson(url, patch);
+    private bool UpdateWorkItem(WorkItem entity, HashSet<string> explicitlyGivenFieldNames) {
+
+      int numericId;
+
+      if (!TryParseWorkItemId(entity.OriginRelatedId, out numericId)) {
+        return false;
+      }
+
+      string idText = numericId.ToString(CultureInfo.InvariantCulture);
+      JObject current = _Client.TryGetJson(_Client.BuildOrgApiUrl("wit/workitems/" + idText + "?$expand=relations&api-version=7.1"));
+
+      if (current == null) {
+        return false;
+      }
+
+      int currentRevision = 0;
+      bool hasRevision = TryReadRevision(current["rev"], out currentRevision);
+
+      int expectedRevision;
+
+      if (TryGetExpectedRevision(entity, out expectedRevision)) {
+
+        if (hasRevision && expectedRevision != currentRevision) {
+          throw new System.Data.DBConcurrencyException(
+            "The work item " + idText + " was modified concurrently (expected revision " + expectedRevision.ToString(CultureInfo.InvariantCulture) +
+            ", current revision " + currentRevision.ToString(CultureInfo.InvariantCulture) + ")."
+          );
+        }
+
+      }
+      else {
+        expectedRevision = currentRevision;
+      }
+
+      JArray patch = this.BuildUpdatePatch(entity, current, hasRevision, expectedRevision, explicitlyGivenFieldNames);
+
+      if (!ContainsFieldOrRelationOperation(patch)) {
+        // nothing changed - no request (and no new revision) is required
+        return true;
+      }
+
+      _Client.PatchJson(_Client.BuildOrgApiUrl("wit/workitems/" + idText + "?api-version=7.1-preview.3"), patch);
+
+      return true;
     }
 
     /// <summary>
-    /// Builds JSON Patch operations for create/update from our model.
+    /// Determines whether the patch contains at least one operation besides the revision test.
     /// </summary>
-    private JArray BuildPatchForEntity(WorkItem entity, bool isUpdate) {
-      List<JObject> ops = new List<JObject>();
+    private static bool ContainsFieldOrRelationOperation(JArray patch) {
 
-      AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldTitle), entity.Title);
-      if (!string.IsNullOrWhiteSpace(entity.BodyContent)) {
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldDescription), entity.BodyContent);
-      }
-
-      if (entity.Tags != null && entity.Tags.Length > 0) {
-        string tags = string.Join(";", entity.Tags);
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldTags), tags);
-      }
-      else if (isUpdate) {
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldTags), "");
-      }
-
-      if (!string.IsNullOrWhiteSpace(entity.AssignedTo)) {
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldAssignedTo), entity.AssignedTo);
-      }
-      else if (isUpdate) {
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldAssignedTo), "");
-      }
-
-      if (!string.IsNullOrWhiteSpace(entity.ProgressState)) {
-        string state = ConvertModelStateToAdo(entity.ProgressState);
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldState), state);
-      }
-
-      if (!string.IsNullOrWhiteSpace(entity.ConcernArea) && !string.Equals(entity.ConcernArea, "/", StringComparison.Ordinal)) {
-        string adoAreaPath = ConvertUniversalPathToAdoPath(entity.ConcernArea, _Project);
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldAreaPath), adoAreaPath);
-      }
-
-      if (entity.ManualReorderedPriority > 0) {
-        double d = Convert.ToDouble(entity.ManualReorderedPriority, CultureInfo.InvariantCulture);
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldStackRank), d);
-      }
-
-      if (entity.EstimatedEffort > 0) {
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldRemainingWork), entity.EstimatedEffort);
-      }
-
-      if (entity.ProgressEffort > 0) {
-        AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(_AdoFieldCompletedWork), entity.ProgressEffort);
-      }
-
-      this.AddAdditionalFieldPatchOperations(ops, entity);
-
-      // Relations (Parent/Child/Related/Hyperlink/Attachment)
-      if (entity.LinkedItems != null && entity.LinkedItems.Length > 0) {
-        // We append all new links (for simplicity: not diffing existing)
-        foreach (LinkedItem link in entity.LinkedItems) {
-          JObject rel = ConvertLinkedItemToRelation(link);
-          if (rel != null) {
-            JObject addRel = new JObject {
-              ["op"] = "add",
-              ["path"] = "/relations/-",
-              ["value"] = rel
-            };
-            ops.Add(addRel);
-          }
+      foreach (JToken operation in patch) {
+        if (!string.Equals((string)operation["op"], "test", StringComparison.Ordinal)) {
+          return true;
         }
       }
 
+      return false;
+    }
+
+    /// <summary>
+    /// Reads the expected revision from the additional field 'System.Rev' (if present and numeric).
+    /// </summary>
+    private static bool TryGetExpectedRevision(WorkItem entity, out int revision) {
+
+      revision = 0;
+
+      if (entity.AdditionalFields == null) {
+        return false;
+      }
+
+      foreach (KeyValuePair<string, object> field in entity.AdditionalFields) {
+        if (string.Equals(field.Key, _AdoFieldRevision, StringComparison.OrdinalIgnoreCase)) {
+          return TryReadRevision(field.Value, out revision);
+        }
+      }
+
+      return false;
+    }
+
+    /// <summary>
+    /// Reads a positive revision number from a JSON token or CLR value.
+    /// </summary>
+    private static bool TryReadRevision(object value, out int revision) {
+
+      revision = 0;
+
+      if (value == null) {
+        return false;
+      }
+
+      JToken token = value as JToken;
+
+      if (token != null) {
+
+        if (token.Type == JTokenType.Null) {
+          return false;
+        }
+
+        value = token.ToString();
+      }
+
+      string text = Convert.ToString(value, CultureInfo.InvariantCulture);
+
+      if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out revision)) {
+        return false;
+      }
+
+      return revision > 0;
+    }
+
+    /// <summary>
+    /// Determines whether a field may be cleared (opt-in via 'ClearableFieldNames' or explicitly given field names).
+    /// Both the universal name and the Azure DevOps reference name are accepted.
+    /// </summary>
+    private bool IsClearable(HashSet<string> explicitlyGivenFieldNames, string universalFieldName, string adoReferenceName) {
+
+      if (explicitlyGivenFieldNames != null) {
+
+        if (explicitlyGivenFieldNames.Contains(universalFieldName) || explicitlyGivenFieldNames.Contains(adoReferenceName)) {
+          return true;
+        }
+
+      }
+
+      foreach (string clearableFieldName in _ClearableFieldNames) {
+
+        if (string.Equals(clearableFieldName, universalFieldName, StringComparison.OrdinalIgnoreCase)) {
+          return true;
+        }
+
+        if (string.Equals(clearableFieldName, adoReferenceName, StringComparison.OrdinalIgnoreCase)) {
+          return true;
+        }
+
+      }
+
+      return false;
+    }
+
+    /// <summary>
+    /// Builds JSON Patch operations for creating a work item (empty values are omitted).
+    /// </summary>
+    private JArray BuildCreatePatch(WorkItem entity) {
+
+      List<JObject> ops = new List<JObject>();
+
+      AddFieldPatch(ops, _AdoFieldTitle, entity.Title);
+
+      if (!string.IsNullOrWhiteSpace(entity.BodyContent)) {
+        AddFieldPatch(ops, _AdoFieldDescription, ConvertBodyContentToAdoHtml(entity.BodyContent, entity.BodyContentMimetype));
+      }
+
+      string[] tags = NormalizeTags(entity.Tags);
+
+      if (tags.Length > 0) {
+        AddFieldPatch(ops, _AdoFieldTags, string.Join("; ", tags));
+      }
+
+      if (!string.IsNullOrWhiteSpace(entity.AssignedTo)) {
+        AddFieldPatch(ops, _AdoFieldAssignedTo, entity.AssignedTo.Trim());
+      }
+
+      if (!string.IsNullOrWhiteSpace(entity.ProgressState)) {
+        AddFieldPatch(ops, _AdoFieldState, ConvertModelStateToAdo(entity.ProgressState));
+      }
+
+      if (!IsRootPath(entity.ConcernArea)) {
+        AddFieldPatch(ops, _AdoFieldAreaPath, ConvertUniversalPathToAdoPath(entity.ConcernArea, this.ProjectName));
+      }
+
+      if (entity.ManualReorderedPriority > 0) {
+        AddFieldPatch(ops, _AdoFieldStackRank, entity.ManualReorderedPriority);
+      }
+
+      if (entity.EstimatedEffort > 0) {
+        AddFieldPatch(ops, _AdoFieldRemainingWork, entity.EstimatedEffort);
+      }
+
+      if (entity.ProgressEffort > 0) {
+        AddFieldPatch(ops, _AdoFieldCompletedWork, entity.ProgressEffort);
+      }
+
+      this.AddAdditionalFieldPatchOperations(ops, entity);
+      AddRelationPatchOperations(ops, entity, new HashSet<string>(StringComparer.Ordinal));
+
       return new JArray(ops.ToArray());
+    }
+
+    /// <summary>
+    /// Builds the JSON Patch operations for a non-destructive update (diff against the current server state).
+    /// </summary>
+    private JArray BuildUpdatePatch(WorkItem entity, JObject current, bool hasRevision, int expectedRevision, HashSet<string> explicitlyGivenFieldNames) {
+
+      List<JObject> ops = new List<JObject>();
+      JObject currentFields = current["fields"] as JObject;
+
+      if (currentFields == null) {
+        currentFields = new JObject();
+      }
+
+      if (hasRevision) {
+        ops.Add(new JObject {
+          ["op"] = "test",
+          ["path"] = "/rev",
+          ["value"] = expectedRevision
+        });
+      }
+
+      // the title is mandatory in Azure DevOps and therefore never cleared
+      if (!string.IsNullOrWhiteSpace(entity.Title)) {
+
+        string currentTitle = GetField<string>(currentFields, _AdoFieldTitle, "");
+
+        if (!string.Equals(entity.Title, currentTitle, StringComparison.Ordinal)) {
+          AddFieldPatch(ops, _AdoFieldTitle, entity.Title);
+        }
+
+      }
+
+      string currentDescription = GetField<string>(currentFields, _AdoFieldDescription, "");
+
+      if (!string.IsNullOrWhiteSpace(entity.BodyContent)) {
+
+        string description = ConvertBodyContentToAdoHtml(entity.BodyContent, entity.BodyContentMimetype);
+
+        if (!string.Equals(description, currentDescription, StringComparison.Ordinal)) {
+          AddFieldPatch(ops, _AdoFieldDescription, description);
+        }
+
+      }
+      else if (currentDescription.Length > 0 && this.IsClearable(explicitlyGivenFieldNames, nameof(WorkItem.BodyContent), _AdoFieldDescription)) {
+        AddFieldRemove(ops, _AdoFieldDescription);
+      }
+
+      string[] desiredTags = NormalizeTags(entity.Tags);
+      string[] currentTags = SplitTags(GetField<string>(currentFields, _AdoFieldTags, ""));
+
+      if (desiredTags.Length > 0) {
+
+        if (!AreSameTags(desiredTags, currentTags)) {
+          AddFieldPatch(ops, _AdoFieldTags, string.Join("; ", desiredTags));
+        }
+
+      }
+      else if (currentTags.Length > 0 && this.IsClearable(explicitlyGivenFieldNames, nameof(WorkItem.Tags), _AdoFieldTags)) {
+        AddFieldRemove(ops, _AdoFieldTags);
+      }
+
+      JToken currentAssignee = currentFields[_AdoFieldAssignedTo];
+      bool hasCurrentAssignee = currentAssignee != null && currentAssignee.Type != JTokenType.Null;
+
+      if (!string.IsNullOrWhiteSpace(entity.AssignedTo)) {
+
+        if (!IsSameIdentity(entity.AssignedTo.Trim(), currentAssignee)) {
+          AddFieldPatch(ops, _AdoFieldAssignedTo, entity.AssignedTo.Trim());
+        }
+
+      }
+      else if (hasCurrentAssignee && this.IsClearable(explicitlyGivenFieldNames, nameof(WorkItem.AssignedTo), _AdoFieldAssignedTo)) {
+        AddFieldRemove(ops, _AdoFieldAssignedTo);
+      }
+
+      // the state cannot be cleared - an empty state just keeps the current one
+      if (!string.IsNullOrWhiteSpace(entity.ProgressState)) {
+
+        string currentState = GetField<string>(currentFields, _AdoFieldState, "");
+
+        if (!IsEquivalentState(entity.ProgressState, currentState)) {
+          AddFieldPatch(ops, _AdoFieldState, ConvertModelStateToAdo(entity.ProgressState));
+        }
+
+      }
+
+      string currentArea = GetField<string>(currentFields, _AdoFieldAreaPath, "");
+
+      if (!IsRootPath(entity.ConcernArea)) {
+
+        string desiredArea = ConvertUniversalPathToAdoPath(entity.ConcernArea, this.ProjectName);
+
+        if (!string.Equals(desiredArea, currentArea, StringComparison.OrdinalIgnoreCase)) {
+          AddFieldPatch(ops, _AdoFieldAreaPath, desiredArea);
+        }
+
+      }
+      else if (this.IsClearable(explicitlyGivenFieldNames, nameof(WorkItem.ConcernArea), _AdoFieldAreaPath)) {
+
+        // an area path cannot be removed - 'clearing' resets it to the project root
+        if (currentArea.Length > 0 && !string.Equals(currentArea, this.ProjectName, StringComparison.OrdinalIgnoreCase)) {
+          AddFieldPatch(ops, _AdoFieldAreaPath, this.ProjectName);
+        }
+
+      }
+
+      this.AddNumberUpdatePatch(ops, currentFields, _AdoFieldStackRank, nameof(WorkItem.ManualReorderedPriority), entity.ManualReorderedPriority, explicitlyGivenFieldNames);
+      this.AddNumberUpdatePatch(ops, currentFields, _AdoFieldRemainingWork, nameof(WorkItem.EstimatedEffort), entity.EstimatedEffort, explicitlyGivenFieldNames);
+      this.AddNumberUpdatePatch(ops, currentFields, _AdoFieldCompletedWork, nameof(WorkItem.ProgressEffort), entity.ProgressEffort, explicitlyGivenFieldNames);
+
+      this.AddAdditionalFieldUpdatePatchOperations(ops, entity, currentFields, explicitlyGivenFieldNames);
+
+      HashSet<string> existingRelations = CollectRelationKeys(current["relations"] as JArray);
+      AddRelationPatchOperations(ops, entity, existingRelations);
+
+      return new JArray(ops.ToArray());
+    }
+
+    /// <summary>
+    /// Adds a patch for a numeric field. Values are compared after rounding (like they are read), so that fractional
+    /// server values are not overwritten by their rounded representation. 0 only resets the field if it is clearable.
+    /// </summary>
+    private void AddNumberUpdatePatch(List<JObject> ops, JObject currentFields, string adoReferenceName, string universalFieldName, long desiredValue, HashSet<string> explicitlyGivenFieldNames) {
+
+      JToken currentToken = currentFields[adoReferenceName];
+      bool hasCurrent = currentToken != null && currentToken.Type != JTokenType.Null;
+      double currentValue = 0;
+
+      if (hasCurrent) {
+        currentValue = GetField<double>(currentFields, adoReferenceName, 0);
+      }
+
+      if (desiredValue > 0) {
+
+        if (!hasCurrent || Math.Round(currentValue) != desiredValue) {
+          AddFieldPatch(ops, adoReferenceName, desiredValue);
+        }
+
+        return;
+      }
+
+      if (hasCurrent && currentValue != 0 && this.IsClearable(explicitlyGivenFieldNames, universalFieldName, adoReferenceName)) {
+        AddFieldPatch(ops, adoReferenceName, 0);
+      }
+
+    }
+
+    /// <summary>
+    /// Adds patch operations for changed dynamic ADO fields (AdditionalFields). Unchanged values (e.g. loaded
+    /// identity objects) are skipped, empty values only clear the field if it is clearable.
+    /// </summary>
+    private void AddAdditionalFieldUpdatePatchOperations(List<JObject> ops, WorkItem entity, JObject currentFields, HashSet<string> explicitlyGivenFieldNames) {
+
+      if (entity.AdditionalFields == null) {
+        return;
+      }
+
+      foreach (KeyValuePair<string, object> field in entity.AdditionalFields) {
+
+        if (!this.IsWritableAdditionalAdoField(field.Key)) {
+          continue;
+        }
+
+        JToken desiredToken = ToJToken(field.Value);
+        JToken currentToken = currentFields[field.Key];
+        bool hasCurrent = currentToken != null && currentToken.Type != JTokenType.Null;
+
+        if (IsEmptyToken(desiredToken)) {
+
+          if (hasCurrent && this.IsClearable(explicitlyGivenFieldNames, field.Key, field.Key)) {
+            AddFieldRemove(ops, field.Key);
+          }
+
+          continue;
+        }
+
+        if (hasCurrent && JToken.DeepEquals(desiredToken, currentToken)) {
+          continue;
+        }
+
+        AddFieldPatch(ops, field.Key, desiredToken);
+      }
+
+    }
+
+    /// <summary>
+    /// Adds an 'add' operation for a field.
+    /// </summary>
+    private static void AddFieldPatch(List<JObject> ops, string adoReferenceName, object value) {
+      AddPatch(ops, "add", "/fields/" + EscapeJsonPointerSegment(adoReferenceName), value);
+    }
+
+    /// <summary>
+    /// Adds a 'remove' operation for a field (clears the field).
+    /// </summary>
+    private static void AddFieldRemove(List<JObject> ops, string adoReferenceName) {
+
+      JObject operation = new JObject {
+        ["op"] = "remove",
+        ["path"] = "/fields/" + EscapeJsonPointerSegment(adoReferenceName)
+      };
+
+      ops.Add(operation);
     }
 
     /// <summary>
     /// Adds one patch op.
     /// </summary>
     private static void AddPatch(List<JObject> ops, string op, string path, object value) {
-      JObject o = new JObject {
+
+      JObject operation = new JObject {
         ["op"] = op,
         ["path"] = path,
-        ["value"] = value == null ? JValue.CreateNull() : JToken.FromObject(value)
+        ["value"] = ToJToken(value)
       };
-      ops.Add(o);
+
+      ops.Add(operation);
     }
 
     /// <summary>
-    /// Adds patch operations for dynamic ADO fields stored in AdditionalFields.
+    /// Converts a CLR value (or JSON token) to a JSON token.
+    /// </summary>
+    private static JToken ToJToken(object value) {
+
+      if (value == null) {
+        return JValue.CreateNull();
+      }
+
+      JToken token = value as JToken;
+
+      if (token != null) {
+        return token.DeepClone();
+      }
+
+      return JToken.FromObject(value);
+    }
+
+    /// <summary>
+    /// Determines whether a JSON token represents an empty value (null or whitespace string).
+    /// </summary>
+    private static bool IsEmptyToken(JToken token) {
+
+      if (token == null || token.Type == JTokenType.Null || token.Type == JTokenType.Undefined) {
+        return true;
+      }
+
+      if (token.Type == JTokenType.String) {
+        return string.IsNullOrWhiteSpace((string)token);
+      }
+
+      return false;
+    }
+
+    /// <summary>
+    /// Adds patch operations for dynamic ADO fields stored in AdditionalFields (used on create, empty values are omitted).
     /// </summary>
     private void AddAdditionalFieldPatchOperations(List<JObject> ops, WorkItem entity) {
+
       if (entity == null || entity.AdditionalFields == null) {
         return;
       }
 
       foreach (KeyValuePair<string, object> field in entity.AdditionalFields) {
+
         if (!this.IsWritableAdditionalAdoField(field.Key)) {
           continue;
         }
 
-        string path = "/fields/" + EscapeJsonPointerSegment(field.Key);
-        AddPatch(ops, "add", path, field.Value);
+        JToken value = ToJToken(field.Value);
+
+        if (IsEmptyToken(value)) {
+          continue;
+        }
+
+        AddFieldPatch(ops, field.Key, value);
       }
+
+    }
+
+    /// <summary>
+    /// Adds relation operations for all linked items which do not exist yet (existing relations are never duplicated).
+    /// </summary>
+    private static void AddRelationPatchOperations(List<JObject> ops, WorkItem entity, HashSet<string> existingRelationKeys) {
+
+      if (entity.LinkedItems == null) {
+        return;
+      }
+
+      foreach (LinkedItem link in entity.LinkedItems) {
+
+        JObject relation = ConvertLinkedItemToRelation(link);
+
+        if (relation == null) {
+          continue;
+        }
+
+        string key = BuildRelationKey((string)relation["rel"], (string)relation["url"]);
+
+        if (!existingRelationKeys.Add(key)) {
+          continue;
+        }
+
+        JObject operation = new JObject {
+          ["op"] = "add",
+          ["path"] = "/relations/-",
+          ["value"] = relation
+        };
+
+        ops.Add(operation);
+      }
+
+    }
+
+    /// <summary>
+    /// Collects the identity keys of the existing relations of a work item.
+    /// </summary>
+    private static HashSet<string> CollectRelationKeys(JArray relations) {
+
+      HashSet<string> keys = new HashSet<string>(StringComparer.Ordinal);
+
+      if (relations == null) {
+        return keys;
+      }
+
+      foreach (JObject relation in relations.OfType<JObject>()) {
+        keys.Add(BuildRelationKey((string)relation["rel"], (string)relation["url"]));
+      }
+
+      return keys;
+    }
+
+    /// <summary>
+    /// Builds a comparable key for a relation. Work item links are compared by link type and target id
+    /// (Azure DevOps may return urls containing the project guid), other relations by their full url.
+    /// </summary>
+    internal static string BuildRelationKey(string rel, string url) {
+
+      string relation = string.Empty;
+      string target = string.Empty;
+
+      if (rel != null) {
+        relation = rel.Trim().ToLowerInvariant();
+      }
+
+      if (url != null) {
+        target = url.Trim().ToLowerInvariant();
+      }
+
+      if (relation.StartsWith("system.linktypes.", StringComparison.Ordinal)) {
+
+        int lastSlash = target.TrimEnd('/').LastIndexOf('/');
+
+        if (lastSlash >= 0) {
+          target = target.TrimEnd('/').Substring(lastSlash + 1);
+        }
+
+      }
+
+      return relation + "|" + target;
+    }
+
+    /// <summary>
+    /// Converts the body content to the HTML stored in 'System.Description'.
+    /// HTML content is preserved as-is, any other content (e.g. 'text/plain') is HTML-encoded (line breaks become '&lt;br/&gt;').
+    /// </summary>
+    internal static string ConvertBodyContentToAdoHtml(string content, string mimetype) {
+
+      if (content == null) {
+        return string.Empty;
+      }
+
+      if (mimetype != null && mimetype.IndexOf("html", StringComparison.OrdinalIgnoreCase) >= 0) {
+        return content;
+      }
+
+      string encoded = WebUtility.HtmlEncode(content);
+
+      return encoded.Replace("\r\n", "<br/>").Replace("\n", "<br/>");
+    }
+
+    /// <summary>
+    /// Trims tags and removes empty and duplicate (case-insensitive) entries.
+    /// </summary>
+    private static string[] NormalizeTags(string[] tags) {
+
+      List<string> result = new List<string>();
+
+      if (tags == null) {
+        return result.ToArray();
+      }
+
+      HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+      foreach (string tag in tags) {
+
+        if (string.IsNullOrWhiteSpace(tag)) {
+          continue;
+        }
+
+        string trimmed = tag.Trim();
+
+        if (seen.Add(trimmed)) {
+          result.Add(trimmed);
+        }
+
+      }
+
+      return result.ToArray();
+    }
+
+    /// <summary>
+    /// Splits the Azure DevOps tag string ('a; b').
+    /// </summary>
+    private static string[] SplitTags(string tags) {
+
+      if (string.IsNullOrWhiteSpace(tags)) {
+        return new string[0];
+      }
+
+      return NormalizeTags(tags.Split(new char[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>
+    /// Compares two tag sets (order and casing are irrelevant for Azure DevOps tags).
+    /// </summary>
+    private static bool AreSameTags(string[] left, string[] right) {
+
+      HashSet<string> leftSet = new HashSet<string>(left, StringComparer.OrdinalIgnoreCase);
+      HashSet<string> rightSet = new HashSet<string>(right, StringComparer.OrdinalIgnoreCase);
+
+      return leftSet.SetEquals(rightSet);
+    }
+
+    /// <summary>
+    /// Determines whether the given identity text matches the current identity value
+    /// (display name, unique name or 'Display Name &lt;unique name&gt;').
+    /// </summary>
+    private static bool IsSameIdentity(string identity, JToken currentIdentity) {
+
+      if (currentIdentity == null || currentIdentity.Type == JTokenType.Null) {
+        return false;
+      }
+
+      if (currentIdentity.Type != JTokenType.Object) {
+        return string.Equals(identity, currentIdentity.ToString().Trim(), StringComparison.OrdinalIgnoreCase);
+      }
+
+      string displayName = (string)currentIdentity["displayName"];
+      string uniqueName = (string)currentIdentity["uniqueName"];
+
+      if (!string.IsNullOrWhiteSpace(displayName) && string.Equals(identity, displayName.Trim(), StringComparison.OrdinalIgnoreCase)) {
+        return true;
+      }
+
+      if (!string.IsNullOrWhiteSpace(uniqueName) && string.Equals(identity, uniqueName.Trim(), StringComparison.OrdinalIgnoreCase)) {
+        return true;
+      }
+
+      if (!string.IsNullOrWhiteSpace(displayName) && !string.IsNullOrWhiteSpace(uniqueName)) {
+
+        string combined = displayName.Trim() + " <" + uniqueName.Trim() + ">";
+
+        return string.Equals(identity, combined, StringComparison.OrdinalIgnoreCase);
+      }
+
+      return false;
+    }
+
+    /// <summary>
+    /// Determines whether a universal state is equivalent to the current ADO state. A root-only state (e.g. 'Working')
+    /// is equivalent to every ADO state of the same root (e.g. 'Committed'), so that the concrete state is not reset.
+    /// </summary>
+    internal static bool IsEquivalentState(string modelState, string adoState) {
+
+      if (string.IsNullOrWhiteSpace(adoState)) {
+        return false;
+      }
+
+      string desiredAdoState = ConvertModelStateToAdo(modelState);
+
+      if (string.Equals(desiredAdoState, adoState.Trim(), StringComparison.OrdinalIgnoreCase)) {
+        return true;
+      }
+
+      string trimmedModelState = modelState.Trim();
+
+      if (trimmedModelState.IndexOf('.') >= 0) {
+        return false;
+      }
+
+      string currentModelState = ConvertAdoStateToModel(adoState);
+      string currentRootState = currentModelState;
+      int separatorIndex = currentModelState.IndexOf('.');
+
+      if (separatorIndex >= 0) {
+        currentRootState = currentModelState.Substring(0, separatorIndex);
+      }
+
+      return string.Equals(trimmedModelState, currentRootState, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Determines whether a universal path addresses the root ('/' or empty).
+    /// </summary>
+    private static bool IsRootPath(string universalPath) {
+
+      if (string.IsNullOrWhiteSpace(universalPath)) {
+        return true;
+      }
+
+      return universalPath.Trim().Trim('/').Trim().Length == 0;
     }
 
     /// <summary>

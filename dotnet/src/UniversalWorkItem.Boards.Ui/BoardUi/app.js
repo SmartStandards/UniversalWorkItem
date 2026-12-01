@@ -62,6 +62,18 @@
 	async function deleteConnectorConfiguration(boardId) {
 		return await invokeUjmw(configurationServiceUrl, "DeleteConnectorConfiguration", { boardId }) === true;
 	}
+	/**
+	* Discovers the fields of the connected system and returns them as field schema JSON (template for an own overlay).
+	*/
+	async function discoverFieldSchema(configuration) {
+		return await invokeUjmw(configurationServiceUrl, "DiscoverFieldSchema", { configuration }) || "";
+	}
+	/**
+	* Returns the effective fields (discovered + overlay, 'isPromoted' according to the given settings).
+	*/
+	async function getFieldDefinitions(configuration) {
+		return await invokeUjmw(configurationServiceUrl, "GetFieldDefinitions", { configuration }) || [];
+	}
 	function getWorkItemServiceUrl(boardId) {
 		return "boardApi/workItems/" + encodeURIComponent(boardId) + "/";
 	}
@@ -73,15 +85,18 @@
 	}
 	/**
 	* IWorkItemRepository.GetEntities() of the given board, ordered by the global priority (DESC).
+	* The filter is evaluated by the connector (e.g. translated into WIQL for Azure DevOps); null = all cards.
 	*/
-	async function getCards(boardId, limit = 1e3) {
+	async function getCards(boardId, filter = null, limit = 1e3) {
+		let effectiveFilter = {
+			matchAll: true,
+			negate: false,
+			predicates: [],
+			subTree: []
+		};
+		if (filter !== null) effectiveFilter = filter;
 		return await invokeUjmw(getWorkItemServiceUrl(boardId), "GetEntities", {
-			filter: {
-				matchAll: true,
-				negate: false,
-				predicates: [],
-				subTree: []
-			},
+			filter: effectiveFilter,
 			sortedBy: ["^ManualReorderedPriority"],
 			limit,
 			skip: 0
@@ -101,6 +116,15 @@
 		return await invokeUjmw(getWorkItemServiceUrl(boardId), "TryUpdateEntityFields", { fields });
 	}
 	// src/model.ts
+	/** The FUSE operator constants (see System.Data.Fuse.FieldOperators). */
+	var FuseOperators = {
+		equal: "==",
+		notEqual: "!=",
+		less: "<",
+		greater: ">",
+		contains: ">=",
+		in: "in"
+	};
 	/**
 	* Well-known root states of 'WorkItem.ProgressState' in board order.
 	*/
@@ -139,6 +163,10 @@
 		if (separatorIndex < 0) return "/" + trimmed;
 		return "/" + trimmed.substring(0, separatorIndex);
 	}
+	// src/viewState.ts
+	var FieldDimensionPrefix = "field:";
+	/** Label of the column/group of cards which have no value in a field dimension. */
+	var EmptyFieldLabel = "(empty)";
 	var DimensionLabels = {
 		none: "(none)",
 		status: "Status",
@@ -155,6 +183,86 @@
 		assignedTo: "Assigned to",
 		origin: "Origin"
 	};
+	/** The additional fields of the current board (set when the board changes). */
+	var currentFields = [];
+	function setFieldDefinitions(fields) {
+		currentFields = (fields || []).filter((field) => field && field.fieldName);
+	}
+	/** The additional fields of the current board which were promoted to "real" UI fields (per connector configuration). */
+	function getPromotedFields() {
+		return currentFields.filter((field) => field.isPromoted);
+	}
+	/** The promoted additional fields of the current board which can be used as dimension. */
+	function getGroupableFields() {
+		return currentFields.filter((field) => field.isPromoted && field.isGroupable);
+	}
+	function isFieldDimension(dimension) {
+		return dimension.indexOf(FieldDimensionPrefix) === 0;
+	}
+	function toFieldDimension(fieldName) {
+		return `field:${fieldName}`;
+	}
+	/**
+	* Returns the definition of a field dimension (undefined for built-in dimensions or unknown fields).
+	*/
+	function getFieldDefinition(dimension) {
+		if (!isFieldDimension(dimension)) return;
+		const fieldName = dimension.substring(6).toLowerCase();
+		return currentFields.find((field) => field.fieldName.toLowerCase() === fieldName);
+	}
+	/**
+	* True, if the dimension can be offered for the current board (unknown fields are not).
+	*/
+	function isDimensionAvailable(dimension) {
+		if (!isFieldDimension(dimension)) return true;
+		const field = getFieldDefinition(dimension);
+		return field !== void 0 && field.isPromoted && field.isGroupable;
+	}
+	function getDimensionLabel(dimension) {
+		if (isFieldDimension(dimension)) {
+			const field = getFieldDefinition(dimension);
+			if (field === void 0) return dimension.substring(6);
+			return field.label || field.fieldName;
+		}
+		return DimensionLabels[dimension];
+	}
+	/**
+	* Reads an additional field of a card. The wire keys are camelCase normalized ('Custom.Severity' -> 'custom.Severity'),
+	* so the lookup is case-insensitive.
+	*/
+	function readCardField(card, fieldName) {
+		if (fieldName in card) return card[fieldName];
+		const lowerName = fieldName.toLowerCase();
+		for (const key of Object.keys(card)) if (key.toLowerCase() === lowerName) return card[key];
+	}
+	function formatFieldValue(value) {
+		if (value === null || value === void 0) return EmptyFieldLabel;
+		if (typeof value === "object") {
+			const record = value;
+			const name = record["displayName"] || record["uniqueName"] || record["name"];
+			if (typeof name === "string" && name.length > 0) return name;
+			return JSON.stringify(value);
+		}
+		const text = String(value);
+		return text.length === 0 ? EmptyFieldLabel : text;
+	}
+	/**
+	* Converts a column/group value of a field dimension into the value which is written into the field
+	* (EmptyFieldLabel = null, numbers/booleans are typed according to the field type).
+	*/
+	function parseFieldValue(field, value) {
+		if (value === "(empty)") return null;
+		switch (field.fieldType) {
+			case "integer":
+			case "double": {
+				const numeric = Number(value);
+				if (isNaN(numeric)) throw new Error("'" + value + "' is not a valid number for the field '" + (field.label || field.fieldName) + "'.");
+				return numeric;
+			}
+			case "boolean": return value.toLowerCase() === "true";
+			default: return value;
+		}
+	}
 	function createDefaultViewState() {
 		return {
 			columns: "status",
@@ -182,6 +290,7 @@
 		return normalized === path || normalized.indexOf(path + "/") === 0;
 	}
 	function getDimensionValue(card, dimension) {
+		if (isFieldDimension(dimension)) return formatFieldValue(readCardField(card, dimension.substring(6)));
 		switch (dimension) {
 			case "status": return getRootState(card.progressState);
 			case "areaRoot": return getAreaRoot(card.concernArea);
@@ -196,7 +305,28 @@
 		for (const card of cards) values.add(getDimensionValue(card, dimension));
 		const result = Array.from(values);
 		if (dimension === "status") return result.sort((a, b) => getStateOrder(a) - getStateOrder(b));
+		const field = getFieldDefinition(dimension);
+		if (field !== void 0 && field.allowedValues && field.allowedValues.length > 0) {
+			const order = field.allowedValues;
+			const rank = (value) => {
+				const index = order.indexOf(value);
+				return index < 0 ? order.length : index;
+			};
+			return result.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+		}
 		return result.sort((a, b) => a.localeCompare(b));
+	}
+	/**
+	* All allowed values of a field dimension (also empty ones, so cards can be dropped there) plus the values in use.
+	* Only writable fields show empty columns - read-only fields just show the values in use.
+	*/
+	function getAllFieldValues(cards, dimension) {
+		const field = getFieldDefinition(dimension);
+		const inUse = getDistinctValues(cards, dimension);
+		if (field === void 0 || !field.isWritable || !field.allowedValues || field.allowedValues.length === 0) return inUse;
+		const result = field.allowedValues.slice();
+		for (const value of inUse) if (result.indexOf(value) < 0) result.push(value);
+		return result;
 	}
 	/**
 	* All well-known root states (also empty ones, so cards can be dropped there) plus unknown ones.
@@ -302,6 +432,7 @@
 		if (dimension === "area") return buildAreaLevel(context, dimensionIndex, parent, cards, "/", depth);
 		let values;
 		if (dimension === "status" && dimensionIndex === 0) values = getAllStateValues(cards);
+		else if (isFieldDimension(dimension) && dimensionIndex === 0) values = getAllFieldValues(cards, dimension);
 		else values = getDistinctValues(cards, dimension);
 		const keyPrefix = parent === null ? "" : parent.key + "|";
 		return values.map((value) => createNode(context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, value, {
@@ -358,8 +489,8 @@
 	var svgNamespace = "http://www.w3.org/2000/svg";
 	var draggedCard = null;
 	var draggedElement = null;
-	var dropIndicator = createElement$1("div", "drop-indicator");
-	function createElement$1(tagName, className, text) {
+	var dropIndicator = createElement$2("div", "drop-indicator");
+	function createElement$2(tagName, className, text) {
 		const element = document.createElement(tagName);
 		element.className = className;
 		if (text !== void 0) element.textContent = text;
@@ -397,7 +528,7 @@
 		return svg;
 	}
 	function createIconButton(className, icon, title, onClick) {
-		const button = createElement$1("button", className);
+		const button = createElement$2("button", className);
 		button.type = "button";
 		button.title = title;
 		button.setAttribute("aria-label", title);
@@ -485,18 +616,18 @@
 	}
 	function createCard(card, callbacks) {
 		const rootState = getRootState(card.progressState);
-		const element = createElement$1("article", "card state-border-" + rootState.toLowerCase());
+		const element = createElement$2("article", "card state-border-" + rootState.toLowerCase());
 		element.title = "Priority: " + String(card.manualReorderedPriority);
-		element.appendChild(createElement$1("div", "card-title", card.title));
-		const meta = createElement$1("div", "card-meta");
-		meta.appendChild(createElement$1("span", "state-badge state-" + rootState.toLowerCase(), getSubStateLabel(card.progressState)));
-		meta.appendChild(createElement$1("span", "card-id", card.origin + " #" + card.originRelatedId));
+		element.appendChild(createElement$2("div", "card-title", card.title));
+		const meta = createElement$2("div", "card-meta");
+		meta.appendChild(createElement$2("span", "state-badge state-" + rootState.toLowerCase(), getSubStateLabel(card.progressState)));
+		meta.appendChild(createElement$2("span", "card-id", card.origin + " #" + card.originRelatedId));
 		element.appendChild(meta);
-		element.appendChild(createElement$1("div", "card-area", card.concernArea || "/"));
-		if (card.assignedTo) element.appendChild(createElement$1("div", "card-assignee", card.assignedTo));
+		element.appendChild(createElement$2("div", "card-area", card.concernArea || "/"));
+		if (card.assignedTo) element.appendChild(createElement$2("div", "card-assignee", card.assignedTo));
 		if (card.tags && card.tags.length > 0) {
-			const tags = createElement$1("div", "card-tags");
-			for (const tag of card.tags) tags.appendChild(createElement$1("span", "tag", tag));
+			const tags = createElement$2("div", "card-tags");
+			for (const tag of card.tags) tags.appendChild(createElement$2("span", "tag", tag));
 			element.appendChild(tags);
 		}
 		element.tabIndex = 0;
@@ -531,7 +662,7 @@
 		for (const card of cards) container.appendChild(createCard(card, callbacks));
 	}
 	function createCell(leaf, column, row) {
-		const cell = createElement$1("div", leaf.collapsed ? "cell collapsed" : "cell");
+		const cell = createElement$2("div", leaf.collapsed ? "cell collapsed" : "cell");
 		cell.style.gridColumn = String(column);
 		cell.style.gridRow = String(row);
 		return cell;
@@ -541,17 +672,17 @@
 			const groupKey = "within|" + leaf.key + "|" + group;
 			const groupCards = leaf.cards.filter((card) => getDimensionValue(card, view.groupBy) === group);
 			const collapsed = view.collapsedGroups.has(groupKey);
-			const section = createElement$1("section", "group-section");
-			const header = createElement$1("div", collapsed ? "group-header within collapsed" : "group-header within");
-			header.appendChild(createElement$1("span", "group-chevron", collapsed ? "▸" : "▾"));
-			header.appendChild(createElement$1("span", "group-title", group));
-			header.appendChild(createElement$1("span", "count-pill", String(groupCards.length)));
+			const section = createElement$2("section", "group-section");
+			const header = createElement$2("div", collapsed ? "group-header within collapsed" : "group-header within");
+			header.appendChild(createElement$2("span", "group-chevron", collapsed ? "▸" : "▾"));
+			header.appendChild(createElement$2("span", "group-title", group));
+			header.appendChild(createElement$2("span", "count-pill", String(groupCards.length)));
 			header.addEventListener("click", () => {
 				toggle(view.collapsedGroups, groupKey);
 				callbacks.onViewChanged();
 			});
 			section.appendChild(header);
-			const body = createElement$1("div", "group-body");
+			const body = createElement$2("div", "group-body");
 			if (!collapsed) appendCards(body, groupCards, callbacks);
 			section.appendChild(body);
 			makeDropZone(section, body, {
@@ -565,7 +696,7 @@
 	* Creates the header of a column node (any level). Leaf headers of upper levels span down to the card rows.
 	*/
 	function createColumnHeader(node, column, maxDepth, view, callbacks) {
-		const header = createElement$1("div", node.depth === 0 ? "column-header level-0" : "column-header level-n");
+		const header = createElement$2("div", node.depth === 0 ? "column-header level-0" : "column-header level-n");
 		if (node.dimension === "status") header.classList.add("state-header-" + node.label.toLowerCase());
 		if (node.collapsed) header.classList.add("collapsed");
 		let rowSpan = 1;
@@ -574,11 +705,11 @@
 		header.style.gridRow = node.depth + 1 + " / span " + rowSpan;
 		header.style.top = node.depth * headerRowHeight + "px";
 		header.title = node.path;
-		const title = createElement$1("button", "header-toggle");
+		const title = createElement$2("button", "header-toggle");
 		title.type = "button";
 		title.title = (node.collapsed ? "Expand " : "Collapse ") + node.path;
-		if (!node.collapsed) title.appendChild(createElement$1("span", "header-title", node.label));
-		title.appendChild(createElement$1("span", "count-pill", String(node.cards.length)));
+		if (!node.collapsed) title.appendChild(createElement$2("span", "header-title", node.label));
+		title.appendChild(createElement$2("span", "count-pill", String(node.cards.length)));
 		title.addEventListener("click", () => {
 			toggle(view.collapsedColumns, node.key);
 			callbacks.onViewChanged();
@@ -620,10 +751,10 @@
 		const columns = buildColumnTree(sortedCards, view);
 		const leaves = collectLeaves(columns, []);
 		const maxDepth = Math.max(1, getMaxDepth(columns));
-		const grid = createElement$1("div", "board-grid");
+		const grid = createElement$2("div", "board-grid");
 		grid.style.gridTemplateColumns = leaves.map((leaf) => leaf.collapsed ? collapsedColumnWidth : expandedColumnWidth).join(" ");
 		if (callbacks.onCardDropped === null) grid.classList.add("read-only");
-		const headerBackdrop = createElement$1("div", "header-backdrop");
+		const headerBackdrop = createElement$2("div", "header-backdrop");
 		headerBackdrop.style.gridColumn = "1 / -1";
 		headerBackdrop.style.gridRow = "1 / span " + maxDepth;
 		grid.appendChild(headerBackdrop);
@@ -634,11 +765,11 @@
 			const groupCards = sortedCards.filter((card) => getDimensionValue(card, view.groupBy) === group);
 			const groupAssignment = createGroupAssignment(view.groupBy, group);
 			const collapsed = view.collapsedGroups.has(groupKey);
-			const groupHeader = createElement$1("div", collapsed ? "group-header cross collapsed" : "group-header cross");
+			const groupHeader = createElement$2("div", collapsed ? "group-header cross collapsed" : "group-header cross");
 			if (view.groupBy === "status") groupHeader.classList.add("state-header-" + group.toLowerCase());
-			groupHeader.appendChild(createElement$1("span", "group-chevron", collapsed ? "▸" : "▾"));
-			groupHeader.appendChild(createElement$1("span", "group-title", group));
-			groupHeader.appendChild(createElement$1("span", "count-pill", String(groupCards.length)));
+			groupHeader.appendChild(createElement$2("span", "group-chevron", collapsed ? "▸" : "▾"));
+			groupHeader.appendChild(createElement$2("span", "group-title", group));
+			groupHeader.appendChild(createElement$2("span", "count-pill", String(groupCards.length)));
 			groupHeader.style.gridColumn = "1 / -1";
 			groupHeader.style.gridRow = String(row);
 			groupHeader.addEventListener("click", () => {
@@ -655,7 +786,7 @@
 				leaves.forEach((leaf, index) => {
 					const cell = createCell(leaf, index + 1, row);
 					const cellCards = leaf.cards.filter((card) => getDimensionValue(card, view.groupBy) === group);
-					if (leaf.collapsed) cell.appendChild(createElement$1("div", cellCards.length > 0 ? "collapsed-count" : "collapsed-count empty", String(cellCards.length)));
+					if (leaf.collapsed) cell.appendChild(createElement$2("div", cellCards.length > 0 ? "collapsed-count" : "collapsed-count empty", String(cellCards.length)));
 					else appendCards(cell, cellCards, callbacks);
 					makeDropZone(cell, cell, {
 						assignments: leaf.assignments.concat([groupAssignment]),
@@ -670,8 +801,8 @@
 			const cell = createCell(leaf, index + 1, row);
 			const grouped = view.groupBy !== "none";
 			if (leaf.collapsed) {
-				cell.appendChild(createElement$1("div", "collapsed-count", String(leaf.cards.length)));
-				cell.appendChild(createElement$1("div", "collapsed-label", leaf.path));
+				cell.appendChild(createElement$2("div", "collapsed-count", String(leaf.cards.length)));
+				cell.appendChild(createElement$2("div", "collapsed-label", leaf.path));
 			} else if (grouped) renderWithinColumnGroups(cell, leaf, view, callbacks);
 			else appendCards(cell, leaf.cards, callbacks);
 			makeDropZone(cell, cell, {
@@ -690,16 +821,16 @@
 	function renderMobileBoard(host, cards, view, callbacks, activeIndex, onActiveIndexChanged) {
 		const leaves = collectLeaves(buildColumnTree(cards.slice().sort((a, b) => (Number(b.manualReorderedPriority) || 0) - (Number(a.manualReorderedPriority) || 0)), view), []);
 		const pageIndex = Math.max(0, Math.min(activeIndex, leaves.length - 1));
-		const container = createElement$1("div", "mobile-board");
-		const tabs = createElement$1("nav", "mobile-tabs");
-		const pages = createElement$1("div", "mobile-pages");
+		const container = createElement$2("div", "mobile-board");
+		const tabs = createElement$2("nav", "mobile-tabs");
+		const pages = createElement$2("div", "mobile-pages");
 		const tabElements = [];
 		leaves.forEach((leaf, index) => {
-			const tab = createElement$1("button", "mobile-tab");
+			const tab = createElement$2("button", "mobile-tab");
 			tab.type = "button";
 			if (leaf.dimension === "status") tab.classList.add("state-header-" + leaf.label.toLowerCase());
-			tab.appendChild(createElement$1("span", "mobile-tab-title", leaf.path));
-			tab.appendChild(createElement$1("span", "count-pill", String(leaf.cards.length)));
+			tab.appendChild(createElement$2("span", "mobile-tab-title", leaf.path));
+			tab.appendChild(createElement$2("span", "count-pill", String(leaf.cards.length)));
 			tab.addEventListener("click", () => {
 				pages.scrollTo({
 					left: index * pages.clientWidth,
@@ -708,16 +839,16 @@
 			});
 			tabs.appendChild(tab);
 			tabElements.push(tab);
-			const page = createElement$1("section", "mobile-page");
-			const header = createElement$1("div", "column-header level-0 mobile-page-header");
+			const page = createElement$2("section", "mobile-page");
+			const header = createElement$2("div", "column-header level-0 mobile-page-header");
 			if (leaf.dimension === "status") header.classList.add("state-header-" + leaf.label.toLowerCase());
-			header.appendChild(createElement$1("span", "header-title", leaf.path));
-			header.appendChild(createElement$1("span", "count-pill", String(leaf.cards.length)));
+			header.appendChild(createElement$2("span", "header-title", leaf.path));
+			header.appendChild(createElement$2("span", "count-pill", String(leaf.cards.length)));
 			page.appendChild(header);
-			const cell = createElement$1("div", "cell mobile-cell");
+			const cell = createElement$2("div", "cell mobile-cell");
 			if (view.groupBy !== "none") renderWithinColumnGroups(cell, leaf, view, callbacks);
 			else appendCards(cell, leaf.cards, callbacks);
-			if (leaf.cards.length === 0) cell.appendChild(createElement$1("div", "mobile-empty", "No cards"));
+			if (leaf.cards.length === 0) cell.appendChild(createElement$2("div", "mobile-empty", "No cards"));
 			page.appendChild(cell);
 			pages.appendChild(page);
 		});
@@ -809,6 +940,27 @@
 			getValue: (card) => asText(card["bodyContent"])
 		}
 	];
+	/**
+	* Creates the editor field of a promoted additional field.
+	*/
+	function createDynamicField(definition) {
+		let kind = "text";
+		if (definition.fieldType === "html" || definition.fieldType === "plainText") kind = "multiline";
+		let suggestions = null;
+		if (definition.allowedValues && definition.allowedValues.length > 0) suggestions = definition.allowedValues;
+		return {
+			fieldName: definition.fieldName,
+			label: (definition.label || definition.fieldName) + (definition.isWritable ? "" : " (read-only)"),
+			kind,
+			suggestions,
+			getValue: (card) => {
+				const text = formatFieldValue(readCardField(card, definition.fieldName));
+				if (text === "(empty)") return "";
+				return text;
+			},
+			definition
+		};
+	}
 	function getSuggestions(field, options) {
 		switch (field.fieldName) {
 			case "ProgressState": return options.states;
@@ -843,7 +995,7 @@
 		input.className = "editor-input";
 		input.name = field.fieldName;
 		input.value = value;
-		input.readOnly = options.readOnly;
+		input.readOnly = options.readOnly || field.definition !== void 0 && !field.definition.isWritable;
 		return input;
 	}
 	/**
@@ -872,7 +1024,17 @@
 			const body = document.createElement("div");
 			body.className = "editor-body";
 			const inputs = /* @__PURE__ */ new Map();
-			for (const field of editorFields) {
+			const allFields = editorFields.slice();
+			for (const definition of options.fields) allFields.push(createDynamicField(definition));
+			let isSectionTitleAdded = false;
+			for (const field of allFields) {
+				if (field.definition !== void 0 && !isSectionTitleAdded) {
+					const sectionTitle = document.createElement("div");
+					sectionTitle.className = "editor-section-title editor-row-wide";
+					sectionTitle.textContent = "Fields";
+					body.appendChild(sectionTitle);
+					isSectionTitleAdded = true;
+				}
 				const row = document.createElement("label");
 				row.className = field.kind === "multiline" ? "editor-row editor-row-wide" : "editor-row";
 				const caption = document.createElement("span");
@@ -911,7 +1073,11 @@
 				for (const [field, input] of inputs) {
 					const newText = field.kind === "multiline" ? input.value : input.value.trim();
 					if (newText === field.getValue(card)) continue;
-					if (field.kind === "tags") {
+					if (field.definition !== void 0) {
+						if (!field.definition.isWritable) continue;
+						if (newText.length === 0) changes[field.fieldName] = null;
+						else changes[field.fieldName] = parseFieldValue(field.definition, newText);
+					} else if (field.kind === "tags") {
 						const newTags = parseTags(newText);
 						if (formatTags(newTags) !== field.getValue(card)) changes[field.fieldName] = newTags;
 					} else changes[field.fieldName] = newText;
@@ -973,30 +1139,34 @@
 			apiKey: "",
 			hasApiKey: false,
 			isReadOnly: false,
-			maxIssues: 500
+			maxIssues: 500,
+			allowFullTextApproximation: false,
+			clearableFieldNames: [],
+			fieldSchemaJson: "",
+			promotedFieldNames: []
 		};
 	}
-	function createElement(tagName, className, text) {
+	function createElement$1(tagName, className, text) {
 		const element = document.createElement(tagName);
 		element.className = className;
 		if (text !== void 0) element.textContent = text;
 		return element;
 	}
-	function createButton(text, className, onClick) {
-		const button = createElement("button", className, text);
+	function createButton$1(text, className, onClick) {
+		const button = createElement$1("button", className, text);
 		button.type = "button";
 		button.addEventListener("click", onClick);
 		return button;
 	}
 	function createRow(caption, input, hint, wide) {
-		const row = createElement("label", wide ? "editor-row editor-row-wide" : "editor-row");
-		row.appendChild(createElement("span", "editor-caption", caption));
+		const row = createElement$1("label", wide ? "editor-row editor-row-wide" : "editor-row");
+		row.appendChild(createElement$1("span", "editor-caption", caption));
 		row.appendChild(input);
-		if (hint !== void 0) row.appendChild(createElement("span", "config-hint", hint));
+		if (hint !== void 0) row.appendChild(createElement$1("span", "config-hint", hint));
 		return row;
 	}
 	function createTextInput(value, type = "text") {
-		const input = createElement("input", "editor-input");
+		const input = createElement$1("input", "editor-input");
 		input.type = type;
 		input.value = value;
 		return input;
@@ -1008,10 +1178,10 @@
 		return input;
 	}
 	function createCheckbox(checked, text) {
-		const input = createElement("input", "");
+		const input = createElement$1("input", "");
 		input.type = "checkbox";
 		input.checked = checked;
-		const row = createElement("label", "config-checkbox");
+		const row = createElement$1("label", "config-checkbox");
 		row.appendChild(input);
 		row.appendChild(document.createTextNode(" " + text));
 		return {
@@ -1038,19 +1208,19 @@
 		return new Promise((resolve) => {
 			let changedBoardId = null;
 			let changed = false;
-			const dialog = createElement("dialog", "editor-dialog config-dialog");
-			const form = createElement("form", "editor-form");
+			const dialog = createElement$1("dialog", "editor-dialog config-dialog");
+			const form = createElement$1("form", "editor-form");
 			form.method = "dialog";
-			const header = createElement("div", "editor-header");
-			header.appendChild(createElement("h2", "editor-title", "⚙ Connector configuration"));
-			const body = createElement("div", "config-body");
-			const list = createElement("div", "config-list");
-			const editor = createElement("div", "editor-body config-editor");
-			const status = createElement("div", "config-status");
+			const header = createElement$1("div", "editor-header");
+			header.appendChild(createElement$1("h2", "editor-title", "⚙ Connector configuration"));
+			const body = createElement$1("div", "config-body");
+			const list = createElement$1("div", "config-list");
+			const editor = createElement$1("div", "editor-body config-editor");
+			const status = createElement$1("div", "config-status");
 			body.appendChild(list);
 			body.appendChild(editor);
-			const buttons = createElement("div", "confirm-buttons");
-			const closeButton = createButton("Close", "button button-secondary", () => dialog.close());
+			const buttons = createElement$1("div", "confirm-buttons");
+			const closeButton = createButton$1("Close", "button button-secondary", () => dialog.close());
 			buttons.appendChild(closeButton);
 			form.appendChild(header);
 			form.appendChild(body);
@@ -1066,7 +1236,7 @@
 			const renderEditor = (configuration) => {
 				const isNew = configuration.boardId === "";
 				const info = getConnectorTypeInfo(configuration.connectorType);
-				const typeSelect = createElement("select", "editor-input");
+				const typeSelect = createElement$1("select", "editor-input");
 				for (const candidate of connectorTypeInfos) {
 					const option = document.createElement("option");
 					option.value = candidate.type;
@@ -1103,7 +1273,7 @@
 				let tokenPlaceholder = "";
 				let requiredInputs = [];
 				const rows = [];
-				rows.push(createElement("div", "config-section-title editor-row-wide", isNew ? "New " + info.label + " board" : "Board '" + configuration.boardId + "'"));
+				rows.push(createElement$1("div", "config-section-title editor-row-wide", isNew ? "New " + info.label + " board" : "Board '" + configuration.boardId + "'"));
 				rows.push(createRow("Connector type", typeSelect, void 0, true));
 				switch (info.type) {
 					case "AzureDevOps":
@@ -1143,6 +1313,107 @@
 				else if (info.type === "Trello") rows.push(createRow("Token", tokenInput, "User token authorized for the API key (scope 'read' or 'read,write'). Stored encrypted on the server.", true));
 				rows.push(readOnly.row);
 				if (configuration.hasAccessToken && info.type === "GitHubIssues") rows.push(removeToken.row);
+				const fullText = createCheckbox(configuration.allowFullTextApproximation === true, "approximate 'contains' filters on long texts via full-text search ('CONTAINS WORDS', word/prefix matching)");
+				const clearableInput = createTextInput((configuration.clearableFieldNames || []).join(", "));
+				clearableInput.placeholder = "e.g. Tags, AssignedTo, Custom.Severity (empty = nothing is cleared)";
+				if (info.type === "AzureDevOps") {
+					rows.push(createElement$1("div", "config-section-title editor-row-wide", "Advanced"));
+					rows.push(fullText.row);
+					rows.push(createRow("Clearable fields", clearableInput, "Fields which may be CLEARED when a whole card is saved with an empty value. By default empty values keep the current value, so no data gets lost. Editing single fields can always clear them.", true));
+				}
+				const schemaInput = createElement$1("textarea", "editor-input config-schema");
+				schemaInput.rows = 8;
+				schemaInput.spellcheck = false;
+				schemaInput.value = configuration.fieldSchemaJson || "";
+				schemaInput.placeholder = "{\n  \"includeDiscoveredFields\": true,\n  \"fields\": [\n    { \"fieldName\": \"Custom.Severity\", \"label\": \"Severity\", \"allowedValues\": [\"1 - Critical\", \"2 - High\"] },\n    { \"fieldName\": \"System.Reason\", \"hidden\": true }\n  ]\n}";
+				let schemaHint = "Optional. Declares/overrides the additional fields which can be chosen as Columns, Sub-columns and Group by (label, type, allowed values, hidden, writable=false). Empty = only the fields discovered from " + info.systemName + ".";
+				if (info.type !== "AzureDevOps") schemaHint = "Optional. Declares the additional fields of the cards which can be chosen as Columns, Sub-columns and Group by (fieldName, label, type, allowedValues, writable).";
+				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Field schema"));
+				rows.push(createRow("Field schema (JSON)", schemaInput, schemaHint, true));
+				const formatSchema = () => {
+					const text = schemaInput.value.trim();
+					if (text.length === 0) return true;
+					try {
+						schemaInput.value = JSON.stringify(JSON.parse(text), null, 2);
+						return true;
+					} catch (error) {
+						setStatus("The field schema is no valid JSON: " + (error instanceof Error ? error.message : String(error)), true);
+						schemaInput.focus();
+						return false;
+					}
+				};
+				const schemaActions = createElement$1("div", "config-actions editor-row-wide");
+				schemaActions.appendChild(createButton$1("Format", "button button-secondary", () => {
+					if (formatSchema()) setStatus("", false);
+				}));
+				if (info.type === "AzureDevOps") schemaActions.appendChild(createButton$1("Load fields from " + info.systemName, "button button-secondary", async () => {
+					if (!validate()) return;
+					if (schemaInput.value.trim().length > 0 && !window.confirm("Replace the current field schema with the fields discovered from " + info.systemName + "?")) return;
+					setStatus("Loading the fields of " + info.systemName + "...", false);
+					try {
+						schemaInput.value = await discoverFieldSchema(collect());
+						setStatus("✔ Fields loaded - adjust (rename, hide, restrict) and save.", false);
+					} catch (error) {
+						setStatus(error instanceof Error ? error.message : String(error), true);
+					}
+				}));
+				rows.push(schemaActions);
+				const promotedNames = new Set((configuration.promotedFieldNames || []).map((name) => name.toLowerCase()));
+				const promotedOriginalNames = /* @__PURE__ */ new Map();
+				for (const name of configuration.promotedFieldNames || []) promotedOriginalNames.set(name.toLowerCase(), name);
+				const promotedList = createElement$1("div", "config-promoted-list editor-row-wide");
+				const renderPromotedSummary = () => {
+					promotedList.replaceChildren();
+					if (promotedOriginalNames.size === 0) {
+						promotedList.appendChild(createElement$1("span", "config-hint", "No field is promoted yet - load the fields and tick the ones you need."));
+						return;
+					}
+					for (const name of promotedOriginalNames.values()) promotedList.appendChild(createElement$1("span", "config-promoted-chip", name));
+				};
+				const renderPromotedFields = (fields) => {
+					promotedList.replaceChildren();
+					if (fields.length === 0) {
+						promotedList.appendChild(createElement$1("span", "config-hint", "No additional fields found - declare them via the field schema (JSON) above."));
+						return;
+					}
+					const sorted = fields.slice().sort((a, b) => (a.label || a.fieldName).localeCompare(b.label || b.fieldName));
+					for (const field of sorted) {
+						const key = field.fieldName.toLowerCase();
+						const checkbox = createCheckbox(promotedNames.has(key), field.label || field.fieldName);
+						checkbox.row.classList.add("config-promoted-item");
+						checkbox.row.title = field.fieldName + " (" + field.fieldType + (field.isWritable ? "" : ", read-only") + ")";
+						checkbox.row.appendChild(createElement$1("span", "config-promoted-detail", field.fieldName + " · " + field.fieldType));
+						checkbox.input.addEventListener("change", () => {
+							if (checkbox.input.checked) {
+								promotedNames.add(key);
+								promotedOriginalNames.set(key, field.fieldName);
+							} else {
+								promotedNames.delete(key);
+								promotedOriginalNames.delete(key);
+							}
+						});
+						promotedList.appendChild(checkbox.row);
+					}
+				};
+				const loadPromotableFields = async () => {
+					if (!validate()) return;
+					setStatus("Loading the fields of " + info.systemName + "...", false);
+					try {
+						renderPromotedFields(await getFieldDefinitions(collect()));
+						setStatus("Tick the fields which should be offered as columns, groups, filters and in the card details - then save.", false);
+					} catch (error) {
+						setStatus(error instanceof Error ? error.message : String(error), true);
+					}
+				};
+				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Promoted fields"));
+				rows.push(createElement$1("span", "config-hint editor-row-wide", "Promoted fields appear in the Columns / Sub-columns / Group by selectors, in the filter bar and in the card details."));
+				rows.push(promotedList);
+				const promotedActions = createElement$1("div", "config-actions editor-row-wide");
+				promotedActions.appendChild(createButton$1("Load fields", "button button-secondary", () => {
+					loadPromotableFields();
+				}));
+				rows.push(promotedActions);
+				renderPromotedSummary();
 				const collect = () => ({
 					boardId: configuration.boardId,
 					title: titleInput.value.trim(),
@@ -1160,14 +1431,18 @@
 					apiKey: apiKeyInput.value.trim(),
 					hasApiKey: configuration.hasApiKey,
 					isReadOnly: readOnly.input.checked,
-					maxIssues: Number(maxIssuesInput.value) || 500
+					maxIssues: Number(maxIssuesInput.value) || 500,
+					allowFullTextApproximation: fullText.input.checked,
+					clearableFieldNames: clearableInput.value.split(/[,;\n]/).map((name) => name.trim()).filter((name) => name.length > 0),
+					fieldSchemaJson: schemaInput.value.trim(),
+					promotedFieldNames: Array.from(promotedOriginalNames.values())
 				});
 				const validate = () => {
 					for (const input of requiredInputs) if (!input.reportValidity()) return false;
-					return true;
+					return formatSchema();
 				};
-				const actions = createElement("div", "config-actions editor-row-wide");
-				const testButton = createButton("Test connection", "button button-secondary", async () => {
+				const actions = createElement$1("div", "config-actions editor-row-wide");
+				const testButton = createButton$1("Test connection", "button button-secondary", async () => {
 					if (!validate()) return;
 					setStatus("Connecting to " + info.systemName + "...", false);
 					try {
@@ -1178,7 +1453,7 @@
 						setStatus(error instanceof Error ? error.message : String(error), true);
 					}
 				});
-				const saveButton = createButton(isNew ? "Add board" : "Save", "button", async () => {
+				const saveButton = createButton$1(isNew ? "Add board" : "Save", "button", async () => {
 					if (!validate()) return;
 					setStatus("Saving...", false);
 					try {
@@ -1193,7 +1468,7 @@
 				});
 				actions.appendChild(testButton);
 				actions.appendChild(saveButton);
-				if (!isNew) actions.appendChild(createButton("Delete", "button button-danger", async () => {
+				if (!isNew) actions.appendChild(createButton$1("Delete", "button button-danger", async () => {
 					if (!window.confirm("Remove the board '" + configuration.boardId + "' (" + info.systemName + " is not affected)?")) return;
 					try {
 						await deleteConnectorConfiguration(configuration.boardId);
@@ -1213,22 +1488,22 @@
 				list.replaceChildren();
 				let selected = null;
 				for (const configuration of configurations) {
-					const item = createButton("", "config-list-item", () => {
+					const item = createButton$1("", "config-list-item", () => {
 						list.querySelectorAll(".config-list-item").forEach((element) => element.classList.remove("active"));
 						item.classList.add("active");
 						setStatus("", false);
 						renderEditor(configuration);
 					});
 					const info = getConnectorTypeInfo(configuration.connectorType);
-					item.appendChild(createElement("span", "config-list-title", configuration.title));
-					item.appendChild(createElement("span", "config-list-detail", info.label + " · " + describeSource(configuration) + (configuration.hasAccessToken ? " · 🔑" : "")));
+					item.appendChild(createElement$1("span", "config-list-title", configuration.title));
+					item.appendChild(createElement$1("span", "config-list-detail", info.label + " · " + describeSource(configuration) + (configuration.hasAccessToken ? " · 🔑" : "")));
 					if (configuration.boardId === selectBoardId) {
 						item.classList.add("active");
 						selected = configuration;
 					}
 					list.appendChild(item);
 				}
-				const addItem = createButton("+ Add board", "config-list-item config-list-add", () => {
+				const addItem = createButton$1("+ Add board", "config-list-item config-list-add", () => {
 					list.querySelectorAll(".config-list-item").forEach((element) => element.classList.remove("active"));
 					addItem.classList.add("active");
 					setStatus("", false);
@@ -1252,16 +1527,441 @@
 			});
 		});
 	}
+	// src/filters.ts
+	var FilterOperatorLabels = {
+		contains: "contains",
+		equal: "=",
+		notEqual: "≠",
+		greater: ">",
+		less: "<",
+		in: "is one of"
+	};
+	/** Fallback if the server does not provide the full-text fields. */
+	var DefaultFullTextFieldNames = ["Title", "Tags"];
+	/**
+	* The universal fields which can always be filtered (the connectors map them onto their native fields).
+	*/
+	var builtInFilterableFields = [
+		{
+			fieldName: "Title",
+			label: "Title",
+			fieldType: "string",
+			operators: [
+				"contains",
+				"equal",
+				"notEqual"
+			],
+			allowedValues: []
+		},
+		{
+			fieldName: "Tags",
+			label: "Tag",
+			fieldType: "tags",
+			operators: ["contains", "in"],
+			allowedValues: []
+		},
+		{
+			fieldName: "AssignedTo",
+			label: "Assigned to",
+			fieldType: "string",
+			operators: [
+				"equal",
+				"notEqual",
+				"in"
+			],
+			allowedValues: []
+		},
+		{
+			fieldName: "ProgressState",
+			label: "State",
+			fieldType: "string",
+			operators: [
+				"equal",
+				"notEqual",
+				"in"
+			],
+			allowedValues: []
+		},
+		{
+			fieldName: "ConcernArea",
+			label: "Area",
+			fieldType: "string",
+			operators: ["equal", "notEqual"],
+			allowedValues: []
+		}
+	];
+	function getOperatorsForType(fieldType) {
+		switch (fieldType) {
+			case "integer":
+			case "double":
+			case "dateTime": return [
+				"equal",
+				"notEqual",
+				"greater",
+				"less"
+			];
+			case "boolean": return ["equal"];
+			case "html":
+			case "plainText": return ["contains"];
+			case "string": return [
+				"contains",
+				"equal",
+				"notEqual",
+				"in"
+			];
+			default: return ["equal", "notEqual"];
+		}
+	}
+	/**
+	* Returns the built-in fields plus the PROMOTED additional fields of the board.
+	*/
+	function getFilterableFields(fields) {
+		const result = builtInFilterableFields.slice();
+		for (const field of fields || []) {
+			if (!field || !field.fieldName || !field.isPromoted) continue;
+			result.push({
+				fieldName: field.fieldName,
+				label: field.label || field.fieldName,
+				fieldType: field.fieldType,
+				operators: getOperatorsForType(field.fieldType),
+				allowedValues: field.allowedValues || []
+			});
+		}
+		return result;
+	}
+	/**
+	* Human readable text of a bubble (e.g. 'Severity = 2 - High' or '"login"').
+	*/
+	function describeChip(chip) {
+		if (chip.kind === "fullText") return "“" + chip.text + "”";
+		return chip.fieldLabel + " " + FilterOperatorLabels[chip.operator] + " " + chip.text;
+	}
+	function toTypedValue(fieldType, text, fieldLabel) {
+		switch (fieldType) {
+			case "integer":
+			case "double": {
+				const numeric = Number(text);
+				if (text.trim().length === 0 || isNaN(numeric)) throw new Error("'" + text + "' is not a valid number for the filter on '" + fieldLabel + "'.");
+				return numeric;
+			}
+			case "boolean": return text.trim().toLowerCase() === "true" || text.trim() === "1" || text.trim().toLowerCase() === "yes";
+			default: return text;
+		}
+	}
+	function createPredicate(fieldName, operator, value) {
+		return {
+			fieldName,
+			operator,
+			value,
+			valueSerialized: JSON.stringify(value)
+		};
+	}
+	function createTree(matchAll) {
+		return {
+			matchAll,
+			negate: false,
+			predicates: [],
+			subTree: []
+		};
+	}
+	/**
+	* Converts one bubble into a FUSE sub tree.
+	*/
+	function buildChipTree(chip, fullTextFieldNames) {
+		if (chip.kind === "fullText") {
+			const anyField = createTree(false);
+			for (const fieldName of fullTextFieldNames) anyField.predicates.push(createPredicate(fieldName, FuseOperators.contains, chip.text));
+			return anyField;
+		}
+		const tree = createTree(true);
+		switch (chip.operator) {
+			case "contains":
+				tree.predicates.push(createPredicate(chip.fieldName, FuseOperators.contains, chip.text));
+				break;
+			case "in": {
+				const values = chip.text.split(",").map((value) => value.trim()).filter((value) => value.length > 0).map((value) => toTypedValue(chip.fieldType, value, chip.fieldLabel));
+				tree.predicates.push(createPredicate(chip.fieldName, FuseOperators.in, values));
+				break;
+			}
+			case "equal":
+				tree.predicates.push(createPredicate(chip.fieldName, FuseOperators.equal, toTypedValue(chip.fieldType, chip.text, chip.fieldLabel)));
+				break;
+			case "notEqual":
+				tree.predicates.push(createPredicate(chip.fieldName, FuseOperators.notEqual, toTypedValue(chip.fieldType, chip.text, chip.fieldLabel)));
+				break;
+			case "greater":
+				tree.predicates.push(createPredicate(chip.fieldName, FuseOperators.greater, toTypedValue(chip.fieldType, chip.text, chip.fieldLabel)));
+				break;
+			case "less": tree.predicates.push(createPredicate(chip.fieldName, FuseOperators.less, toTypedValue(chip.fieldType, chip.text, chip.fieldLabel)));
+		}
+		return tree;
+	}
+	/**
+	* Builds the FUSE expression tree of the (enabled) bubbles: 'and' binds stronger than 'or', so
+	* 'A and B or C' becomes '(A and B) or C'. Returns null if no bubble is active (= all cards).
+	*/
+	function buildFilterTree(chips, fullTextFieldNames) {
+		const activeChips = chips.filter((chip) => chip.isEnabled);
+		if (activeChips.length === 0) return null;
+		let effectiveFullTextFields = DefaultFullTextFieldNames;
+		if (fullTextFieldNames && fullTextFieldNames.length > 0) effectiveFullTextFields = fullTextFieldNames;
+		const orGroups = [];
+		let currentGroup = createTree(true);
+		activeChips.forEach((chip, index) => {
+			if (index > 0 && chip.link === "or") {
+				orGroups.push(currentGroup);
+				currentGroup = createTree(true);
+			}
+			currentGroup.subTree.push(buildChipTree(chip, effectiveFullTextFields));
+		});
+		orGroups.push(currentGroup);
+		if (orGroups.length === 1) return orGroups[0];
+		const root = createTree(false);
+		root.subTree = orGroups;
+		return root;
+	}
+	// src/filterBar.ts
+	var filterDatalistSequence = 0;
+	function createElement(tagName, className, text) {
+		const element = document.createElement(tagName);
+		element.className = className;
+		if (text !== void 0) element.textContent = text;
+		return element;
+	}
+	function createButton(text, className, title, onClick) {
+		const button = createElement("button", className, text);
+		button.type = "button";
+		button.title = title;
+		button.addEventListener("click", onClick);
+		return button;
+	}
+	/**
+	* The filter bar below the toolbar: a full-text input (Enter = new bubble), the filter bubbles
+	* (linked with AND / OR, click = enable/disable, x = remove) and a '+' button to add field conditions.
+	*/
+	var FilterBar = class {
+		constructor(onChanged) {
+			this.element = createElement("div", "filter-bar");
+			this.chips = [];
+			this.fields = [];
+			this.searchInput = createElement("input", "filter-search");
+			this.chipContainer = createElement("div", "filter-chips");
+			this.addButton = createButton("+", "filter-add", "Add a field filter", () => this.toggleAddForm());
+			this.clearButton = createButton("Clear", "filter-clear", "Remove all filters", () => this.setChips([], true));
+			this.addForm = createElement("div", "filter-add-form");
+			this.onChanged = onChanged;
+			const icon = createElement("span", "filter-icon", "🔍");
+			this.searchInput.type = "search";
+			this.searchInput.placeholder = "Full-text search (Enter)";
+			this.searchInput.title = "Searches the title, tags and the promoted text fields - evaluated by the connector (e.g. WIQL for Azure DevOps).";
+			this.searchInput.addEventListener("keydown", (event) => {
+				if (event.key === "Enter") {
+					event.preventDefault();
+					this.addFullTextChip();
+				} else if (event.key === "Backspace" && this.searchInput.value.length === 0 && this.chips.length > 0) this.removeChip(this.chips.length - 1);
+			});
+			this.addForm.hidden = true;
+			this.element.appendChild(icon);
+			this.element.appendChild(this.chipContainer);
+			this.element.appendChild(this.searchInput);
+			this.element.appendChild(this.addButton);
+			this.element.appendChild(this.clearButton);
+			this.element.appendChild(this.addForm);
+			this.render();
+		}
+		/**
+		* Sets the fields offered by the '+' form (built-in fields plus the promoted fields of the board).
+		*/
+		setFields(fields) {
+			this.fields = fields;
+			if (!this.addForm.hidden) this.renderAddForm();
+		}
+		/**
+		* Replaces the bubbles (e.g. when the board changes). 'notify' = true raises the change callback.
+		*/
+		setChips(chips, notify) {
+			this.chips = chips.slice();
+			this.render();
+			if (notify) this.notify();
+		}
+		getChips() {
+			return this.chips.slice();
+		}
+		notify() {
+			this.onChanged(this.chips.slice());
+		}
+		addFullTextChip() {
+			const text = this.searchInput.value.trim();
+			if (text.length === 0) return;
+			this.searchInput.value = "";
+			this.addChip({
+				kind: "fullText",
+				link: "and",
+				fieldName: "",
+				fieldLabel: "",
+				fieldType: "string",
+				operator: "contains",
+				text,
+				isEnabled: true
+			});
+		}
+		addChip(chip) {
+			this.chips.push(chip);
+			this.render();
+			this.notify();
+		}
+		removeChip(index) {
+			this.chips.splice(index, 1);
+			this.render();
+			this.notify();
+		}
+		render() {
+			this.chipContainer.replaceChildren();
+			this.chips.forEach((chip, index) => {
+				if (index > 0) {
+					const linkButton = createButton(chip.link === "and" ? "AND" : "OR", "filter-link filter-link-" + chip.link, "Click to switch between AND / OR ('AND' binds stronger than 'OR')", () => {
+						chip.link = chip.link === "and" ? "or" : "and";
+						this.render();
+						this.notify();
+					});
+					this.chipContainer.appendChild(linkButton);
+				}
+				const bubble = createElement("span", "filter-chip filter-chip-" + chip.kind);
+				bubble.classList.toggle("disabled", !chip.isEnabled);
+				const label = createButton(describeChip(chip), "filter-chip-label", chip.isEnabled ? "Click to disable this filter temporarily" : "Click to enable this filter", () => {
+					chip.isEnabled = !chip.isEnabled;
+					this.render();
+					this.notify();
+				});
+				const remove = createButton("×", "filter-chip-remove", "Remove this filter", () => this.removeChip(index));
+				bubble.appendChild(label);
+				bubble.appendChild(remove);
+				this.chipContainer.appendChild(bubble);
+			});
+			this.clearButton.hidden = this.chips.length === 0;
+		}
+		toggleAddForm() {
+			this.addForm.hidden = !this.addForm.hidden;
+			this.addButton.classList.toggle("active", !this.addForm.hidden);
+			if (!this.addForm.hidden) this.renderAddForm();
+		}
+		renderAddForm() {
+			const linkSelect = createElement("select", "filter-input");
+			for (const link of ["and", "or"]) {
+				const option = document.createElement("option");
+				option.value = link;
+				option.textContent = link.toUpperCase();
+				linkSelect.appendChild(option);
+			}
+			linkSelect.disabled = this.chips.length === 0;
+			const fieldSelect = createElement("select", "filter-input");
+			for (const field of this.fields) {
+				const option = document.createElement("option");
+				option.value = field.fieldName;
+				option.textContent = field.label;
+				option.title = field.fieldName;
+				fieldSelect.appendChild(option);
+			}
+			const operatorSelect = createElement("select", "filter-input");
+			const valueInput = createElement("input", "filter-input filter-value");
+			valueInput.type = "text";
+			const datalist = document.createElement("datalist");
+			datalist.id = "filter-values-" + ++filterDatalistSequence;
+			valueInput.setAttribute("list", datalist.id);
+			const getSelectedField = () => {
+				return this.fields.find((field) => field.fieldName === fieldSelect.value);
+			};
+			const syncField = () => {
+				const field = getSelectedField();
+				operatorSelect.replaceChildren();
+				datalist.replaceChildren();
+				if (field === void 0) return;
+				for (const operator of field.operators) {
+					const option = document.createElement("option");
+					option.value = operator;
+					option.textContent = FilterOperatorLabels[operator];
+					operatorSelect.appendChild(option);
+				}
+				for (const allowedValue of field.allowedValues) {
+					const option = document.createElement("option");
+					option.value = allowedValue;
+					datalist.appendChild(option);
+				}
+				valueInput.placeholder = "value";
+			};
+			const syncOperator = () => {
+				if (operatorSelect.value === "in") valueInput.placeholder = "value 1, value 2, ...";
+				else valueInput.placeholder = "value";
+			};
+			fieldSelect.addEventListener("change", () => {
+				syncField();
+				syncOperator();
+			});
+			operatorSelect.addEventListener("change", syncOperator);
+			const submit = () => {
+				const field = getSelectedField();
+				const text = valueInput.value.trim();
+				if (field === void 0) return;
+				if (text.length === 0) {
+					valueInput.focus();
+					return;
+				}
+				this.addChip({
+					kind: "field",
+					link: linkSelect.value,
+					fieldName: field.fieldName,
+					fieldLabel: field.label,
+					fieldType: field.fieldType,
+					operator: operatorSelect.value,
+					text,
+					isEnabled: true
+				});
+				valueInput.value = "";
+				this.toggleAddForm();
+			};
+			valueInput.addEventListener("keydown", (event) => {
+				if (event.key === "Enter") {
+					event.preventDefault();
+					submit();
+				} else if (event.key === "Escape") this.toggleAddForm();
+			});
+			const okButton = createButton("Add", "button", "Add the filter", submit);
+			const cancelButton = createButton("Cancel", "button button-secondary", "Close", () => this.toggleAddForm());
+			this.addForm.replaceChildren(linkSelect, fieldSelect, operatorSelect, valueInput, datalist, okButton, cancelButton);
+			syncField();
+			syncOperator();
+			valueInput.focus();
+		}
+	};
 	// src/main.ts
 	var priorityStep = 1e3;
-	function createSelect(labels) {
-		const select = document.createElement("select");
+	/**
+	* Fills a dimension selector with the built-in dimensions plus the groupable additional fields of the board.
+	*/
+	function populateDimensionSelect(select, labels) {
+		select.replaceChildren();
 		for (const value of Object.keys(labels)) {
 			const option = document.createElement("option");
 			option.value = value;
-			option.textContent = labels[value];
+			option.textContent = labels[value] || value;
 			select.appendChild(option);
 		}
+		const fields = getGroupableFields();
+		if (fields.length === 0) return;
+		const fieldGroup = document.createElement("optgroup");
+		fieldGroup.label = "Fields";
+		for (const field of fields) {
+			const option = document.createElement("option");
+			option.value = toFieldDimension(field.fieldName);
+			option.textContent = (field.label || field.fieldName) + (field.isWritable ? "" : " (read-only)");
+			option.title = field.fieldName;
+			fieldGroup.appendChild(option);
+		}
+		select.appendChild(fieldGroup);
+	}
+	function createSelect(labels) {
+		const select = document.createElement("select");
+		populateDimensionSelect(select, labels);
 		return select;
 	}
 	/**
@@ -1318,8 +2018,20 @@
 	* Applies one assignment of the drop target to the field changes (working on 'pending', the card as it will be).
 	* Throws if the dimension cannot be edited or two assignments contradict each other.
 	*/
-	function applyAssignment(pending, assignment, board) {
+	function applyAssignment(pending, assignment, board, fieldChanges) {
 		const value = assignment.value;
+		if (isFieldDimension(assignment.dimension)) {
+			const field = getFieldDefinition(assignment.dimension);
+			if (field === void 0) throw new Error("The field '" + getDimensionLabel(assignment.dimension) + "' is not known for this board.");
+			if (getDimensionValue(pending, assignment.dimension) === value) return;
+			if (!field.isWritable) throw new Error("The field '" + (field.label || field.fieldName) + "' is read-only - the card cannot be moved there.");
+			const parsed = parseFieldValue(field, value);
+			let cardKey = field.fieldName;
+			for (const key of Object.keys(pending)) if (key.toLowerCase() === field.fieldName.toLowerCase()) cardKey = key;
+			pending[cardKey] = parsed;
+			fieldChanges[field.fieldName] = parsed;
+			return;
+		}
 		switch (assignment.dimension) {
 			case "none": return;
 			case "status":
@@ -1343,7 +2055,7 @@
 				pending.concernArea = replaceAreaRoot(pending.concernArea, source.areaRoot);
 				return;
 			}
-			default: throw new Error("The dimension '" + DimensionLabels[assignment.dimension] + "' cannot be changed via drag and drop.");
+			default: throw new Error("The dimension '" + getDimensionLabel(assignment.dimension) + "' cannot be changed via drag and drop.");
 		}
 	}
 	/**
@@ -1424,6 +2136,9 @@
 			this.boards = [];
 			this.cards = [];
 			this.viewStates = /* @__PURE__ */ new Map();
+			this.filterStates = /* @__PURE__ */ new Map();
+			this.filterBar = new FilterBar((chips) => this.onFiltersChanged(chips));
+			this.filteredBoardId = "";
 			this.loadSequence = 0;
 			this.boardSelector = document.createElement("select");
 			this.readOnlyBadge = document.createElement("span");
@@ -1464,7 +2179,7 @@
 			toolbar.appendChild(this.reloadButton);
 			toolbar.appendChild(this.settingsButton);
 			toolbar.appendChild(this.statusElement);
-			root.replaceChildren(toolbar, this.boardElement);
+			root.replaceChildren(toolbar, this.filterBar.element, this.boardElement);
 			this.boardSelector.addEventListener("change", () => this.loadCards());
 			this.reloadButton.addEventListener("click", () => this.loadCards());
 			this.settingsButton.type = "button";
@@ -1519,6 +2234,13 @@
 		start() {
 			this.loadBoards();
 		}
+		/**
+		* Remembers the bubbles of the current board and reloads the cards (the filter is evaluated by the connector).
+		*/
+		onFiltersChanged(chips) {
+			this.filterStates.set(this.currentBoardId, chips);
+			this.loadCards();
+		}
 		async loadBoards(preferredBoardId = "") {
 			try {
 				const previousBoardId = this.currentBoardId;
@@ -1550,11 +2272,14 @@
 			}
 			try {
 				this.setStatus("Loading...");
-				const cards = await getCards(boardId);
+				const board = this.currentBoard;
+				const filter = buildFilterTree(this.filterBar.getChips(), board === void 0 ? null : board.fullTextFieldNames);
+				const cards = await getCards(boardId, filter);
 				if (sequence !== this.loadSequence) return;
 				this.cards = cards;
 				this.render();
-				this.setStatus(cards.length + " cards");
+				if (filter === null) this.setStatus(cards.length + " cards");
+				else this.setStatus(cards.length + " cards (filtered)");
 			} catch (error) {
 				if (sequence === this.loadSequence) this.reportError(error);
 			}
@@ -1563,6 +2288,23 @@
 			const board = this.currentBoard;
 			this.readOnlyBadge.hidden = !(board && board.isReadOnly);
 			const view = this.currentView;
+			setFieldDefinitions(board === void 0 ? [] : board.fields);
+			this.filterBar.setFields(getFilterableFields(board === void 0 ? [] : board.fields));
+			if (this.filteredBoardId !== this.currentBoardId) {
+				this.filteredBoardId = this.currentBoardId;
+				this.filterBar.setChips(this.filterStates.get(this.currentBoardId) || [], false);
+			}
+			populateDimensionSelect(this.columnsSelector, ColumnDimensionLabels);
+			populateDimensionSelect(this.secondLevelSelector, DimensionLabels);
+			populateDimensionSelect(this.groupBySelector, DimensionLabels);
+			if (!isDimensionAvailable(view.columns)) {
+				view.columns = "status";
+				view.collapsedColumns.clear();
+				view.toggledSplits.clear();
+				view.expandedAreas.clear();
+			}
+			if (!isDimensionAvailable(view.secondLevel)) view.secondLevel = "none";
+			if (!isDimensionAvailable(view.groupBy)) view.groupBy = "none";
 			this.columnsSelector.value = view.columns;
 			this.secondLevelSelector.value = view.secondLevel;
 			this.groupBySelector.value = view.groupBy;
@@ -1623,7 +2365,8 @@
 					readOnly: isReadOnly,
 					states: this.collectDistinct((candidate) => candidate.progressState, RootStates),
 					areas: this.collectDistinct((candidate) => normalizeArea(candidate.concernArea), []),
-					assignees: this.collectDistinct((candidate) => candidate.assignedTo, [])
+					assignees: this.collectDistinct((candidate) => candidate.assignedTo, []),
+					fields: getPromotedFields()
 				});
 				if (changedFields === null) return;
 				if ("ConcernArea" in changedFields) {
@@ -1649,9 +2392,11 @@
 			const board = this.currentBoard;
 			const changedFields = {};
 			const pending = Object.assign({}, card);
+			const fieldChanges = {};
 			try {
-				for (const assignment of target.assignments) applyAssignment(pending, assignment, board);
-				for (const assignment of target.assignments) if (assignment.dimension !== "none" && assignment.dimension !== "origin" && !assignment.subtree && getDimensionValue(pending, assignment.dimension) !== assignment.value) throw new Error("The target contradicts itself: '" + DimensionLabels[assignment.dimension] + "' cannot be '" + assignment.value + "' here.");
+				for (const assignment of target.assignments) applyAssignment(pending, assignment, board, fieldChanges);
+				for (const assignment of target.assignments) if (assignment.dimension !== "none" && assignment.dimension !== "origin" && !assignment.subtree && getDimensionValue(pending, assignment.dimension) !== assignment.value) throw new Error("The target contradicts itself: '" + getDimensionLabel(assignment.dimension) + "' cannot be '" + assignment.value + "' here.");
+				for (const fieldName of Object.keys(fieldChanges)) changedFields[fieldName] = fieldChanges[fieldName];
 				if (pending.progressState !== card.progressState) changedFields["ProgressState"] = pending.progressState;
 				if (normalizeArea(pending.concernArea) !== normalizeArea(card.concernArea)) changedFields["ConcernArea"] = pending.concernArea;
 				if (pending.assignedTo !== card.assignedTo) changedFields["AssignedTo"] = pending.assignedTo;
