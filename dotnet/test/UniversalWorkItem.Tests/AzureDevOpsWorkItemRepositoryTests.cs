@@ -358,12 +358,87 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     }
 
     [TestMethod]
-    public void GetEntities_LimitPlusSkipAboveWiqlMaximum_Throws() {
+    public void GetEntities_LimitPlusSkipAboveHardLimit_IsTruncatedWithoutException() {
+
+      FakeAzureDevOpsHandler handler = new FakeAzureDevOpsHandler();
+
+      JObject wiqlResult = new JObject {
+        ["workItems"] = new JArray(new JObject { ["id"] = 10 }, new JObject { ["id"] = 11 }, new JObject { ["id"] = 12 })
+      };
+
+      JObject batchResult = new JObject {
+        ["value"] = new JArray(CreateAdoWorkItem(11, "Eleven", "New"), CreateAdoWorkItem(12, "Twelve", "New"))
+      };
+
+      handler.Enqueue(HttpStatusCode.OK, Json(wiqlResult));
+      handler.Enqueue(HttpStatusCode.OK, Json(batchResult));
+
+      WorkItem[] items;
+
+      using (AzureDevOpsWorkItemRepository repository = new AzureDevOpsWorkItemRepository(_Origin, "pat", "/Proj/", "Task", handler, 3)) {
+
+        items = repository.GetEntities(ExpressionTree.Empty(), new string[0], 20000, 1);
+
+      }
+
+      Assert.AreEqual(2, items.Length);
+      Assert.Contains("wit/wiql?$top=3&timePrecision=true", handler.Requests[0].Url);
+      CollectionAssert.AreEqual(new int[] { 11, 12 }, JObject.Parse(handler.Requests[1].Body)["ids"].Select((t) => (int)t).ToArray());
+
+    }
+
+    [TestMethod]
+    public void GetEntities_SkipAboveHardLimit_ReturnsEmptyWithoutRequest() {
+
+      FakeAzureDevOpsHandler handler = new FakeAzureDevOpsHandler();
+
+      using (AzureDevOpsWorkItemRepository repository = new AzureDevOpsWorkItemRepository(_Origin, "pat", "/Proj/", "Task", handler, 3)) {
+
+        Assert.AreEqual(0, repository.GetEntities(ExpressionTree.Empty(), new string[0], 10, 3).Length);
+
+      }
+
+      Assert.AreEqual(0, handler.Requests.Count);
+
+    }
+
+    [TestMethod]
+    public void Count_ResultReachesHardLimit_IsCappedWithoutException() {
+
+      FakeAzureDevOpsHandler handler = new FakeAzureDevOpsHandler();
+
+      JObject wiqlResult = new JObject {
+        ["workItems"] = new JArray(new JObject { ["id"] = 10 }, new JObject { ["id"] = 11 }, new JObject { ["id"] = 12 })
+      };
+
+      handler.Enqueue(HttpStatusCode.OK, Json(wiqlResult));
+
+      int count;
+
+      using (AzureDevOpsWorkItemRepository repository = new AzureDevOpsWorkItemRepository(_Origin, "pat", "/Proj/", "Task", handler, 3)) {
+
+        count = repository.CountAll();
+
+      }
+
+      Assert.AreEqual(3, count);
+      Assert.Contains("wit/wiql?$top=3&timePrecision=true", handler.Requests[0].Url);
+
+    }
+
+    [TestMethod]
+    public void HardResultLimit_DefaultsTo1000AndIsBoundedByWiqlMaximum() {
 
       using (AzureDevOpsWorkItemRepository repository = CreateRepository(new FakeAzureDevOpsHandler())) {
+        Assert.AreEqual(1000, repository.HardResultLimit);
+      }
 
-        Assert.ThrowsExactly<NotSupportedException>(() => repository.GetEntities(null, new string[0], 20000, 1));
+      using (AzureDevOpsWorkItemRepository repository = new AzureDevOpsWorkItemRepository(_Origin, "pat", "/Proj/", "Task", new FakeAzureDevOpsHandler(), 0)) {
+        Assert.AreEqual(1000, repository.HardResultLimit);
+      }
 
+      using (AzureDevOpsWorkItemRepository repository = new AzureDevOpsWorkItemRepository(_Origin, "pat", "/Proj/", "Task", new FakeAzureDevOpsHandler(), 50000)) {
+        Assert.AreEqual(20000, repository.HardResultLimit);
       }
 
     }

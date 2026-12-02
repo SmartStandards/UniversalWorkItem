@@ -60,6 +60,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     private const string _AdoFieldCreatedDate = "System.CreatedDate";
     private const string _AdoFieldChangedDate = "System.ChangedDate";
     private const int _MaxWiqlResults = 20000;
+    private const int _DefaultHardResultLimit = 1000;
     private const int _MaxBatchIds = 200;
     private const string _AdoFieldCreatedBy = "System.CreatedBy";
     private const string _AdoFieldChangedBy = "System.ChangedBy";
@@ -134,21 +135,55 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     /// <param name="personalAccessToken"></param>
     /// <param name="storageArea">YOUT-TEAM-PROJECT/OPTIONAL-SUB-AREA</param>
     /// <param name="defaultWorkItemType">For example: 'AzureDevOpsWorkItemRepository.KnownWorkItemTypes.ProductBacklogItem'</param>
+    /// <param name="hardResultLimit">
+    /// Hard upper bound for the number of work items processed by any query (including counts).
+    /// Results beyond this limit are silently truncated (no exception). Values &lt;= 0 fall back to 1000,
+    /// values above 20000 (the Azure DevOps WIQL maximum) are reduced to 20000.
+    /// </param>
     public AzureDevOpsWorkItemRepository(
-      string originBaseUrl, string personalAccessToken, string storageArea, string defaultWorkItemType
-    ) : this(originBaseUrl, personalAccessToken, storageArea, defaultWorkItemType, new HttpClientHandler()) {
+      string originBaseUrl, string personalAccessToken, string storageArea, string defaultWorkItemType, int hardResultLimit = _DefaultHardResultLimit
+    ) : this(originBaseUrl, personalAccessToken, storageArea, defaultWorkItemType, new HttpClientHandler(), hardResultLimit) {
     }
 
     /// <summary>
     /// Ctor which allows to inject the HTTP message handler (e.g. for proxies or offline tests).
     /// </summary>
     public AzureDevOpsWorkItemRepository(
-      string originBaseUrl, string personalAccessToken, string storageArea, string defaultWorkItemType, HttpMessageHandler httpMessageHandler
+      string originBaseUrl, string personalAccessToken, string storageArea, string defaultWorkItemType, HttpMessageHandler httpMessageHandler,
+      int hardResultLimit = _DefaultHardResultLimit
     ) {
       _Origin = originBaseUrl;
       _Client = new AzureDevOpsClient(originBaseUrl, personalAccessToken, httpMessageHandler);
       _Project = NormalizeStorageAreaToProject(storageArea);
       _DefaultWorkItemType = string.IsNullOrWhiteSpace(defaultWorkItemType) ? "Task" : defaultWorkItemType.Trim();
+      _HardResultLimit = NormalizeHardResultLimit(hardResultLimit);
+    }
+
+    private readonly int _HardResultLimit;
+
+    /// <summary>
+    /// Hard upper bound for the number of work items processed by any query (including counts).
+    /// </summary>
+    public int HardResultLimit {
+      get {
+        return _HardResultLimit;
+      }
+    }
+
+    /// <summary>
+    /// Ensures the hard result limit is within 1..20000 (falls back to the default for non-positive values).
+    /// </summary>
+    private static int NormalizeHardResultLimit(int hardResultLimit) {
+
+      if (hardResultLimit <= 0) {
+        return _DefaultHardResultLimit;
+      }
+
+      if (hardResultLimit > _MaxWiqlResults) {
+        return _MaxWiqlResults;
+      }
+
+      return hardResultLimit;
     }
 
     /// <summary>
@@ -550,7 +585,8 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
     /// <summary>
     /// Builds the url of the WIQL endpoint
-    /// (Azure DevOps rejects queries returning more than 20000 work items).
+    /// (Azure DevOps rejects queries returning more than 20000 work items, so '$top' is always
+    /// bounded by the configured hard result limit).
     /// 'timePrecision=true' is required, otherwise the time part of date comparisons is ignored.
     /// </summary>
     private string BuildWiqlUrl(int top) {
@@ -559,8 +595,8 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
         top = 200;
       }
 
-      if (top > _MaxWiqlResults) {
-        top = _MaxWiqlResults;
+      if (top > _HardResultLimit) {
+        top = _HardResultLimit;
       }
 
       return _Client.BuildProjectApiUrl(
@@ -628,10 +664,15 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
           limit = 100;
         }
 
-        if ((long)limit + skip > _MaxWiqlResults) {
-          throw new NotSupportedException(
-            "Azure DevOps cannot return more than " + _MaxWiqlResults.ToString(CultureInfo.InvariantCulture) + " work items per query (limit + skip)."
-          );
+        // everything beyond the hard result limit is silently truncated (never an exception)
+        if (skip >= _HardResultLimit) {
+          DevLogger.LogTrace(0, 99999, "GetEntities: skip exceeds the hard result limit of " + _HardResultLimit.ToString(CultureInfo.InvariantCulture) + " - returning an empty result.");
+          return new WorkItem[0];
+        }
+
+        if ((long)limit + skip > _HardResultLimit) {
+          DevLogger.LogTrace(0, 99999, "GetEntities: limit + skip exceeds the hard result limit of " + _HardResultLimit.ToString(CultureInfo.InvariantCulture) + " - result is truncated.");
+          limit = _HardResultLimit - skip;
         }
 
         AzureDevOpsWiqlBuilder builder = this.CreateWiqlBuilder();
@@ -785,6 +826,7 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
 
     /// <summary>
     /// Counts by filter using WIQL.
+    /// The result is capped at the hard result limit (counts beyond it are reported as the limit, never an exception).
     /// </summary>
     public int Count(ExpressionTree filter) {
       AzureDevOpsWiqlBuilder builder = this.CreateWiqlBuilder();
@@ -794,12 +836,11 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       }
 
       string wiql = builder.BuildQuery(filter, new string[0]);
-      int[] ids = this.ExecuteWiql(wiql, _MaxWiqlResults);
+      int[] ids = this.ExecuteWiql(wiql, _HardResultLimit);
 
-      if (ids.Length >= _MaxWiqlResults) {
-        throw new NotSupportedException(
-          "The query matches at least " + _MaxWiqlResults.ToString(CultureInfo.InvariantCulture) + " work items - Azure DevOps cannot count beyond this limit."
-        );
+      if (ids.Length >= _HardResultLimit) {
+        DevLogger.LogTrace(0, 99999, "Count: the query matches at least " + _HardResultLimit.ToString(CultureInfo.InvariantCulture) + " work items (hard result limit) - count is capped.");
+        return _HardResultLimit;
       }
 
       return ids.Length;
