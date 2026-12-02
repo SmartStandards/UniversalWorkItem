@@ -10,6 +10,12 @@
 
 
 
+## v 0.3.1
+released **2026-12-02**, including:
+ - Fix Abruflimit für AzrueDevOps
+
+
+
 ## v 0.3.0
 released **2026-12-01**, including:
  - **new Feature**: board field schema - additional fields (e.g. Azure DevOps custom fields) can be used as Columns / Sub-columns / Group by (automatic discovery via REST plus optional JSON overlay `FieldSchemaJson`), see `doc/connectors/azure-devops.md`
