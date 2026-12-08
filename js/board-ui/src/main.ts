@@ -1,20 +1,32 @@
 import "./app.css";
-import { getBoardCatalog, getBoards, getCards, tryUpdateCardFields } from "./boardApi";
+import {
+  BoardRoutingFieldName,
+  addCard,
+  addRoutingKey,
+  getBoardCatalog,
+  getBoards,
+  getCards,
+  removeRoutingKey,
+  renameRoutingKey,
+  tryUpdateCardFields
+} from "./boardApi";
 import { getKnownPersons, getKnownValues, setCatalog } from "./catalog";
-import { BoardDescriptor, RootStates, WorkItem, getAreaRoot, getRootState } from "./model";
+import { BoardDescriptor, BoardFieldDefinition, RootStates, WorkItem, getAreaRoot, getRootState } from "./model";
 import { DropTarget, renderBoard, renderMobileBoard } from "./boardRenderer";
 import { openCardEditor } from "./cardEditor";
 import { ContextMenuItem, showContextMenu } from "./contextMenu";
 import { openConfigurationDialog } from "./configurationDialog";
 import { FilterBar } from "./filterBar";
 import { FilterChip, buildFilterTree, getFilterableFields } from "./filters";
-import { Assignment, isAreaWithin } from "./columns";
+import { Assignment, ColumnNode, countHiddenColumns, isAreaWithin } from "./columns";
+import { ChromeIcons, createBoardBadge, createIconSvg, getBoardColor } from "./boardIcons";
 import {
   BuiltInDimension,
   ColumnDimensionLabels,
   DefaultCardLimit,
   Dimension,
   DimensionLabels,
+  EmptyFieldLabel,
   UnassignedLabel,
   ViewState,
   createDefaultViewState,
@@ -36,6 +48,25 @@ import {
 
 const priorityStep = 1000;
 
+const railWideStorageKey = "uwi-board-rail-wide";
+
+/** Whether the board rail was pinned wide (icon + name); failures of the local storage are ignored. */
+function loadRailWide(): boolean {
+  try {
+    return window.localStorage.getItem(railWideStorageKey) === "true";
+  } catch (error) {
+    return false;
+  }
+}
+
+function saveRailWide(wide: boolean): void {
+  try {
+    window.localStorage.setItem(railWideStorageKey, wide ? "true" : "false");
+  } catch (error) {
+    console.warn("The state of the board rail could not be stored.", error);
+  }
+}
+
 /** The offered maximum numbers of loaded cards (Azure DevOps cannot return more than 20000 per query). */
 const CardLimitOptions: readonly number[] = [100, 500, 1000, 2000, 5000, 10000, 20000];
 
@@ -44,6 +75,15 @@ const CardLimitOptions: readonly number[] = [100, 500, 1000, 2000, 5000, 10000, 
  */
 function populateDimensionSelect(select: HTMLSelectElement, labels: Partial<Record<BuiltInDimension, string>>): void {
   select.replaceChildren();
+
+  // routing fields (stored by the board itself) are superordinate to all other dimensions - always on top
+  const allFields = getGroupableFields();
+  const routingFields = allFields.filter((field) => field.fieldName === BoardRoutingFieldName);
+  const fields = allFields.filter((field) => field.fieldName !== BoardRoutingFieldName);
+  for (const field of routingFields) {
+    select.appendChild(createFieldOption(field));
+  }
+
   for (const value of Object.keys(labels) as BuiltInDimension[]) {
     const option = document.createElement("option");
     option.value = value;
@@ -51,7 +91,6 @@ function populateDimensionSelect(select: HTMLSelectElement, labels: Partial<Reco
     select.appendChild(option);
   }
 
-  const fields = getGroupableFields();
   if (fields.length === 0) {
     return;
   }
@@ -59,13 +98,17 @@ function populateDimensionSelect(select: HTMLSelectElement, labels: Partial<Reco
   const fieldGroup = document.createElement("optgroup");
   fieldGroup.label = "Fields";
   for (const field of fields) {
-    const option = document.createElement("option");
-    option.value = toFieldDimension(field.fieldName);
-    option.textContent = (field.label || field.fieldName) + (field.isWritable ? "" : " (read-only)");
-    option.title = field.fieldName;
-    fieldGroup.appendChild(option);
+    fieldGroup.appendChild(createFieldOption(field));
   }
   select.appendChild(fieldGroup);
+}
+
+function createFieldOption(field: BoardFieldDefinition): HTMLOptionElement {
+  const option = document.createElement("option");
+  option.value = toFieldDimension(field.fieldName);
+  option.textContent = (field.label || field.fieldName) + (field.isWritable ? "" : " (read-only)");
+  option.title = field.fieldName;
+  return option;
 }
 
 function createSelect(labels: Partial<Record<BuiltInDimension, string>>): HTMLSelectElement {
@@ -297,6 +340,18 @@ function confirmDialog(title: string, message: string, confirmText: string): Pro
 }
 
 /**
+ * Maps the PascalCase names of the universal fields (as returned by the card editor) onto the camelCase
+ * properties of a WorkItem; additional fields keep their name.
+ */
+function toWireFieldName(fieldName: string): string {
+  const universalFields = ["Title", "ProgressState", "ConcernArea", "AssignedTo", "Tags", "ProgressNote", "BodyContent", "BodyContentMimetype"];
+  if (universalFields.indexOf(fieldName) >= 0) {
+    return fieldName.charAt(0).toLowerCase() + fieldName.substring(1);
+  }
+  return fieldName;
+}
+
+/**
  * Calculates a priority which places the card between its new neighbours (priority is ordered DESC).
  */
 function calculatePriority(target: DropTarget): number | null {
@@ -345,13 +400,20 @@ class BoardApp {
   private readonly groupBySelector = createSelect(DimensionLabels);
   private readonly crossColumnSwitch = document.createElement("input");
   private readonly crossColumnField = createSwitch(this.crossColumnSwitch, "Within column", "Cross-column rows");
+  private readonly showHiddenSwitch = document.createElement("input");
+  private readonly showHiddenField = createSwitch(this.showHiddenSwitch, "", "Show hidden columns");
   private readonly reloadButton = document.createElement("button");
+  private readonly newCardButton = document.createElement("button");
   private readonly settingsButton = document.createElement("button");
-  private readonly boardPropertiesButton = document.createElement("button");
   private readonly cardLimitSelector = document.createElement("select");
   private readonly cardOrderSelector = document.createElement("select");
   private readonly statusElement = document.createElement("span");
   private readonly boardElement = document.createElement("main");
+  private readonly boardRail = document.createElement("nav");
+  private readonly boardRailList = document.createElement("div");
+  private readonly railPinButton = document.createElement("button");
+  private readonly mobileBoardButton = document.createElement("button");
+  private readonly mobileBoardList = document.createElement("div");
   private readonly mobileQuery = window.matchMedia("(max-width: 700px)");
   private mobileColumnIndex = 0;
 
@@ -359,41 +421,84 @@ class BoardApp {
     const toolbar = document.createElement("header");
     toolbar.className = "toolbar";
 
-    const brand = document.createElement("span");
-    brand.className = "brand";
-    brand.textContent = "UWI Board";
-
     this.readOnlyBadge.className = "readonly-badge";
     this.readOnlyBadge.textContent = "read-only";
     this.readOnlyBadge.hidden = true;
 
     this.reloadButton.type = "button";
-    this.reloadButton.className = "button";
-    this.reloadButton.textContent = "\u21BB Reload";
+    this.reloadButton.className = "icon-button";
+    this.reloadButton.title = "Reload the cards and the catalogs";
+    this.reloadButton.appendChild(createIconSvg(ChromeIcons.reload));
     this.statusElement.className = "status";
     this.boardElement.className = "board";
 
-    const boardCombo = document.createElement("span");
-    boardCombo.className = "combo combo-board";
-    boardCombo.appendChild(this.boardSelector);
+    // the board picker is only visible on small screens (fixed footer, the list opens upwards);
+    // the (invisible) select keeps the selected board, wider screens use the board rail
+    this.boardSelector.hidden = true;
+    this.mobileBoardButton.type = "button";
+    this.mobileBoardButton.className = "mobile-board-button";
+    this.mobileBoardButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.mobileBoardList.hidden = !this.mobileBoardList.hidden;
+    });
+    this.mobileBoardList.className = "mobile-board-list";
+    this.mobileBoardList.hidden = true;
+    document.addEventListener("click", () => {
+      this.mobileBoardList.hidden = true;
+    });
+    const mobileFooter = document.createElement("footer");
+    mobileFooter.className = "mobile-board-footer";
+    mobileFooter.appendChild(this.boardSelector);
+    mobileFooter.appendChild(this.mobileBoardList);
+    mobileFooter.appendChild(this.mobileBoardButton);
 
-    toolbar.appendChild(brand);
-    toolbar.appendChild(boardCombo);
+    this.showHiddenField.title = "Also show the columns which were hidden via their context menu";
+
+    toolbar.appendChild(this.settingsButton);
     toolbar.appendChild(this.readOnlyBadge);
     toolbar.appendChild(createCombo("Columns", this.columnsSelector));
     toolbar.appendChild(createCombo("Sub-columns", this.secondLevelSelector));
     toolbar.appendChild(createCombo("Group by", this.groupBySelector));
     toolbar.appendChild(this.crossColumnField);
+    toolbar.appendChild(this.showHiddenField);
     toolbar.appendChild(createCombo("Cards", this.cardLimitSelector));
     toolbar.appendChild(createCombo("Load", this.cardOrderSelector));
+    toolbar.appendChild(this.newCardButton);
     toolbar.appendChild(this.reloadButton);
-    toolbar.appendChild(this.boardPropertiesButton);
-    toolbar.appendChild(this.settingsButton);
     toolbar.appendChild(this.statusElement);
 
-    root.replaceChildren(toolbar, this.filterBar.element, this.boardElement);
+    this.boardRail.className = "board-rail";
+    this.boardRailList.className = "board-rail-list";
+    this.railPinButton.type = "button";
+    this.railPinButton.className = "board-rail-pin";
+    this.railPinButton.addEventListener("click", () => {
+      this.setRailWide(!this.boardRail.classList.contains("wide"));
+    });
+    this.boardRail.appendChild(this.boardRailList);
+    this.boardRail.appendChild(this.railPinButton);
+    this.setRailWide(loadRailWide());
 
-    this.boardSelector.addEventListener("change", () => this.loadCards());
+    const content = document.createElement("div");
+    content.className = "app-content";
+    content.appendChild(toolbar);
+    content.appendChild(this.filterBar.element);
+    content.appendChild(this.boardElement);
+
+    const shell = document.createElement("div");
+    shell.className = "app-shell";
+    shell.appendChild(this.boardRail);
+    shell.appendChild(content);
+
+    root.replaceChildren(shell, mobileFooter);
+
+    this.boardSelector.addEventListener("change", () => {
+      this.renderBoardRail();
+      this.loadCards();
+    });
+    this.showHiddenSwitch.addEventListener("change", () => {
+      this.currentView.showHiddenColumns = this.showHiddenSwitch.checked;
+      this.render();
+    });
 
     for (const limit of CardLimitOptions) {
       const option = document.createElement("option");
@@ -420,25 +525,21 @@ class BoardApp {
       this.currentView.newestFirst = this.cardOrderSelector.value !== "oldest";
       this.loadCards();
     });
+    this.newCardButton.type = "button";
+    this.newCardButton.className = "button";
+    this.newCardButton.textContent = "+ New card";
+    this.newCardButton.title = "Create a new card (or use the '+ New card' strips at the top / bottom of each column)";
+    this.newCardButton.addEventListener("click", () => this.createCard([], [], true));
     this.reloadButton.addEventListener("click", () => {
       this.catalogBoardId = "";
       this.loadCards(true);
     });
     this.settingsButton.type = "button";
-    this.settingsButton.className = "button button-secondary";
-    this.settingsButton.textContent = "\u2699 Connectors";
-    this.settingsButton.title = "Configure the connectors (e.g. GitHub repository and access token)";
+    this.settingsButton.className = "icon-button";
+    this.settingsButton.title = "Settings: connectors and board options (icon, color, team, visible work item types, tag meanings, fields)";
+    this.settingsButton.setAttribute("aria-label", "Settings");
+    this.settingsButton.appendChild(createIconSvg(ChromeIcons.gear));
     this.settingsButton.addEventListener("click", async () => {
-      const savedBoardId = await openConfigurationDialog();
-      if (savedBoardId !== null) {
-        await this.loadBoards(savedBoardId);
-      }
-    });
-    this.boardPropertiesButton.type = "button";
-    this.boardPropertiesButton.className = "button button-secondary";
-    this.boardPropertiesButton.textContent = "\u2630 Board";
-    this.boardPropertiesButton.title = "Edit the properties of this board (team, visible work item types, tag meanings, fields)";
-    this.boardPropertiesButton.addEventListener("click", async () => {
       const knownClasses = Array.from(new Set<string>(this.cards.map((card) => card.class || "").filter((value) => value.length > 0)));
       const savedBoardId = await openConfigurationDialog(this.currentBoardId || null, knownClasses);
       if (savedBoardId !== null) {
@@ -501,6 +602,83 @@ class BoardApp {
   }
 
   /**
+   * Renders the board rail (left edge, wider screens): one colored icon per board, plus the name when pinned wide.
+   */
+  private renderBoardRail(): void {
+    this.boardRailList.replaceChildren();
+    for (const board of this.boards) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = board.boardId === this.currentBoardId ? "board-rail-item active" : "board-rail-item";
+      button.title = board.title;
+      if (board.boardId === this.currentBoardId) {
+        button.style.borderColor = getBoardColor(board.color, board.boardId);
+      }
+      button.appendChild(createBoardBadge(board.iconName, board.color, board.boardId));
+      const name = document.createElement("span");
+      name.className = "board-rail-name";
+      name.textContent = board.title;
+      button.appendChild(name);
+      button.addEventListener("click", () => {
+        if (this.boardSelector.value === board.boardId) {
+          return;
+        }
+        this.boardSelector.value = board.boardId;
+        this.renderBoardRail();
+        this.loadCards();
+      });
+      this.boardRailList.appendChild(button);
+    }
+    this.renderMobileBoardPicker();
+  }
+
+  /**
+   * Renders the board picker of the mobile footer: the current board as button, all boards in a list opening upwards.
+   */
+  private renderMobileBoardPicker(): void {
+    this.mobileBoardButton.replaceChildren();
+    this.mobileBoardList.replaceChildren();
+
+    const current = this.currentBoard;
+    if (current !== undefined) {
+      this.mobileBoardButton.appendChild(createBoardBadge(current.iconName, current.color, current.boardId));
+      const currentName = document.createElement("span");
+      currentName.className = "mobile-board-name";
+      currentName.textContent = current.title;
+      this.mobileBoardButton.appendChild(currentName);
+    }
+
+    for (const board of this.boards) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = board.boardId === this.currentBoardId ? "mobile-board-item active" : "mobile-board-item";
+      item.appendChild(createBoardBadge(board.iconName, board.color, board.boardId));
+      const name = document.createElement("span");
+      name.className = "mobile-board-name";
+      name.textContent = board.title;
+      item.appendChild(name);
+      item.addEventListener("click", () => {
+        this.mobileBoardList.hidden = true;
+        if (this.boardSelector.value === board.boardId) {
+          return;
+        }
+        this.boardSelector.value = board.boardId;
+        this.renderBoardRail();
+        this.loadCards();
+      });
+      this.mobileBoardList.appendChild(item);
+    }
+  }
+
+  private setRailWide(wide: boolean): void {
+    this.boardRail.classList.toggle("wide", wide);
+    this.railPinButton.classList.toggle("active", wide);
+    this.railPinButton.replaceChildren(createIconSvg(wide ? ChromeIcons.collapse : ChromeIcons.expand, 16));
+    this.railPinButton.title = wide ? "Collapse: show only the board icons" : "Expand: show the board icons with their names";
+    saveRailWide(wide);
+  }
+
+  /**
    * Remembers the bubbles of the current board and reloads the cards (the filter is evaluated by the connector).
    */
   private onFiltersChanged(chips: FilterChip[]): void {
@@ -524,6 +702,7 @@ class BoardApp {
       if (selection && this.boards.some((board) => board.boardId === selection)) {
         this.boardSelector.value = selection;
       }
+      this.renderBoardRail();
       await this.loadCards();
     } catch (error) {
       this.reportError(error);
@@ -598,7 +777,9 @@ class BoardApp {
 
     // the field dimensions depend on the board
     setFieldDefinitions(board === undefined ? [] : board.fields);
-    this.filterBar.setFields(getFilterableFields(board === undefined ? [] : board.fields, (fieldName) => this.getKnownValues(fieldName)));
+    // the board column field is stored by the board itself - the connected systems cannot filter it
+    const filterableFields = (board === undefined ? [] : (board.fields || [])).filter((field) => field.fieldName !== BoardRoutingFieldName);
+    this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)));
     if (this.filteredBoardId !== this.currentBoardId) {
       this.filteredBoardId = this.currentBoardId;
       this.filterBar.setChips(this.filterStates.get(this.currentBoardId) || [], false);
@@ -625,6 +806,8 @@ class BoardApp {
     this.crossColumnSwitch.checked = view.groupingMode === "crossColumn";
     this.crossColumnSwitch.disabled = view.groupBy === "none";
     this.crossColumnField.classList.toggle("disabled", view.groupBy === "none");
+    this.showHiddenSwitch.checked = view.showHiddenColumns;
+    this.filterBar.setQuickTags(this.getKnownValues("Tags"));
 
     const limitText = String(view.cardLimit);
     let limitKnown = false;
@@ -651,14 +834,20 @@ class BoardApp {
       saveViewState(this.currentBoardId, this.currentView);
     }
 
+    this.newCardButton.disabled = isReadOnly;
+    this.updateHiddenColumnsSwitch();
+    this.filterBar.setQuickTags(this.getKnownValues("Tags"));
+
     if (this.mobileQuery.matches) {
-      // touch devices: no HTML5 drag and drop - cards are moved via the editor
+      // mouse: drag and drop within the column and (via the column tabs / the screen edges) into other columns;
+      // touch: cards are moved via the editor
       this.boardElement.classList.add("mobile");
       renderMobileBoard(this.boardElement, this.cards, this.currentView, {
         onViewChanged: () => this.render(),
-        onCardDropped: null,
+        onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
         onCardOpened: (card) => this.editCard(card),
-        onTagClicked: (tag) => this.filterBar.addTagFilter(tag)
+        onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
+        onCreateCard: isReadOnly ? undefined : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop)
       }, this.mobileColumnIndex, (index) => {
         this.mobileColumnIndex = index;
       });
@@ -672,8 +861,175 @@ class BoardApp {
       onCardOpened: (card) => this.editCard(card),
       onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
       onTitleChanged: isReadOnly ? undefined : (card, title) => this.updateCard(card, { Title: title }),
-      onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly)
+      onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly),
+      getColumnMenuItems: isReadOnly ? undefined : (node) => this.getRoutingColumnMenuItems(node),
+      onCreateCard: isReadOnly ? undefined : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
+      onAddColumn: this.isRoutingColumnView(isReadOnly) ? () => this.addRoutingColumn() : undefined
     });
+  }
+
+  /** The 'show hidden columns' switch is only offered if columns of the current view are hidden. */
+  private updateHiddenColumnsSwitch(): void {
+    const view = this.currentView;
+    const hiddenCount = countHiddenColumns(this.cards, view);
+    this.showHiddenField.hidden = hiddenCount === 0 && !view.showHiddenColumns;
+    this.showHiddenSwitch.checked = view.showHiddenColumns;
+    const onText = this.showHiddenField.querySelector(".switch-on");
+    if (onText !== null) {
+      onText.textContent = "Show hidden columns (" + hiddenCount + ")";
+    }
+  }
+
+  /** The '+' button right of the last column is offered when the (first level) columns are the board columns. */
+  private isRoutingColumnView(isReadOnly: boolean): boolean {
+    if (isReadOnly) {
+      return false;
+    }
+    return this.currentView.columns === toFieldDimension(BoardRoutingFieldName);
+  }
+
+  private addRoutingColumn(): void {
+    const boardId = this.currentBoardId;
+    const routingKey = window.prompt("Name of the new board column", "");
+    if (routingKey !== null && routingKey.trim().length > 0) {
+      this.runRoutingKeyAction(() => addRoutingKey(boardId, routingKey.trim()), "Board column added.");
+    }
+  }
+
+  /**
+   * Asks for the title and creates a new card. The assignments (e.g. of the column) are applied to the new card,
+   * so it appears within the column it was created in - above ('atTop') or below the given cards of that column.
+   */
+  private async createCard(assignments: Assignment[], zoneCards: WorkItem[], atTop: boolean): Promise<void> {
+    const board = this.currentBoard;
+    if (board === undefined || board.isReadOnly) {
+      return;
+    }
+
+    try {
+      // the card is prefilled with the values of the column it is created in
+      const pending = {
+        origin: "",
+        originRelatedId: "",
+        title: "",
+        concernArea: "/",
+        progressState: "New",
+        manualReorderedPriority: 0,
+        assignedTo: "",
+        tags: []
+      } as unknown as WorkItem;
+      const fieldChanges: Record<string, unknown> = {};
+      for (const assignment of assignments) {
+        if (assignment.dimension !== "workItemType") {
+          applyAssignment(pending, assignment, board, fieldChanges);
+        }
+      }
+
+      const values = await openCardEditor(pending, {
+        readOnly: false,
+        states: this.getKnownValues("ProgressState"),
+        areas: this.getKnownValues("ConcernArea"),
+        assignees: this.getKnownValues("AssignedTo"),
+        tags: this.getKnownValues("Tags"),
+        fields: getPromotedFields(),
+        isNew: true
+      });
+      if (values === null) {
+        return;
+      }
+
+      const newCard: Record<string, unknown> = {
+        concernArea: pending.concernArea,
+        progressState: pending.progressState,
+        assignedTo: pending.assignedTo,
+        tags: pending.tags,
+        manualReorderedPriority: this.getNewCardPriority(zoneCards, atTop)
+      };
+      for (const fieldName of Object.keys(fieldChanges)) {
+        newCard[fieldName] = fieldChanges[fieldName];
+      }
+      for (const fieldName of Object.keys(values)) {
+        newCard[toWireFieldName(fieldName)] = values[fieldName];
+      }
+
+      this.setStatus("Saving...");
+      const key = await addCard(this.currentBoardId, newCard as Partial<WorkItem>);
+      if (key === null) {
+        throw new Error("The card could not be created.");
+      }
+      await this.loadCards();
+      this.setStatus("Card created: " + key.origin + " #" + key.originRelatedId);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /**
+   * Priority of a new card: above the first or below the last card of the column (the board sorts by priority DESC).
+   * Without any cards in the column the card is placed above all loaded cards.
+   */
+  private getNewCardPriority(zoneCards: WorkItem[], atTop: boolean): number {
+    if (zoneCards.length === 0) {
+      return this.getTopPriority();
+    }
+    if (atTop) {
+      return (Number(zoneCards[0].manualReorderedPriority) || 0) + priorityStep;
+    }
+    return (Number(zoneCards[zoneCards.length - 1].manualReorderedPriority) || 0) - priorityStep;
+  }
+
+  /** A priority above all loaded cards (new cards appear on top). */
+  private getTopPriority(): number {
+    let top = 0;
+    for (const card of this.cards) {
+      const priority = Number(card.manualReorderedPriority) || 0;
+      if (priority > top) {
+        top = priority;
+      }
+    }
+    return top + priorityStep;
+  }
+
+  /**
+   * Context menu entries of the board columns (field 'Board.RoutingKey', stored by the board itself):
+   * rename a column, remove an empty column (adding is done by the '+' button right of the last column).
+   */
+  private getRoutingColumnMenuItems(node: ColumnNode): ContextMenuItem[] {
+    if (node.dimension !== toFieldDimension(BoardRoutingFieldName)) {
+      return [];
+    }
+    const boardId = this.currentBoardId;
+    const isRealColumn = node.value !== EmptyFieldLabel;
+    return [
+      {
+        label: "Rename board column...",
+        disabled: !isRealColumn,
+        onClick: () => {
+          const routingKey = window.prompt("New name of the board column '" + node.value + "'", node.value);
+          if (routingKey !== null && routingKey.trim().length > 0) {
+            this.runRoutingKeyAction(() => renameRoutingKey(boardId, node.value, routingKey.trim()), "Board column renamed.");
+          }
+        }
+      },
+      {
+        label: "Remove board column",
+        disabled: !isRealColumn || node.cards.length > 0,
+        onClick: () => {
+          this.runRoutingKeyAction(() => removeRoutingKey(boardId, node.value), "Board column removed.");
+        }
+      }
+    ];
+  }
+
+  private async runRoutingKeyAction(action: () => Promise<unknown>, successText: string): Promise<void> {
+    try {
+      this.setStatus("Saving...");
+      await action();
+      await this.loadBoards(this.currentBoardId);
+      this.setStatus(successText);
+    } catch (error) {
+      this.reportError(error);
+    }
   }
 
   /**

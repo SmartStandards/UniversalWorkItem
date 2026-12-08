@@ -64,6 +64,8 @@ export class FilterBar {
   private readonly addButton = createFunnelButton("filter-add", "Add a field filter", () => this.toggleAddForm());
   private readonly clearButton = createButton("Clear", "filter-clear", "Remove all filters", () => this.setChips([], true));
   private readonly addForm = createElement<HTMLElement>("div", "filter-add-form");
+  private readonly quickTagContainer = createElement<HTMLElement>("div", "filter-quick-tags");
+  private quickTags: string[] = [];
 
   constructor(onChanged: (chips: FilterChip[]) => void) {
     this.onChanged = onChanged;
@@ -87,6 +89,7 @@ export class FilterBar {
     this.element.appendChild(this.chipContainer);
     this.element.appendChild(this.searchInput);
     this.element.appendChild(this.addButton);
+    this.element.appendChild(this.quickTagContainer);
     this.element.appendChild(this.clearButton);
     this.element.appendChild(this.addForm);
 
@@ -119,13 +122,48 @@ export class FilterBar {
   }
 
   /**
+   * Sets the known tags which are offered as quick filter buttons (one click = 'Tag contains <tag>').
+   */
+  public setQuickTags(tags: string[]): void {
+    this.quickTags = tags.slice();
+    this.renderQuickTags();
+  }
+
+  private hasTagFilter(tag: string): boolean {
+    return this.chips.some((chip) => {
+      return chip.kind === "field" && chip.fieldName === "Tags" && chip.operator === "in" && chip.text.toLowerCase() === tag.toLowerCase();
+    });
+  }
+
+  private renderQuickTags(): void {
+    this.quickTagContainer.replaceChildren();
+    for (const tag of this.quickTags) {
+      const isActive = this.hasTagFilter(tag);
+      const button = createButton(
+        tag,
+        isActive ? "filter-quick-tag active" : "filter-quick-tag",
+        isActive ? "A filter for the tag '" + tag + "' exists already" : "Filter by the tag '" + tag + "'",
+        () => this.addTagFilter(tag)
+      );
+      button.disabled = isActive;
+      this.quickTagContainer.appendChild(button);
+    }
+    this.quickTagContainer.hidden = this.quickTags.length === 0;
+    // up to 8 tags in one row, then 2 rows, at most 3 rows - further tags run out to the right
+    let rows = 1;
+    if (this.quickTags.length > 16) {
+      rows = 3;
+    } else if (this.quickTags.length > 8) {
+      rows = 2;
+    }
+    this.quickTagContainer.style.setProperty("--quick-tag-rows", String(rows));
+  }
+
+  /**
    * Adds an AND condition 'Tag contains <tag>' (e.g. after a click on a tag of a card); duplicates are ignored.
    */
   public addTagFilter(tag: string): void {
-    const alreadyExists = this.chips.some((chip) => {
-      return chip.kind === "field" && chip.fieldName === "Tags" && chip.operator === "in" && chip.text.toLowerCase() === tag.toLowerCase();
-    });
-    if (alreadyExists) {
+    if (this.hasTagFilter(tag)) {
       return;
     }
     this.addChip({
@@ -175,6 +213,7 @@ export class FilterBar {
   }
 
   private render(): void {
+    this.renderQuickTags();
     this.chipContainer.replaceChildren();
 
     this.chips.forEach((chip, index) => {

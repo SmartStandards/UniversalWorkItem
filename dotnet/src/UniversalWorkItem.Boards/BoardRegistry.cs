@@ -41,6 +41,19 @@ namespace Collaboration.WorkTracking.Boards {
       IBoardFieldSchemaProvider fieldSchemaProvider, IBoardCatalogProvider catalogProvider
     ) {
 
+      this.Register(boardId, title, isReadOnly, repository, fieldSchemaProvider, catalogProvider, string.Empty, string.Empty);
+
+    }
+
+    /// <summary>
+    /// Registers (or replaces) the board with the given id including its appearance within the board navigation
+    /// (icon name and background color of the icon, both optional = UI defaults).
+    /// </summary>
+    public void Register(
+      string boardId, string title, bool isReadOnly, IWorkItemRepository repository,
+      IBoardFieldSchemaProvider fieldSchemaProvider, IBoardCatalogProvider catalogProvider, string iconName, string color
+    ) {
+
       if (string.IsNullOrWhiteSpace(boardId)) {
         throw new ArgumentException("The board id must not be empty.", nameof(boardId));
       }
@@ -50,6 +63,8 @@ namespace Collaboration.WorkTracking.Boards {
       }
 
       BoardRegistration registration = new BoardRegistration(boardId, title, isReadOnly, repository, fieldSchemaProvider, catalogProvider);
+      registration.IconName = iconName;
+      registration.Color = color;
       BoardRegistration replaced = null;
 
       lock (_Boards) {
@@ -142,6 +157,42 @@ namespace Collaboration.WorkTracking.Boards {
     private readonly IWorkItemRepository _Repository;
     private readonly IBoardFieldSchemaProvider _FieldSchemaProvider;
     private readonly IBoardCatalogProvider _CatalogProvider;
+    private string _IconName = string.Empty;
+    private string _Color = string.Empty;
+
+    /// <summary>
+    /// The name of the icon of the board within the board navigation (empty = UI default).
+    /// </summary>
+    public string IconName {
+      get {
+        return _IconName;
+      }
+      set {
+
+        if (value == null) {
+          value = string.Empty;
+        }
+
+        _IconName = value;
+      }
+    }
+
+    /// <summary>
+    /// The background color behind the (white) icon, e.g. '#2563eb' (empty = UI default).
+    /// </summary>
+    public string Color {
+      get {
+        return _Color;
+      }
+      set {
+
+        if (value == null) {
+          value = string.Empty;
+        }
+
+        _Color = value;
+      }
+    }
 
     public BoardRegistration(string boardId, string title, bool isReadOnly, IWorkItemRepository repository)
       : this(boardId, title, isReadOnly, repository, null, null) {

@@ -108,6 +108,36 @@
 	async function getBoards() {
 		return await invokeUjmw(managementServiceUrl, "GetBoards", {}) || [];
 	}
+	/** The virtual board field whose values (board columns) are stored by the board itself (BoardMetadataStore). */
+	var BoardRoutingFieldName = "Board.RoutingKey";
+	/**
+	* IBoardManagementService.AddRoutingKey(): adds an (empty) board column. Returns false if it already exists.
+	*/
+	async function addRoutingKey(boardId, routingKey) {
+		return await invokeUjmw(managementServiceUrl, "AddRoutingKey", {
+			boardId,
+			routingKey
+		}) === true;
+	}
+	/**
+	* IBoardManagementService.RemoveRoutingKey(): removes the placeholder of a board column (it disappears once it is empty).
+	*/
+	async function removeRoutingKey(boardId, routingKey) {
+		return await invokeUjmw(managementServiceUrl, "RemoveRoutingKey", {
+			boardId,
+			routingKey
+		}) === true;
+	}
+	/**
+	* IBoardManagementService.RenameRoutingKey(): renames a board column (including the assignments of its cards).
+	*/
+	async function renameRoutingKey(boardId, oldRoutingKey, newRoutingKey) {
+		return await invokeUjmw(managementServiceUrl, "RenameRoutingKey", {
+			boardId,
+			oldRoutingKey,
+			newRoutingKey
+		}) || 0;
+	}
 	/**
 	* IWorkItemRepository.GetEntities() of the given board: the newest (or oldest) 'limit' cards by creation date.
 	* The board itself orders the cards by the global priority. The filter is evaluated by the connector
@@ -129,6 +159,13 @@
 			limit,
 			skip: 0
 		}) || [];
+	}
+	/**
+	* IWorkItemRepository.TryAddEntity() of the given board. The connector assigns the key of the new card.
+	* Returns the key of the new card (null, if the card could not be added).
+	*/
+	async function addCard(boardId, card) {
+		return await invokeUjmw(getWorkItemServiceUrl(boardId), "TryAddEntity", { entity: card });
 	}
 	/**
 	* IWorkItemRepository.TryUpdateEntityFields() of the given board.
@@ -197,6 +234,12 @@
 	var FieldDimensionPrefix = "field:";
 	/** Label of the column/group of cards which have no value in a field dimension. */
 	var EmptyFieldLabel = "(empty)";
+	/**
+	* The key of a hidden column: per dimension (field) and value - independent of the position within the column tree.
+	*/
+	function getHiddenColumnKey(dimension, value) {
+		return dimension + "=" + value;
+	}
 	var DimensionLabels = {
 		none: "(none)",
 		status: "Status",
@@ -309,7 +352,9 @@
 			collapsedGroups: /* @__PURE__ */ new Set(),
 			columnOrders: {},
 			cardLimit: DefaultCardLimit,
-			newestFirst: true
+			newestFirst: true,
+			hiddenColumns: /* @__PURE__ */ new Set(),
+			showHiddenColumns: false
 		};
 	}
 	/**
@@ -354,7 +399,9 @@
 				toggledSplits: Array.from(view.toggledSplits),
 				expandedAreas: Array.from(view.expandedAreas),
 				collapsedGroups: Array.from(view.collapsedGroups),
-				columnOrders: view.columnOrders
+				columnOrders: view.columnOrders,
+				hiddenColumns: Array.from(view.hiddenColumns),
+				showHiddenColumns: view.showHiddenColumns
 			};
 			window.localStorage.setItem(viewStorageKeyPrefix + boardId, JSON.stringify(stored));
 		} catch (error) {
@@ -385,6 +432,8 @@
 			view.toggledSplits = readSet(stored["toggledSplits"]);
 			view.expandedAreas = readSet(stored["expandedAreas"]);
 			view.collapsedGroups = readSet(stored["collapsedGroups"]);
+			view.hiddenColumns = readSet(stored["hiddenColumns"]);
+			view.showHiddenColumns = stored["showHiddenColumns"] === true;
 			const orders = stored["columnOrders"];
 			if (orders !== null && typeof orders === "object" && !Array.isArray(orders)) {
 				for (const [dimension, values] of Object.entries(orders)) if (Array.isArray(values)) view.columnOrders[migrateDimension(dimension, version)] = values.filter((entry) => typeof entry === "string");
@@ -764,7 +813,8 @@
 			siblingValues: null,
 			collapsed: view.collapsedColumns.has(key),
 			merged: null,
-			areaExpanded: null
+			areaExpanded: null,
+			hidden: view.hiddenColumns.has(getHiddenColumnKey(assignment.dimension, assignment.value))
 		};
 		if (node.collapsed) return node;
 		if (buildSubAreas !== null) {
@@ -850,10 +900,46 @@
 	function buildColumnTree(cards, view) {
 		const dimensions = [view.columns];
 		if (view.secondLevel !== "none" && view.secondLevel !== view.columns) dimensions.push(view.secondLevel);
-		return buildLevel({
+		const nodes = buildLevel({
 			dimensions,
 			view
 		}, 0, null, cards, 0);
+		if (view.showHiddenColumns) return nodes;
+		return removeHiddenNodes(nodes);
+	}
+	/**
+	* Removes the permanently hidden columns (a parent whose children are all hidden disappears as well).
+	*/
+	function removeHiddenNodes(nodes) {
+		const result = [];
+		for (const node of nodes) {
+			if (node.hidden) continue;
+			if (node.children.length > 0) {
+				node.children = removeHiddenNodes(node.children);
+				if (node.children.length === 0) continue;
+			}
+			result.push(node);
+		}
+		return result;
+	}
+	/**
+	* Counts the permanently hidden columns within the (unfiltered) tree of the view.
+	*/
+	function countHiddenColumns(cards, view) {
+		const dimensions = [view.columns];
+		if (view.secondLevel !== "none" && view.secondLevel !== view.columns) dimensions.push(view.secondLevel);
+		const count = (nodes) => {
+			let total = 0;
+			for (const node of nodes) {
+				if (node.hidden) total++;
+				total += count(node.children);
+			}
+			return total;
+		};
+		return count(buildLevel({
+			dimensions,
+			view
+		}, 0, null, cards, 0));
 	}
 	function collectLeaves(nodes, result) {
 		for (const node of nodes) if (node.children.length === 0) result.push(node);
@@ -991,7 +1077,11 @@
 		if (cardElements.length > 0) {
 			const lastCard = cardElements[cardElements.length - 1];
 			if (lastCard.nextSibling !== dropIndicator) lastCard.after(dropIndicator);
-		} else if (dropIndicator.parentElement !== container) container.appendChild(dropIndicator);
+		} else if (dropIndicator.parentElement !== container) {
+			const bottomStrip = container.querySelector(":scope > .new-card-strip.bottom");
+			if (bottomStrip !== null) container.insertBefore(dropIndicator, bottomStrip);
+			else container.appendChild(dropIndicator);
+		}
 		return index;
 	}
 	/**
@@ -1172,11 +1262,50 @@
 	function appendCards(container, cards, callbacks) {
 		for (const card of cards) container.appendChild(createCard(card, callbacks));
 	}
+	/**
+	* Surrounds the content of a column cell with the 'new card' strips (top and bottom); does nothing for read-only boards.
+	* An empty column only gets one strip (top and bottom would be the same position).
+	*/
+	function addNewCardStrips(cell, assignments, zoneCards, callbacks) {
+		const onCreateCard = callbacks.onCreateCard;
+		if (onCreateCard === void 0) return;
+		if (zoneCards.length === 0) {
+			cell.prepend(createNewCardStrip("single", () => onCreateCard(assignments, zoneCards, true)));
+			return;
+		}
+		cell.prepend(createNewCardStrip("top", () => onCreateCard(assignments, zoneCards, true)));
+		cell.appendChild(createNewCardStrip("bottom", () => onCreateCard(assignments, zoneCards, false)));
+	}
+	function createNewCardStrip(position, onClick) {
+		const strip = createElement$2("button", "new-card-strip " + position, "+ New card");
+		strip.type = "button";
+		if (position === "top") strip.title = "Create a new card at the top of this column";
+		else if (position === "bottom") strip.title = "Create a new card at the bottom of this column";
+		else strip.title = "Create a new card in this column";
+		strip.addEventListener("click", (event) => {
+			event.stopPropagation();
+			onClick();
+		});
+		return strip;
+	}
 	function createCell(leaf, column, row) {
 		const cell = createElement$2("div", leaf.collapsed ? "cell collapsed" : "cell");
+		if (isHiddenLeaf(leaf)) cell.classList.add("hidden-column");
 		cell.style.gridColumn = String(column);
 		cell.style.gridRow = String(row);
 		return cell;
+	}
+	/** True, if the leaf (or one of its parents) is a permanently hidden column (only rendered with 'show hidden columns'). */
+	function isHiddenLeaf(leaf) {
+		return leaf.hidden || hiddenAncestorKeys.has(leaf.key);
+	}
+	/** Keys of the leaves below a hidden parent column (filled while rendering the headers). */
+	var hiddenAncestorKeys = /* @__PURE__ */ new Set();
+	function markHiddenDescendants(node) {
+		for (const child of node.children) {
+			hiddenAncestorKeys.add(child.key);
+			markHiddenDescendants(child);
+		}
 	}
 	function renderWithinColumnGroups(cell, leaf, view, callbacks) {
 		for (const group of getDistinctValues(leaf.cards, view.groupBy)) {
@@ -1211,6 +1340,8 @@
 		const stateKey = getStateColorKey(node.dimension, node.value);
 		if (stateKey !== null) header.classList.add("state-header-" + stateKey);
 		if (node.collapsed) header.classList.add("collapsed");
+		if (node.hidden || hiddenAncestorKeys.has(node.key)) header.classList.add("hidden-column");
+		if (node.hidden) markHiddenDescendants(node);
 		let rowSpan = 1;
 		if (node.children.length === 0) rowSpan = maxDepth - node.depth;
 		header.style.gridColumn = column + " / span " + countLeaves(node);
@@ -1228,25 +1359,39 @@
 		});
 		header.appendChild(title);
 		const siblings = node.siblingValues;
-		if (siblings !== null && siblings.length > 1) header.addEventListener("contextmenu", (event) => {
+		const isReorderable = siblings !== null && siblings.length > 1;
+		header.addEventListener("contextmenu", (event) => {
+			const items = [];
+			if (siblings !== null && isReorderable) {
+				const index = siblings.indexOf(node.value);
+				items.push({
+					label: "Move column to the left",
+					disabled: index <= 0,
+					onClick: () => {
+						moveColumn(view, node.dimension, siblings, node.value, -1);
+						callbacks.onViewChanged();
+					}
+				}, {
+					label: "Move column to the right",
+					disabled: index < 0 || index >= siblings.length - 1,
+					onClick: () => {
+						moveColumn(view, node.dimension, siblings, node.value, 1);
+						callbacks.onViewChanged();
+					}
+				});
+			}
+			items.push({
+				label: "Hide column",
+				checked: node.hidden,
+				onClick: () => {
+					toggle(view.hiddenColumns, getHiddenColumnKey(node.dimension, node.value));
+					callbacks.onViewChanged();
+				}
+			});
+			if (callbacks.getColumnMenuItems !== void 0) for (const item of callbacks.getColumnMenuItems(node)) items.push(item);
 			event.preventDefault();
 			event.stopPropagation();
-			const index = siblings.indexOf(node.value);
-			showContextMenu(event.clientX, event.clientY, () => [{
-				label: "Move column to the left",
-				disabled: index <= 0,
-				onClick: () => {
-					moveColumn(view, node.dimension, siblings, node.value, -1);
-					callbacks.onViewChanged();
-				}
-			}, {
-				label: "Move column to the right",
-				disabled: index < 0 || index >= siblings.length - 1,
-				onClick: () => {
-					moveColumn(view, node.dimension, siblings, node.value, 1);
-					callbacks.onViewChanged();
-				}
-			}]);
+			showContextMenu(event.clientX, event.clientY, () => items);
 		});
 		if (node.areaExpanded !== null) {
 			let drillTitle = "Show the sub-areas of '" + node.label + "' as separate columns";
@@ -1291,60 +1436,91 @@
 		headerBackdrop.style.gridColumn = "1 / -1";
 		headerBackdrop.style.gridRow = "1 / span " + maxDepth;
 		grid.appendChild(headerBackdrop);
+		hiddenAncestorKeys.clear();
 		appendHeaders(grid, columns, 1, maxDepth, view, callbacks);
-		let row = maxDepth + 1;
-		if (view.groupBy !== "none" && view.groupingMode === "crossColumn") for (const group of getDistinctValues(sortedCards, view.groupBy)) {
-			const groupKey = "cross|" + view.groupBy + "|" + group;
-			const groupCards = sortedCards.filter((card) => getDimensionValue(card, view.groupBy) === group);
-			const groupAssignment = createGroupAssignment(view.groupBy, group);
-			const collapsed = view.collapsedGroups.has(groupKey);
-			const groupHeader = createElement$2("div", collapsed ? "group-header cross collapsed" : "group-header cross");
-			const groupStateKey = getStateColorKey(view.groupBy, group);
-			if (groupStateKey !== null) groupHeader.classList.add("state-header-" + groupStateKey);
-			groupHeader.appendChild(createElement$2("span", "group-chevron", collapsed ? "▸" : "▾"));
-			groupHeader.appendChild(createElement$2("span", "group-title", formatDimensionValue(view.groupBy, group)));
-			groupHeader.appendChild(createElement$2("span", "count-pill", String(groupCards.length)));
-			groupHeader.style.gridColumn = "1 / -1";
-			groupHeader.style.gridRow = String(row);
-			groupHeader.addEventListener("click", () => {
-				toggle(view.collapsedGroups, groupKey);
-				callbacks.onViewChanged();
-			});
-			makeDropZone(groupHeader, groupHeader, {
-				assignments: [groupAssignment],
-				cards: null
-			}, callbacks);
-			grid.appendChild(groupHeader);
-			row++;
-			if (!collapsed) {
-				leaves.forEach((leaf, index) => {
-					const cell = createCell(leaf, index + 1, row);
-					const cellCards = leaf.cards.filter((card) => getDimensionValue(card, view.groupBy) === group);
-					if (leaf.collapsed) cell.appendChild(createElement$2("div", cellCards.length > 0 ? "collapsed-count" : "collapsed-count empty", String(cellCards.length)));
-					else appendCards(cell, cellCards, callbacks);
-					makeDropZone(cell, cell, {
-						assignments: leaf.assignments.concat([groupAssignment]),
-						cards: leaf.collapsed ? null : cellCards
-					}, callbacks);
-					grid.appendChild(cell);
-				});
-				row++;
-			}
+		const onAddColumn = callbacks.onAddColumn;
+		if (onAddColumn !== void 0) {
+			grid.style.gridTemplateColumns += " auto";
+			const addColumnButton = createElement$2("button", "add-column-button", "+");
+			addColumnButton.type = "button";
+			addColumnButton.title = "Add a board column";
+			addColumnButton.style.gridColumn = String(leaves.length + 1);
+			addColumnButton.style.gridRow = "1 / span " + maxDepth;
+			addColumnButton.addEventListener("click", () => onAddColumn());
+			grid.appendChild(addColumnButton);
 		}
-		else leaves.forEach((leaf, index) => {
-			const cell = createCell(leaf, index + 1, row);
-			const grouped = view.groupBy !== "none";
-			if (leaf.collapsed) {
-				cell.appendChild(createElement$2("div", "collapsed-count", String(leaf.cards.length)));
-				cell.appendChild(createElement$2("div", "collapsed-label", leaf.path));
-			} else if (grouped) renderWithinColumnGroups(cell, leaf, view, callbacks);
-			else appendCards(cell, leaf.cards, callbacks);
-			makeDropZone(cell, cell, {
-				assignments: leaf.assignments,
-				cards: leaf.collapsed || grouped ? null : leaf.cards
-			}, callbacks);
-			grid.appendChild(cell);
-		});
+		let row = maxDepth + 1;
+		if (view.groupBy !== "none" && view.groupingMode === "crossColumn") {
+			for (const group of getDistinctValues(sortedCards, view.groupBy)) {
+				const groupKey = "cross|" + view.groupBy + "|" + group;
+				const groupCards = sortedCards.filter((card) => getDimensionValue(card, view.groupBy) === group);
+				const groupAssignment = createGroupAssignment(view.groupBy, group);
+				const collapsed = view.collapsedGroups.has(groupKey);
+				const groupHeader = createElement$2("div", collapsed ? "group-header cross collapsed" : "group-header cross");
+				const groupStateKey = getStateColorKey(view.groupBy, group);
+				if (groupStateKey !== null) groupHeader.classList.add("state-header-" + groupStateKey);
+				groupHeader.appendChild(createElement$2("span", "group-chevron", collapsed ? "▸" : "▾"));
+				groupHeader.appendChild(createElement$2("span", "group-title", formatDimensionValue(view.groupBy, group)));
+				groupHeader.appendChild(createElement$2("span", "count-pill", String(groupCards.length)));
+				groupHeader.style.gridColumn = "1 / -1";
+				groupHeader.style.gridRow = String(row);
+				groupHeader.addEventListener("click", () => {
+					toggle(view.collapsedGroups, groupKey);
+					callbacks.onViewChanged();
+				});
+				makeDropZone(groupHeader, groupHeader, {
+					assignments: [groupAssignment],
+					cards: null
+				}, callbacks);
+				grid.appendChild(groupHeader);
+				row++;
+				if (!collapsed) {
+					leaves.forEach((leaf, index) => {
+						const cell = createCell(leaf, index + 1, row);
+						const cellCards = leaf.cards.filter((card) => getDimensionValue(card, view.groupBy) === group);
+						if (leaf.collapsed) cell.appendChild(createElement$2("div", cellCards.length > 0 ? "collapsed-count" : "collapsed-count empty", String(cellCards.length)));
+						else {
+							appendCards(cell, cellCards, callbacks);
+							addNewCardStrips(cell, leaf.assignments.concat([groupAssignment]), cellCards, callbacks);
+						}
+						makeDropZone(cell, cell, {
+							assignments: leaf.assignments.concat([groupAssignment]),
+							cards: leaf.collapsed ? null : cellCards
+						}, callbacks);
+						grid.appendChild(cell);
+					});
+					row++;
+				}
+			}
+			leaves.forEach((leaf, index) => {
+				const filler = createCell(leaf, index + 1, row);
+				filler.classList.add("filler");
+				grid.appendChild(filler);
+			});
+			row++;
+		} else {
+			leaves.forEach((leaf, index) => {
+				const cell = createCell(leaf, index + 1, row);
+				const grouped = view.groupBy !== "none";
+				if (leaf.collapsed) {
+					cell.appendChild(createElement$2("div", "collapsed-count", String(leaf.cards.length)));
+					cell.appendChild(createElement$2("div", "collapsed-label", leaf.path));
+				} else if (grouped) {
+					renderWithinColumnGroups(cell, leaf, view, callbacks);
+					addNewCardStrips(cell, leaf.assignments, leaf.cards, callbacks);
+				} else {
+					appendCards(cell, leaf.cards, callbacks);
+					addNewCardStrips(cell, leaf.assignments, leaf.cards, callbacks);
+				}
+				makeDropZone(cell, cell, {
+					assignments: leaf.assignments,
+					cards: leaf.collapsed || grouped ? null : leaf.cards
+				}, callbacks);
+				grid.appendChild(cell);
+			});
+			row++;
+		}
+		grid.style.gridTemplateRows = "repeat(" + (row - 2) + ", auto) 1fr";
 		host.replaceChildren(grid);
 	}
 	/**
@@ -1381,12 +1557,67 @@
 			header.appendChild(createElement$2("span", "count-pill", String(leaf.cards.length)));
 			page.appendChild(header);
 			const cell = createElement$2("div", "cell mobile-cell");
-			if (view.groupBy !== "none") renderWithinColumnGroups(cell, leaf, view, callbacks);
+			const grouped = view.groupBy !== "none";
+			if (grouped) renderWithinColumnGroups(cell, leaf, view, callbacks);
 			else appendCards(cell, leaf.cards, callbacks);
 			if (leaf.cards.length === 0) cell.appendChild(createElement$2("div", "mobile-empty", "No cards"));
+			addNewCardStrips(cell, leaf.assignments, leaf.cards, callbacks);
+			makeDropZone(cell, cell, {
+				assignments: leaf.assignments,
+				cards: grouped ? null : leaf.cards
+			}, callbacks);
 			page.appendChild(cell);
 			pages.appendChild(page);
+			makeDropZone(tab, tab, {
+				assignments: leaf.assignments,
+				cards: null
+			}, callbacks);
 		});
+		let edgeTimer = 0;
+		let edgeDirection = 0;
+		const clearEdgeTimer = () => {
+			if (edgeTimer !== 0) window.clearTimeout(edgeTimer);
+			edgeTimer = 0;
+			edgeDirection = 0;
+		};
+		pages.addEventListener("dragover", (event) => {
+			if (draggedCard === null || pages.clientWidth === 0) return;
+			const rect = pages.getBoundingClientRect();
+			let direction = 0;
+			if (event.clientX < rect.left + mobileEdgeWidth) direction = -1;
+			else if (event.clientX > rect.right - mobileEdgeWidth) direction = 1;
+			pages.classList.toggle("edge-left", direction === -1);
+			pages.classList.toggle("edge-right", direction === 1);
+			if (direction === edgeDirection) return;
+			clearEdgeTimer();
+			if (direction === 0) return;
+			edgeDirection = direction;
+			edgeTimer = window.setTimeout(() => {
+				edgeTimer = 0;
+				edgeDirection = 0;
+				const target = Math.round(pages.scrollLeft / pages.clientWidth) + direction;
+				if (target >= 0 && target < leaves.length) pages.scrollTo({
+					left: target * pages.clientWidth,
+					behavior: "smooth"
+				});
+			}, mobileEdgeDelay);
+		}, true);
+		const endEdgeScrolling = () => {
+			clearEdgeTimer();
+			pages.classList.remove("edge-left", "edge-right");
+		};
+		pages.addEventListener("drop", endEdgeScrolling, true);
+		pages.addEventListener("dragend", endEdgeScrolling, true);
+		pages.addEventListener("dragleave", (event) => {
+			const related = event.relatedTarget;
+			if (related === null || !pages.contains(related)) endEdgeScrolling();
+		});
+		const scrollIndicator = createMobileScrollIndicator(() => {
+			const page = pages.children[Math.round(pages.scrollLeft / Math.max(1, pages.clientWidth))];
+			if (page === void 0) return null;
+			return page;
+		});
+		for (const page of Array.from(pages.children)) page.addEventListener("scroll", () => scrollIndicator.update(), { passive: true });
 		let currentIndex = pageIndex;
 		const markActiveTab = (index) => {
 			tabElements.forEach((tab, tabIndex) => tab.classList.toggle("active", tabIndex === index));
@@ -1403,14 +1634,109 @@
 				currentIndex = index;
 				markActiveTab(index);
 				onActiveIndexChanged(index);
+				scrollIndicator.update();
 			}
 		}, { passive: true });
+		const pageArea = createElement$2("div", "mobile-page-area");
+		pageArea.appendChild(pages);
+		pageArea.appendChild(scrollIndicator.element);
+		container.appendChild(pageArea);
 		container.appendChild(tabs);
-		container.appendChild(pages);
 		host.replaceChildren(container);
 		pages.scrollLeft = pageIndex * pages.clientWidth;
 		markActiveTab(pageIndex);
+		scrollIndicator.update();
 		return leaves.length;
+	}
+	var mobileEdgeWidth = 36;
+	var mobileEdgeDelay = 600;
+	var mobileIndicatorIdleDelay = 2500;
+	/**
+	* Thin vertical scroll indicator (right edge). Touching it expands it to a bar with a 'to top' and a
+	* 'to bottom' button; dragging along the track scrolls the current column proportionally.
+	*/
+	function createMobileScrollIndicator(getScroller) {
+		const element = createElement$2("div", "mobile-scroll");
+		const topButton = createElement$2("button", "mobile-scroll-button", "▲");
+		const track = createElement$2("div", "mobile-scroll-track");
+		const thumb = createElement$2("div", "mobile-scroll-thumb");
+		const bottomButton = createElement$2("button", "mobile-scroll-button", "▼");
+		topButton.type = "button";
+		bottomButton.type = "button";
+		topButton.title = "To the top of the column";
+		bottomButton.title = "To the bottom of the column";
+		track.appendChild(thumb);
+		element.appendChild(topButton);
+		element.appendChild(track);
+		element.appendChild(bottomButton);
+		let idleTimer = 0;
+		const collapseLater = () => {
+			if (idleTimer !== 0) window.clearTimeout(idleTimer);
+			idleTimer = window.setTimeout(() => {
+				idleTimer = 0;
+				element.classList.remove("expanded");
+			}, mobileIndicatorIdleDelay);
+		};
+		const update = () => {
+			const scroller = getScroller();
+			if (scroller === null || scroller.scrollHeight <= scroller.clientHeight + 1) {
+				element.hidden = true;
+				return;
+			}
+			element.hidden = false;
+			const visibleRatio = scroller.clientHeight / scroller.scrollHeight;
+			const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+			const position = scroller.scrollTop / maxScroll;
+			const thumbPercent = Math.max(8, visibleRatio * 100);
+			thumb.style.height = thumbPercent + "%";
+			thumb.style.top = position * (100 - thumbPercent) + "%";
+		};
+		const scrollToTrackPosition = (clientY) => {
+			const scroller = getScroller();
+			if (scroller === null) return;
+			const rect = track.getBoundingClientRect();
+			scroller.scrollTop = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height))) * (scroller.scrollHeight - scroller.clientHeight);
+		};
+		element.addEventListener("pointerdown", (event) => {
+			if (!element.classList.contains("expanded")) {
+				event.preventDefault();
+				element.classList.add("expanded");
+				collapseLater();
+				return;
+			}
+			collapseLater();
+			if (event.target === track || event.target === thumb) {
+				event.preventDefault();
+				track.setPointerCapture(event.pointerId);
+				scrollToTrackPosition(event.clientY);
+			}
+		});
+		track.addEventListener("pointermove", (event) => {
+			if (track.hasPointerCapture(event.pointerId)) {
+				scrollToTrackPosition(event.clientY);
+				collapseLater();
+			}
+		});
+		topButton.addEventListener("click", () => {
+			const scroller = getScroller();
+			if (scroller !== null && element.classList.contains("expanded")) scroller.scrollTo({
+				top: 0,
+				behavior: "smooth"
+			});
+			collapseLater();
+		});
+		bottomButton.addEventListener("click", () => {
+			const scroller = getScroller();
+			if (scroller !== null && element.classList.contains("expanded")) scroller.scrollTo({
+				top: scroller.scrollHeight,
+				behavior: "smooth"
+			});
+			collapseLater();
+		});
+		return {
+			element,
+			update
+		};
 	}
 	// src/richTextEditor.ts
 	var MimeTypes = {
@@ -2085,6 +2411,28 @@
 		}
 	}
 	/**
+	* Collects all non-empty values of a new card (PascalCase field names, typed values for promoted fields).
+	*/
+	function collectNewCardValues(controls, richTextEditor) {
+		const values = {};
+		for (const [field, control] of controls) {
+			const text = control.read();
+			if (text.trim().length === 0) continue;
+			if (field.definition !== void 0) {
+				if (field.definition.isWritable) values[field.fieldName] = parseFieldValue(field.definition, text);
+			} else if (field.kind === "tags") values[field.fieldName] = parseTags(text);
+			else values[field.fieldName] = text.trim();
+		}
+		if (richTextEditor !== null) {
+			const content = richTextEditor.getContent();
+			if (content.trim().length > 0) {
+				values["BodyContent"] = content;
+				values["BodyContentMimetype"] = richTextEditor.getMimeType();
+			}
+		}
+		return values;
+	}
+	/**
 	* Opens a modal editor for the given card.
 	* Resolves the CHANGED fields (PascalCase field names, ready for 'TryUpdateEntityFields')
 	* or null if the editor was cancelled / nothing was changed.
@@ -2101,7 +2449,9 @@
 			header.className = "editor-header";
 			const heading = document.createElement("h2");
 			heading.className = "editor-title";
-			heading.appendChild(createCardIdentity(card, "editor-identity"));
+			const isNew = options.isNew === true;
+			if (isNew) heading.textContent = "New card";
+			else heading.appendChild(createCardIdentity(card, "editor-identity"));
 			header.appendChild(heading);
 			form.appendChild(header);
 			const body = document.createElement("div");
@@ -2148,7 +2498,7 @@
 				const saveButton = document.createElement("button");
 				saveButton.type = "submit";
 				saveButton.className = "button";
-				saveButton.textContent = "Save";
+				saveButton.textContent = isNew ? "Create card" : "Save";
 				buttons.appendChild(saveButton);
 			}
 			form.appendChild(buttons);
@@ -2160,8 +2510,19 @@
 				const target = event.target;
 				if (event.key === "Enter" && target.classList.contains("editor-tag-input")) event.preventDefault();
 			});
-			form.addEventListener("submit", () => {
+			form.addEventListener("submit", (event) => {
 				if (options.readOnly) return;
+				if (isNew) {
+					const values = collectNewCardValues(controls, richTextEditor);
+					if (!values["Title"]) {
+						event.preventDefault();
+						const titleControl = controls.get(editorFields[0]);
+						if (titleControl !== void 0) titleControl.focus();
+						return;
+					}
+					result = values;
+					return;
+				}
 				const changes = {};
 				for (const [field, control] of controls) {
 					const newText = control.read();
@@ -2191,6 +2552,178 @@
 			else cancelButton.focus();
 		});
 	}
+	// src/boardIcons.ts
+	/** Cog wheel (teeth + hub). */
+	var CogPath = "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z";
+	var BoardIcons = [
+		{
+			name: "kanban",
+			label: "Board",
+			path: "M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z"
+		},
+		{
+			name: "bug",
+			label: "Bug",
+			path: "M8 8h8v8a4 4 0 0 1-8 0zM9 5l1.5 3M15 5l-1.5 3M4 12h4M16 12h4M5 18l3-2M19 18l-3-2M12 10v10"
+		},
+		{
+			name: "rocket",
+			label: "Rocket",
+			path: "M12 3c3 2 5 6 4 11h-8C7 9 9 5 12 3zM8 14l-3 4h4M16 14l3 4h-4M12 9v.5"
+		},
+		{
+			name: "code",
+			label: "Code",
+			path: "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"
+		},
+		{
+			name: "people",
+			label: "Team",
+			path: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M16 5a3 3 0 0 1 0 6M18 14c2 .8 3 3 3 6"
+		},
+		{
+			name: "star",
+			label: "Star",
+			path: "M12 3l2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z"
+		},
+		{
+			name: "flag",
+			label: "Flag",
+			path: "M5 21V4M5 4h11l-2 4 2 4H5"
+		},
+		{
+			name: "book",
+			label: "Book",
+			path: "M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 5v16M8 7h7"
+		},
+		{
+			name: "gear",
+			label: "Gear",
+			path: CogPath
+		},
+		{
+			name: "heart",
+			label: "Heart",
+			path: "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"
+		},
+		{
+			name: "home",
+			label: "Home",
+			path: "M3 11l9-7 9 7M5 10v10h14V10M10 20v-6h4v6"
+		},
+		{
+			name: "box",
+			label: "Box",
+			path: "M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10"
+		},
+		{
+			name: "lightning",
+			label: "Lightning",
+			path: "M13 2L4 14h7l-1 8 9-12h-7z"
+		},
+		{
+			name: "chat",
+			label: "Chat",
+			path: "M4 5h16v11H9l-5 4z"
+		},
+		{
+			name: "github",
+			label: "GitHub",
+			filled: true,
+			path: "M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.83 2.8 1.3 3.49 1 .1-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .32.21.7.82.58A12 12 0 0 0 12 .3"
+		},
+		{
+			name: "azuredevops",
+			label: "Azure DevOps",
+			filled: true,
+			path: "M0 8.88l2.25-2.97 8.4-3.42V.02l7.37 5.4L2.97 8.34v8.22L0 15.71zM24 4.43v14.65l-5.75 4.9-9.3-3.06v3.06l-5.98-7.42 15.06 1.8V5.42z"
+		},
+		{
+			name: "trello",
+			label: "Trello",
+			filled: true,
+			path: "M5 1h14a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H5a4 4 0 0 1-4-4V5a4 4 0 0 1 4-4zm.5 4A.5.5 0 0 0 5 5.5v12a.5.5 0 0 0 .5.5h4a.5.5 0 0 0 .5-.5v-12a.5.5 0 0 0-.5-.5zm9 0a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h4a.5.5 0 0 0 .5-.5v-7a.5.5 0 0 0-.5-.5z"
+		}
+	];
+	/** Background colors offered by the board options (any CSS color is accepted). */
+	var BoardColors = [
+		"#2563eb",
+		"#0891b2",
+		"#059669",
+		"#65a30d",
+		"#d97706",
+		"#dc2626",
+		"#db2777",
+		"#7c3aed",
+		"#475569"
+	];
+	/**
+	* Returns the icon with the given name (unknown / empty names fall back to the default icon).
+	*/
+	function getBoardIcon(name) {
+		for (const icon of BoardIcons) if (icon.name === name) return icon;
+		return BoardIcons[0];
+	}
+	/**
+	* Returns the background color of a board: the configured one or a stable color derived from the board id.
+	*/
+	function getBoardColor(color, boardId) {
+		if (color && color.trim().length > 0) return color.trim();
+		let hash = 0;
+		for (let index = 0; index < boardId.length; index++) hash = hash * 31 + boardId.charCodeAt(index) | 0;
+		return BoardColors[Math.abs(hash) % BoardColors.length];
+	}
+	/**
+	* Creates an SVG element of the given icon (stroke = currentColor).
+	*/
+	function createIconSvg(path, size = 18, filled = false) {
+		const svgNamespace = "http://www.w3.org/2000/svg";
+		const svg = document.createElementNS(svgNamespace, "svg");
+		svg.setAttribute("viewBox", "0 0 24 24");
+		svg.setAttribute("width", String(size));
+		svg.setAttribute("height", String(size));
+		svg.setAttribute("aria-hidden", "true");
+		if (filled) {
+			svg.setAttribute("fill", "currentColor");
+			svg.setAttribute("fill-rule", "evenodd");
+		} else {
+			svg.setAttribute("fill", "none");
+			svg.setAttribute("stroke", "currentColor");
+			svg.setAttribute("stroke-width", "2");
+			svg.setAttribute("stroke-linecap", "round");
+			svg.setAttribute("stroke-linejoin", "round");
+		}
+		const element = document.createElementNS(svgNamespace, "path");
+		element.setAttribute("d", path);
+		svg.appendChild(element);
+		return svg;
+	}
+	/**
+	* Creates an SVG element of the given board icon (stroked symbols or filled logos).
+	*/
+	function createBoardIconSvg(icon, size = 18) {
+		return createIconSvg(icon.path, size, icon.filled === true);
+	}
+	/**
+	* Creates the colored badge (white icon on the board color) of a board.
+	*/
+	function createBoardBadge(iconName, color, boardId) {
+		const badge = document.createElement("span");
+		badge.className = "board-badge";
+		badge.style.backgroundColor = getBoardColor(color, boardId);
+		badge.appendChild(createBoardIconSvg(getBoardIcon(iconName)));
+		return badge;
+	}
+	/** Icon paths of the UI chrome. */
+	var ChromeIcons = {
+		gear: CogPath,
+		expand: "M6 7l5 5-5 5M13 7l5 5-5 5",
+		collapse: "M18 7l-5 5 5 5M11 7l-5 5 5 5",
+		reload: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
+		sliders: "M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4",
+		eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+		plus: "M12 5v14M5 12h14"
+	};
 	// src/configurationDialog.ts
 	var connectorTypeInfos = [
 		{
@@ -2243,7 +2776,9 @@
 			promotedFieldNames: [],
 			teamName: "",
 			hiddenWorkItemClasses: [],
-			tagSemantics: []
+			tagSemantics: [],
+			iconName: "",
+			color: ""
 		};
 	}
 	function createElement$1(tagName, className, text) {
@@ -2571,6 +3106,50 @@
 					}
 				};
 				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Board properties"));
+				let selectedIcon = configuration.iconName || "kanban";
+				let selectedColor = getBoardColor(configuration.color, configuration.boardId || titleInput.value || "new");
+				const appearance = createElement$1("div", "config-appearance editor-row-wide");
+				const iconList = createElement$1("div", "config-icon-list");
+				const colorList = createElement$1("div", "config-color-list");
+				const colorInput = createTextInput(selectedColor, "color");
+				colorInput.className = "config-color-input";
+				colorInput.title = "Custom color";
+				const renderAppearance = () => {
+					iconList.replaceChildren();
+					for (const icon of BoardIcons) {
+						const button = createButton$1("", "config-icon-choice", () => {
+							selectedIcon = icon.name;
+							renderAppearance();
+						});
+						button.title = icon.label;
+						button.style.backgroundColor = selectedColor;
+						button.classList.toggle("selected", icon.name === selectedIcon);
+						button.appendChild(createBoardIconSvg(icon));
+						iconList.appendChild(button);
+					}
+					colorList.replaceChildren();
+					for (const color of BoardColors) {
+						const swatch = createButton$1("", "config-color-choice", () => {
+							selectedColor = color;
+							colorInput.value = color;
+							renderAppearance();
+						});
+						swatch.title = color;
+						swatch.style.backgroundColor = color;
+						swatch.classList.toggle("selected", color.toLowerCase() === selectedColor.toLowerCase());
+						colorList.appendChild(swatch);
+					}
+					colorList.appendChild(colorInput);
+				};
+				colorInput.addEventListener("input", () => {
+					selectedColor = colorInput.value;
+					renderAppearance();
+				});
+				appearance.appendChild(createElement$1("span", "editor-caption", "Icon and color (board navigation)"));
+				appearance.appendChild(iconList);
+				appearance.appendChild(colorList);
+				rows.push(appearance);
+				renderAppearance();
 				rows.push(createElement$1("span", "config-hint editor-row-wide", "Ticked work item types are never shown on this board (mandatory default filter)."));
 				rows.push(hiddenList);
 				const hiddenActions = createElement$1("div", "config-inline editor-row-wide");
@@ -2665,6 +3244,8 @@
 					promotedFieldNames: Array.from(promotedOriginalNames.values()),
 					teamName: info.type === "AzureDevOps" ? teamSelect.value : "",
 					hiddenWorkItemClasses: Array.from(hiddenClasses),
+					iconName: selectedIcon,
+					color: selectedColor,
 					tagSemantics: tagSemantics.filter((entry) => entry.tag.trim().length > 0).map((entry) => ({
 						tag: entry.tag.trim(),
 						semantic: entry.semantic,
@@ -3008,6 +3589,8 @@
 			this.addButton = createFunnelButton("filter-add", "Add a field filter", () => this.toggleAddForm());
 			this.clearButton = createButton("Clear", "filter-clear", "Remove all filters", () => this.setChips([], true));
 			this.addForm = createElement("div", "filter-add-form");
+			this.quickTagContainer = createElement("div", "filter-quick-tags");
+			this.quickTags = [];
 			this.onChanged = onChanged;
 			const icon = createElement("span", "filter-icon", "🔍");
 			this.searchInput.type = "search";
@@ -3024,6 +3607,7 @@
 			this.element.appendChild(this.chipContainer);
 			this.element.appendChild(this.searchInput);
 			this.element.appendChild(this.addButton);
+			this.element.appendChild(this.quickTagContainer);
 			this.element.appendChild(this.clearButton);
 			this.element.appendChild(this.addForm);
 			this.render();
@@ -3047,12 +3631,36 @@
 			return this.chips.slice();
 		}
 		/**
+		* Sets the known tags which are offered as quick filter buttons (one click = 'Tag contains <tag>').
+		*/
+		setQuickTags(tags) {
+			this.quickTags = tags.slice();
+			this.renderQuickTags();
+		}
+		hasTagFilter(tag) {
+			return this.chips.some((chip) => {
+				return chip.kind === "field" && chip.fieldName === "Tags" && chip.operator === "in" && chip.text.toLowerCase() === tag.toLowerCase();
+			});
+		}
+		renderQuickTags() {
+			this.quickTagContainer.replaceChildren();
+			for (const tag of this.quickTags) {
+				const isActive = this.hasTagFilter(tag);
+				const button = createButton(tag, isActive ? "filter-quick-tag active" : "filter-quick-tag", isActive ? "A filter for the tag '" + tag + "' exists already" : "Filter by the tag '" + tag + "'", () => this.addTagFilter(tag));
+				button.disabled = isActive;
+				this.quickTagContainer.appendChild(button);
+			}
+			this.quickTagContainer.hidden = this.quickTags.length === 0;
+			let rows = 1;
+			if (this.quickTags.length > 16) rows = 3;
+			else if (this.quickTags.length > 8) rows = 2;
+			this.quickTagContainer.style.setProperty("--quick-tag-rows", String(rows));
+		}
+		/**
 		* Adds an AND condition 'Tag contains <tag>' (e.g. after a click on a tag of a card); duplicates are ignored.
 		*/
 		addTagFilter(tag) {
-			if (this.chips.some((chip) => {
-				return chip.kind === "field" && chip.fieldName === "Tags" && chip.operator === "in" && chip.text.toLowerCase() === tag.toLowerCase();
-			})) return;
+			if (this.hasTagFilter(tag)) return;
 			this.addChip({
 				kind: "field",
 				link: "and",
@@ -3093,6 +3701,7 @@
 			this.notify();
 		}
 		render() {
+			this.renderQuickTags();
 			this.chipContainer.replaceChildren();
 			this.chips.forEach((chip, index) => {
 				if (index > 0) {
@@ -3259,6 +3868,22 @@
 	};
 	// src/main.ts
 	var priorityStep = 1e3;
+	var railWideStorageKey = "uwi-board-rail-wide";
+	/** Whether the board rail was pinned wide (icon + name); failures of the local storage are ignored. */
+	function loadRailWide() {
+		try {
+			return window.localStorage.getItem(railWideStorageKey) === "true";
+		} catch (error) {
+			return false;
+		}
+	}
+	function saveRailWide(wide) {
+		try {
+			window.localStorage.setItem(railWideStorageKey, wide ? "true" : "false");
+		} catch (error) {
+			console.warn("The state of the board rail could not be stored.", error);
+		}
+	}
 	/** The offered maximum numbers of loaded cards (Azure DevOps cannot return more than 20000 per query). */
 	var CardLimitOptions = [
 		100,
@@ -3274,24 +3899,28 @@
 	*/
 	function populateDimensionSelect(select, labels) {
 		select.replaceChildren();
+		const allFields = getGroupableFields();
+		const routingFields = allFields.filter((field) => field.fieldName === BoardRoutingFieldName);
+		const fields = allFields.filter((field) => field.fieldName !== BoardRoutingFieldName);
+		for (const field of routingFields) select.appendChild(createFieldOption(field));
 		for (const value of Object.keys(labels)) {
 			const option = document.createElement("option");
 			option.value = value;
 			option.textContent = labels[value] || value;
 			select.appendChild(option);
 		}
-		const fields = getGroupableFields();
 		if (fields.length === 0) return;
 		const fieldGroup = document.createElement("optgroup");
 		fieldGroup.label = "Fields";
-		for (const field of fields) {
-			const option = document.createElement("option");
-			option.value = toFieldDimension(field.fieldName);
-			option.textContent = (field.label || field.fieldName) + (field.isWritable ? "" : " (read-only)");
-			option.title = field.fieldName;
-			fieldGroup.appendChild(option);
-		}
+		for (const field of fields) fieldGroup.appendChild(createFieldOption(field));
 		select.appendChild(fieldGroup);
+	}
+	function createFieldOption(field) {
+		const option = document.createElement("option");
+		option.value = toFieldDimension(field.fieldName);
+		option.textContent = (field.label || field.fieldName) + (field.isWritable ? "" : " (read-only)");
+		option.title = field.fieldName;
+		return option;
 	}
 	function createSelect(labels) {
 		const select = document.createElement("select");
@@ -3454,6 +4083,23 @@
 		});
 	}
 	/**
+	* Maps the PascalCase names of the universal fields (as returned by the card editor) onto the camelCase
+	* properties of a WorkItem; additional fields keep their name.
+	*/
+	function toWireFieldName(fieldName) {
+		if ([
+			"Title",
+			"ProgressState",
+			"ConcernArea",
+			"AssignedTo",
+			"Tags",
+			"ProgressNote",
+			"BodyContent",
+			"BodyContentMimetype"
+		].indexOf(fieldName) >= 0) return fieldName.charAt(0).toLowerCase() + fieldName.substring(1);
+		return fieldName;
+	}
+	/**
 	* Calculates a priority which places the card between its new neighbours (priority is ordered DESC).
 	*/
 	function calculatePriority(target) {
@@ -3489,46 +4135,91 @@
 			this.groupBySelector = createSelect(DimensionLabels);
 			this.crossColumnSwitch = document.createElement("input");
 			this.crossColumnField = createSwitch(this.crossColumnSwitch, "Within column", "Cross-column rows");
+			this.showHiddenSwitch = document.createElement("input");
+			this.showHiddenField = createSwitch(this.showHiddenSwitch, "", "Show hidden columns");
 			this.reloadButton = document.createElement("button");
+			this.newCardButton = document.createElement("button");
 			this.settingsButton = document.createElement("button");
-			this.boardPropertiesButton = document.createElement("button");
 			this.cardLimitSelector = document.createElement("select");
 			this.cardOrderSelector = document.createElement("select");
 			this.statusElement = document.createElement("span");
 			this.boardElement = document.createElement("main");
+			this.boardRail = document.createElement("nav");
+			this.boardRailList = document.createElement("div");
+			this.railPinButton = document.createElement("button");
+			this.mobileBoardButton = document.createElement("button");
+			this.mobileBoardList = document.createElement("div");
 			this.mobileQuery = window.matchMedia("(max-width: 700px)");
 			this.mobileColumnIndex = 0;
 			const toolbar = document.createElement("header");
 			toolbar.className = "toolbar";
-			const brand = document.createElement("span");
-			brand.className = "brand";
-			brand.textContent = "UWI Board";
 			this.readOnlyBadge.className = "readonly-badge";
 			this.readOnlyBadge.textContent = "read-only";
 			this.readOnlyBadge.hidden = true;
 			this.reloadButton.type = "button";
-			this.reloadButton.className = "button";
-			this.reloadButton.textContent = "↻ Reload";
+			this.reloadButton.className = "icon-button";
+			this.reloadButton.title = "Reload the cards and the catalogs";
+			this.reloadButton.appendChild(createIconSvg(ChromeIcons.reload));
 			this.statusElement.className = "status";
 			this.boardElement.className = "board";
-			const boardCombo = document.createElement("span");
-			boardCombo.className = "combo combo-board";
-			boardCombo.appendChild(this.boardSelector);
-			toolbar.appendChild(brand);
-			toolbar.appendChild(boardCombo);
+			this.boardSelector.hidden = true;
+			this.mobileBoardButton.type = "button";
+			this.mobileBoardButton.className = "mobile-board-button";
+			this.mobileBoardButton.addEventListener("click", (event) => {
+				event.stopPropagation();
+				this.mobileBoardList.hidden = !this.mobileBoardList.hidden;
+			});
+			this.mobileBoardList.className = "mobile-board-list";
+			this.mobileBoardList.hidden = true;
+			document.addEventListener("click", () => {
+				this.mobileBoardList.hidden = true;
+			});
+			const mobileFooter = document.createElement("footer");
+			mobileFooter.className = "mobile-board-footer";
+			mobileFooter.appendChild(this.boardSelector);
+			mobileFooter.appendChild(this.mobileBoardList);
+			mobileFooter.appendChild(this.mobileBoardButton);
+			this.showHiddenField.title = "Also show the columns which were hidden via their context menu";
+			toolbar.appendChild(this.settingsButton);
 			toolbar.appendChild(this.readOnlyBadge);
 			toolbar.appendChild(createCombo("Columns", this.columnsSelector));
 			toolbar.appendChild(createCombo("Sub-columns", this.secondLevelSelector));
 			toolbar.appendChild(createCombo("Group by", this.groupBySelector));
 			toolbar.appendChild(this.crossColumnField);
+			toolbar.appendChild(this.showHiddenField);
 			toolbar.appendChild(createCombo("Cards", this.cardLimitSelector));
 			toolbar.appendChild(createCombo("Load", this.cardOrderSelector));
+			toolbar.appendChild(this.newCardButton);
 			toolbar.appendChild(this.reloadButton);
-			toolbar.appendChild(this.boardPropertiesButton);
-			toolbar.appendChild(this.settingsButton);
 			toolbar.appendChild(this.statusElement);
-			root.replaceChildren(toolbar, this.filterBar.element, this.boardElement);
-			this.boardSelector.addEventListener("change", () => this.loadCards());
+			this.boardRail.className = "board-rail";
+			this.boardRailList.className = "board-rail-list";
+			this.railPinButton.type = "button";
+			this.railPinButton.className = "board-rail-pin";
+			this.railPinButton.addEventListener("click", () => {
+				this.setRailWide(!this.boardRail.classList.contains("wide"));
+			});
+			this.boardRail.appendChild(this.boardRailList);
+			this.boardRail.appendChild(this.railPinButton);
+			this.setRailWide(loadRailWide());
+			const content = document.createElement("div");
+			content.className = "app-content";
+			content.appendChild(toolbar);
+			content.appendChild(this.filterBar.element);
+			content.appendChild(this.boardElement);
+			const shell = document.createElement("div");
+			shell.className = "app-shell";
+			shell.appendChild(this.boardRail);
+			shell.appendChild(content);
+			root.replaceChildren(shell, mobileFooter);
+			this.boardSelector.addEventListener("change", () => {
+				this.renderBoardRail();
+				this.loadCards();
+			});
+			this.showHiddenSwitch.addEventListener("change", () => {
+				this.currentView.showHiddenColumns = this.showHiddenSwitch.checked;
+				this.render();
+			});
 			for (const limit of CardLimitOptions) {
 				const option = document.createElement("option");
 				option.value = String(limit);
@@ -3553,23 +4244,21 @@
 				this.currentView.newestFirst = this.cardOrderSelector.value !== "oldest";
 				this.loadCards();
 			});
+			this.newCardButton.type = "button";
+			this.newCardButton.className = "button";
+			this.newCardButton.textContent = "+ New card";
+			this.newCardButton.title = "Create a new card (or use the '+ New card' strips at the top / bottom of each column)";
+			this.newCardButton.addEventListener("click", () => this.createCard([], [], true));
 			this.reloadButton.addEventListener("click", () => {
 				this.catalogBoardId = "";
 				this.loadCards(true);
 			});
 			this.settingsButton.type = "button";
-			this.settingsButton.className = "button button-secondary";
-			this.settingsButton.textContent = "⚙ Connectors";
-			this.settingsButton.title = "Configure the connectors (e.g. GitHub repository and access token)";
+			this.settingsButton.className = "icon-button";
+			this.settingsButton.title = "Settings: connectors and board options (icon, color, team, visible work item types, tag meanings, fields)";
+			this.settingsButton.setAttribute("aria-label", "Settings");
+			this.settingsButton.appendChild(createIconSvg(ChromeIcons.gear));
 			this.settingsButton.addEventListener("click", async () => {
-				const savedBoardId = await openConfigurationDialog();
-				if (savedBoardId !== null) await this.loadBoards(savedBoardId);
-			});
-			this.boardPropertiesButton.type = "button";
-			this.boardPropertiesButton.className = "button button-secondary";
-			this.boardPropertiesButton.textContent = "☰ Board";
-			this.boardPropertiesButton.title = "Edit the properties of this board (team, visible work item types, tag meanings, fields)";
-			this.boardPropertiesButton.addEventListener("click", async () => {
 				const knownClasses = Array.from(new Set(this.cards.map((card) => card.class || "").filter((value) => value.length > 0)));
 				const savedBoardId = await openConfigurationDialog(this.currentBoardId || null, knownClasses);
 				if (savedBoardId !== null) {
@@ -3622,6 +4311,72 @@
 			this.loadBoards();
 		}
 		/**
+		* Renders the board rail (left edge, wider screens): one colored icon per board, plus the name when pinned wide.
+		*/
+		renderBoardRail() {
+			this.boardRailList.replaceChildren();
+			for (const board of this.boards) {
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = board.boardId === this.currentBoardId ? "board-rail-item active" : "board-rail-item";
+				button.title = board.title;
+				if (board.boardId === this.currentBoardId) button.style.borderColor = getBoardColor(board.color, board.boardId);
+				button.appendChild(createBoardBadge(board.iconName, board.color, board.boardId));
+				const name = document.createElement("span");
+				name.className = "board-rail-name";
+				name.textContent = board.title;
+				button.appendChild(name);
+				button.addEventListener("click", () => {
+					if (this.boardSelector.value === board.boardId) return;
+					this.boardSelector.value = board.boardId;
+					this.renderBoardRail();
+					this.loadCards();
+				});
+				this.boardRailList.appendChild(button);
+			}
+			this.renderMobileBoardPicker();
+		}
+		/**
+		* Renders the board picker of the mobile footer: the current board as button, all boards in a list opening upwards.
+		*/
+		renderMobileBoardPicker() {
+			this.mobileBoardButton.replaceChildren();
+			this.mobileBoardList.replaceChildren();
+			const current = this.currentBoard;
+			if (current !== void 0) {
+				this.mobileBoardButton.appendChild(createBoardBadge(current.iconName, current.color, current.boardId));
+				const currentName = document.createElement("span");
+				currentName.className = "mobile-board-name";
+				currentName.textContent = current.title;
+				this.mobileBoardButton.appendChild(currentName);
+			}
+			for (const board of this.boards) {
+				const item = document.createElement("button");
+				item.type = "button";
+				item.className = board.boardId === this.currentBoardId ? "mobile-board-item active" : "mobile-board-item";
+				item.appendChild(createBoardBadge(board.iconName, board.color, board.boardId));
+				const name = document.createElement("span");
+				name.className = "mobile-board-name";
+				name.textContent = board.title;
+				item.appendChild(name);
+				item.addEventListener("click", () => {
+					this.mobileBoardList.hidden = true;
+					if (this.boardSelector.value === board.boardId) return;
+					this.boardSelector.value = board.boardId;
+					this.renderBoardRail();
+					this.loadCards();
+				});
+				this.mobileBoardList.appendChild(item);
+			}
+		}
+		setRailWide(wide) {
+			this.boardRail.classList.toggle("wide", wide);
+			this.railPinButton.classList.toggle("active", wide);
+			this.railPinButton.replaceChildren(createIconSvg(wide ? ChromeIcons.collapse : ChromeIcons.expand, 16));
+			this.railPinButton.title = wide ? "Collapse: show only the board icons" : "Expand: show the board icons with their names";
+			saveRailWide(wide);
+		}
+		/**
 		* Remembers the bubbles of the current board and reloads the cards (the filter is evaluated by the connector).
 		*/
 		onFiltersChanged(chips) {
@@ -3642,6 +4397,7 @@
 				}
 				const selection = preferredBoardId || previousBoardId;
 				if (selection && this.boards.some((board) => board.boardId === selection)) this.boardSelector.value = selection;
+				this.renderBoardRail();
 				await this.loadCards();
 			} catch (error) {
 				this.reportError(error);
@@ -3696,7 +4452,8 @@
 			this.readOnlyBadge.hidden = !(board && board.isReadOnly);
 			const view = this.currentView;
 			setFieldDefinitions(board === void 0 ? [] : board.fields);
-			this.filterBar.setFields(getFilterableFields(board === void 0 ? [] : board.fields, (fieldName) => this.getKnownValues(fieldName)));
+			const filterableFields = (board === void 0 ? [] : board.fields || []).filter((field) => field.fieldName !== BoardRoutingFieldName);
+			this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)));
 			if (this.filteredBoardId !== this.currentBoardId) {
 				this.filteredBoardId = this.currentBoardId;
 				this.filterBar.setChips(this.filterStates.get(this.currentBoardId) || [], false);
@@ -3718,6 +4475,8 @@
 			this.crossColumnSwitch.checked = view.groupingMode === "crossColumn";
 			this.crossColumnSwitch.disabled = view.groupBy === "none";
 			this.crossColumnField.classList.toggle("disabled", view.groupBy === "none");
+			this.showHiddenSwitch.checked = view.showHiddenColumns;
+			this.filterBar.setQuickTags(this.getKnownValues("Tags"));
 			const limitText = String(view.cardLimit);
 			let limitKnown = false;
 			for (const option of Array.from(this.cardLimitSelector.options)) if (option.value === limitText) limitKnown = true;
@@ -3734,13 +4493,17 @@
 			const board = this.currentBoard;
 			const isReadOnly = board === void 0 || board.isReadOnly;
 			if (this.currentBoardId) saveViewState(this.currentBoardId, this.currentView);
+			this.newCardButton.disabled = isReadOnly;
+			this.updateHiddenColumnsSwitch();
+			this.filterBar.setQuickTags(this.getKnownValues("Tags"));
 			if (this.mobileQuery.matches) {
 				this.boardElement.classList.add("mobile");
 				renderMobileBoard(this.boardElement, this.cards, this.currentView, {
 					onViewChanged: () => this.render(),
-					onCardDropped: null,
+					onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
 					onCardOpened: (card) => this.editCard(card),
-					onTagClicked: (tag) => this.filterBar.addTagFilter(tag)
+					onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
+					onCreateCard: isReadOnly ? void 0 : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop)
 				}, this.mobileColumnIndex, (index) => {
 					this.mobileColumnIndex = index;
 				});
@@ -3753,8 +4516,129 @@
 				onCardOpened: (card) => this.editCard(card),
 				onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
 				onTitleChanged: isReadOnly ? void 0 : (card, title) => this.updateCard(card, { Title: title }),
-				onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly)
+				onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly),
+				getColumnMenuItems: isReadOnly ? void 0 : (node) => this.getRoutingColumnMenuItems(node),
+				onCreateCard: isReadOnly ? void 0 : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
+				onAddColumn: this.isRoutingColumnView(isReadOnly) ? () => this.addRoutingColumn() : void 0
 			});
+		}
+		/** The 'show hidden columns' switch is only offered if columns of the current view are hidden. */
+		updateHiddenColumnsSwitch() {
+			const view = this.currentView;
+			const hiddenCount = countHiddenColumns(this.cards, view);
+			this.showHiddenField.hidden = hiddenCount === 0 && !view.showHiddenColumns;
+			this.showHiddenSwitch.checked = view.showHiddenColumns;
+			const onText = this.showHiddenField.querySelector(".switch-on");
+			if (onText !== null) onText.textContent = "Show hidden columns (" + hiddenCount + ")";
+		}
+		/** The '+' button right of the last column is offered when the (first level) columns are the board columns. */
+		isRoutingColumnView(isReadOnly) {
+			if (isReadOnly) return false;
+			return this.currentView.columns === toFieldDimension(BoardRoutingFieldName);
+		}
+		addRoutingColumn() {
+			const boardId = this.currentBoardId;
+			const routingKey = window.prompt("Name of the new board column", "");
+			if (routingKey !== null && routingKey.trim().length > 0) this.runRoutingKeyAction(() => addRoutingKey(boardId, routingKey.trim()), "Board column added.");
+		}
+		/**
+		* Asks for the title and creates a new card. The assignments (e.g. of the column) are applied to the new card,
+		* so it appears within the column it was created in - above ('atTop') or below the given cards of that column.
+		*/
+		async createCard(assignments, zoneCards, atTop) {
+			const board = this.currentBoard;
+			if (board === void 0 || board.isReadOnly) return;
+			try {
+				const pending = {
+					origin: "",
+					originRelatedId: "",
+					title: "",
+					concernArea: "/",
+					progressState: "New",
+					manualReorderedPriority: 0,
+					assignedTo: "",
+					tags: []
+				};
+				const fieldChanges = {};
+				for (const assignment of assignments) if (assignment.dimension !== "workItemType") applyAssignment(pending, assignment, board, fieldChanges);
+				const values = await openCardEditor(pending, {
+					readOnly: false,
+					states: this.getKnownValues("ProgressState"),
+					areas: this.getKnownValues("ConcernArea"),
+					assignees: this.getKnownValues("AssignedTo"),
+					tags: this.getKnownValues("Tags"),
+					fields: getPromotedFields(),
+					isNew: true
+				});
+				if (values === null) return;
+				const newCard = {
+					concernArea: pending.concernArea,
+					progressState: pending.progressState,
+					assignedTo: pending.assignedTo,
+					tags: pending.tags,
+					manualReorderedPriority: this.getNewCardPriority(zoneCards, atTop)
+				};
+				for (const fieldName of Object.keys(fieldChanges)) newCard[fieldName] = fieldChanges[fieldName];
+				for (const fieldName of Object.keys(values)) newCard[toWireFieldName(fieldName)] = values[fieldName];
+				this.setStatus("Saving...");
+				const key = await addCard(this.currentBoardId, newCard);
+				if (key === null) throw new Error("The card could not be created.");
+				await this.loadCards();
+				this.setStatus("Card created: " + key.origin + " #" + key.originRelatedId);
+			} catch (error) {
+				this.reportError(error);
+			}
+		}
+		/**
+		* Priority of a new card: above the first or below the last card of the column (the board sorts by priority DESC).
+		* Without any cards in the column the card is placed above all loaded cards.
+		*/
+		getNewCardPriority(zoneCards, atTop) {
+			if (zoneCards.length === 0) return this.getTopPriority();
+			if (atTop) return (Number(zoneCards[0].manualReorderedPriority) || 0) + priorityStep;
+			return (Number(zoneCards[zoneCards.length - 1].manualReorderedPriority) || 0) - priorityStep;
+		}
+		/** A priority above all loaded cards (new cards appear on top). */
+		getTopPriority() {
+			let top = 0;
+			for (const card of this.cards) {
+				const priority = Number(card.manualReorderedPriority) || 0;
+				if (priority > top) top = priority;
+			}
+			return top + priorityStep;
+		}
+		/**
+		* Context menu entries of the board columns (field 'Board.RoutingKey', stored by the board itself):
+		* rename a column, remove an empty column (adding is done by the '+' button right of the last column).
+		*/
+		getRoutingColumnMenuItems(node) {
+			if (node.dimension !== toFieldDimension("Board.RoutingKey")) return [];
+			const boardId = this.currentBoardId;
+			const isRealColumn = node.value !== EmptyFieldLabel;
+			return [{
+				label: "Rename board column...",
+				disabled: !isRealColumn,
+				onClick: () => {
+					const routingKey = window.prompt("New name of the board column '" + node.value + "'", node.value);
+					if (routingKey !== null && routingKey.trim().length > 0) this.runRoutingKeyAction(() => renameRoutingKey(boardId, node.value, routingKey.trim()), "Board column renamed.");
+				}
+			}, {
+				label: "Remove board column",
+				disabled: !isRealColumn || node.cards.length > 0,
+				onClick: () => {
+					this.runRoutingKeyAction(() => removeRoutingKey(boardId, node.value), "Board column removed.");
+				}
+			}];
+		}
+		async runRoutingKeyAction(action, successText) {
+			try {
+				this.setStatus("Saving...");
+				await action();
+				await this.loadBoards(this.currentBoardId);
+				this.setStatus(successText);
+			} catch (error) {
+				this.reportError(error);
+			}
 		}
 		/**
 		* Right-click menu of a card: edit title, open the editor and toggle tags (sub-menu with check marks).

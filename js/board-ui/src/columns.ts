@@ -8,6 +8,7 @@ import {
   getAllFieldValues,
   getDimensionValue,
   getDistinctValues,
+  getHiddenColumnKey,
   isAreaWithin,
   isFieldDimension,
   normalizeArea
@@ -46,6 +47,8 @@ export interface ColumnNode {
   merged: boolean | null;
   /** null = no sub-areas available, otherwise whether the sub-areas are shown. */
   areaExpanded: boolean | null;
+  /** True, if the column is permanently hidden (only rendered if the view shows hidden columns). */
+  hidden: boolean;
 }
 
 interface LevelContext {
@@ -87,7 +90,8 @@ function createNode(
     siblingValues: null,
     collapsed: view.collapsedColumns.has(key),
     merged: null,
-    areaExpanded: null
+    areaExpanded: null,
+    hidden: view.hiddenColumns.has(getHiddenColumnKey(assignment.dimension, assignment.value))
   };
 
   if (node.collapsed) {
@@ -217,7 +221,52 @@ export function buildColumnTree(cards: WorkItem[], view: ViewState): ColumnNode[
   if (view.secondLevel !== "none" && view.secondLevel !== view.columns) {
     dimensions.push(view.secondLevel);
   }
-  return buildLevel({ dimensions: dimensions, view: view }, 0, null, cards, 0);
+  const nodes = buildLevel({ dimensions: dimensions, view: view }, 0, null, cards, 0);
+  if (view.showHiddenColumns) {
+    return nodes;
+  }
+  return removeHiddenNodes(nodes);
+}
+
+/**
+ * Removes the permanently hidden columns (a parent whose children are all hidden disappears as well).
+ */
+function removeHiddenNodes(nodes: ColumnNode[]): ColumnNode[] {
+  const result: ColumnNode[] = [];
+  for (const node of nodes) {
+    if (node.hidden) {
+      continue;
+    }
+    if (node.children.length > 0) {
+      node.children = removeHiddenNodes(node.children);
+      if (node.children.length === 0) {
+        continue;
+      }
+    }
+    result.push(node);
+  }
+  return result;
+}
+
+/**
+ * Counts the permanently hidden columns within the (unfiltered) tree of the view.
+ */
+export function countHiddenColumns(cards: WorkItem[], view: ViewState): number {
+  const dimensions: Dimension[] = [view.columns];
+  if (view.secondLevel !== "none" && view.secondLevel !== view.columns) {
+    dimensions.push(view.secondLevel);
+  }
+  const count = (nodes: ColumnNode[]): number => {
+    let total = 0;
+    for (const node of nodes) {
+      if (node.hidden) {
+        total++;
+      }
+      total += count(node.children);
+    }
+    return total;
+  };
+  return count(buildLevel({ dimensions: dimensions, view: view }, 0, null, cards, 0));
 }
 
 export function collectLeaves(nodes: ColumnNode[], result: ColumnNode[]): ColumnNode[] {

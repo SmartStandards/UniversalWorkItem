@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using System;
+using System.IO;
 using System.Reflection;
 using System.Windows.Forms;
 
@@ -70,15 +71,16 @@ namespace Collaboration.WorkTracking.UWIboard {
     }
 
     /// <summary>
-    /// Registers the board registry (MVP: in-memory demo boards) and the shared board UI services.
+    /// Registers the board metadata store and the shared board UI services. The boards themselves are defined by the
+    /// connector configuration (on the first start a default board based on the file system connector is created).
     /// </summary>
     private static void ConfigureServices(IServiceCollection services, IConfiguration config) {
 
-      BoardRegistry registry = DemoBoards.CreateRegistry();
+      BoardMetadataStore metadataStore = new BoardMetadataStore(new FileSystemBoardMetadataStorage(GetMetadataDirectory(config)));
 
-      services.AddSingleton(registry);
+      services.AddSingleton(metadataStore);
 
-      //WebView2 + System.Text.Json has a known issue within the TestServer pipeline (see template)
+      //WebView2
       services.AddControllers().AddNewtonsoftJson();
 
       services.AddBoardUi(_MountPath);
@@ -95,6 +97,23 @@ namespace Collaboration.WorkTracking.UWIboard {
       app.MapControllers();
       app.MapBoardUi(_MountPath);
 
+    }
+
+    /// <summary>
+    /// Returns the directory of the board metadata files ('BoardMetadata:Directory').
+    /// Default: '%LOCALAPPDATA%\UWIboard\BoardMetadata' (per Windows user profile, not per board user).
+    /// </summary>
+    private static string GetMetadataDirectory(IConfiguration config) {
+
+      string directory = config["BoardMetadata:Directory"];
+
+      if (!string.IsNullOrWhiteSpace(directory)) {
+        return Path.GetFullPath(directory, AppContext.BaseDirectory);
+      }
+
+      string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+      return Path.Combine(localAppData, "UWIboard", "BoardMetadata");
     }
 
   }

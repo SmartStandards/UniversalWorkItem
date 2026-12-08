@@ -45,6 +45,10 @@ export interface ConnectorConfiguration {
   hiddenWorkItemClasses: string[] | null;
   /** The meaning of tags on this board (tags without entry are plain tags). */
   tagSemantics: BoardTagSemantic[] | null;
+  /** The icon of the board within the board navigation (empty = default icon). */
+  iconName: string;
+  /** The background color behind the white board icon (empty = derived from the board id). */
+  color: string;
 }
 
 /** Well-known tag meanings (see BoardTagSemantics on the server). */
@@ -125,6 +129,37 @@ export async function getBoards(): Promise<BoardDescriptor[]> {
   return boards || [];
 }
 
+/** The virtual board field whose values (board columns) are stored by the board itself (BoardMetadataStore). */
+export const BoardRoutingFieldName = "Board.RoutingKey";
+
+/**
+ * IBoardManagementService.AddRoutingKey(): adds an (empty) board column. Returns false if it already exists.
+ */
+export async function addRoutingKey(boardId: string, routingKey: string): Promise<boolean> {
+  const added = await invokeUjmw<boolean | null>(managementServiceUrl, "AddRoutingKey", { boardId: boardId, routingKey: routingKey });
+  return added === true;
+}
+
+/**
+ * IBoardManagementService.RemoveRoutingKey(): removes the placeholder of a board column (it disappears once it is empty).
+ */
+export async function removeRoutingKey(boardId: string, routingKey: string): Promise<boolean> {
+  const removed = await invokeUjmw<boolean | null>(managementServiceUrl, "RemoveRoutingKey", { boardId: boardId, routingKey: routingKey });
+  return removed === true;
+}
+
+/**
+ * IBoardManagementService.RenameRoutingKey(): renames a board column (including the assignments of its cards).
+ */
+export async function renameRoutingKey(boardId: string, oldRoutingKey: string, newRoutingKey: string): Promise<number> {
+  const count = await invokeUjmw<number | null>(managementServiceUrl, "RenameRoutingKey", {
+    boardId: boardId,
+    oldRoutingKey: oldRoutingKey,
+    newRoutingKey: newRoutingKey
+  });
+  return count || 0;
+}
+
 /**
  * IWorkItemRepository.GetEntities() of the given board: the newest (or oldest) 'limit' cards by creation date.
  * The board itself orders the cards by the global priority. The filter is evaluated by the connector
@@ -148,6 +183,16 @@ export async function getCards(
     skip: 0
   });
   return cards || [];
+}
+
+/**
+ * IWorkItemRepository.TryAddEntity() of the given board. The connector assigns the key of the new card.
+ * Returns the key of the new card (null, if the card could not be added).
+ */
+export async function addCard(boardId: string, card: Partial<WorkItem>): Promise<{ origin: string; originRelatedId: string } | null> {
+  return await invokeUjmw<{ origin: string; originRelatedId: string } | null>(getWorkItemServiceUrl(boardId), "TryAddEntity", {
+    entity: card
+  });
 }
 
 /**

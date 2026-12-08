@@ -149,6 +149,8 @@ namespace Collaboration.WorkTracking.Boards {
         copy.PromotedFieldNames = configuration.PromotedFieldNames;
         copy.HiddenWorkItemClasses = configuration.HiddenWorkItemClasses;
         copy.TagSemantics = configuration.TagSemantics;
+        copy.IconName = configuration.IconName;
+        copy.Color = configuration.Color;
         copy.AccessToken = this.Protect(configuration.AccessToken);
 
         protectedCopies.Add(copy);

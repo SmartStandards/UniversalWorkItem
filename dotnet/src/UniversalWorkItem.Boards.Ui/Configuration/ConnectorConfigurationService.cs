@@ -132,6 +132,8 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.PromotedFieldNames = NormalizeFieldNames(configuration.PromotedFieldNames);
 				dto.HiddenWorkItemClasses = NormalizeFieldNames(configuration.HiddenWorkItemClasses);
 				dto.TagSemantics = BoardTagSemantics.Normalize(configuration.TagSemantics);
+				dto.IconName = Trim(configuration.IconName);
+				dto.Color = Trim(configuration.Color);
 
 				result.Add(dto);
 			}
@@ -354,6 +356,8 @@ namespace Collaboration.WorkTracking.Boards {
 			result.PromotedFieldNames = NormalizeFieldNames(dto.PromotedFieldNames);
 			result.HiddenWorkItemClasses = NormalizeFieldNames(dto.HiddenWorkItemClasses);
 			result.TagSemantics = BoardTagSemantics.Normalize(dto.TagSemantics);
+			result.IconName = Trim(dto.IconName);
+			result.Color = Trim(dto.Color);
 
 			// validates the overlay (throws an ArgumentException with a readable message)
 			BoardFieldSchema.Parse(result.FieldSchemaJson);
@@ -621,7 +625,8 @@ namespace Collaboration.WorkTracking.Boards {
 			}
 
 			registry.Register(
-				configuration.BoardId, configuration.Title, configuration.IsReadOnly, boardRepository, fieldSchemaProvider, CreateCatalogProvider(repository)
+				configuration.BoardId, configuration.Title, configuration.IsReadOnly, boardRepository, fieldSchemaProvider, CreateCatalogProvider(repository),
+				Trim(configuration.IconName), Trim(configuration.Color)
 			);
 		}
 

@@ -1,7 +1,9 @@
-using Collaboration.WorkTracking.Boards;
+﻿using Collaboration.WorkTracking.Boards;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using System;
+using System.IO;
 
 namespace Collaboration.WorkTracking.UWIboard {
 
@@ -28,13 +30,14 @@ namespace Collaboration.WorkTracking.UWIboard {
     }
 
     /// <summary>
-    /// Registers the board registry (MVP: in-memory demo boards) and the shared board UI services.
+    /// Registers the board metadata store and the shared board UI services. The boards themselves are defined by the
+    /// connector configuration (on the first start a default board based on the file system connector is created).
     /// </summary>
     private static void ConfigureServices(IServiceCollection services, IConfiguration config) {
 
-      BoardRegistry registry = DemoBoards.CreateRegistry();
+      BoardMetadataStore metadataStore = new BoardMetadataStore(new FileSystemBoardMetadataStorage(GetMetadataDirectory(config)));
 
-      services.AddSingleton(registry);
+      services.AddSingleton(metadataStore);
 
       services.AddControllers().AddNewtonsoftJson();
 
@@ -63,6 +66,21 @@ namespace Collaboration.WorkTracking.UWIboard {
       }
 
       return mountPath;
+    }
+
+    /// <summary>
+    /// Returns the directory of the board metadata files ('BoardMetadata:Directory', relative paths are resolved
+    /// against the application directory). Default: 'BoardMetadata' within the application directory.
+    /// </summary>
+    private static string GetMetadataDirectory(IConfiguration config) {
+
+      string directory = config["BoardMetadata:Directory"];
+
+      if (string.IsNullOrWhiteSpace(directory)) {
+        directory = "BoardMetadata";
+      }
+
+      return Path.GetFullPath(directory, AppContext.BaseDirectory);
     }
 
   }

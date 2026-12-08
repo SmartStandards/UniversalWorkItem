@@ -1,8 +1,6 @@
 ---
 name: universal-board-frontend-development
 description: Rules for developing the Universal Board application of this repository - the two launch targets (WinForms + WebView2 + in-memory ASP.NET Core, and the ASP.NET Core web host), the UJMW-only async communication between the TypeScript UI and the backend, and the board rendering concepts (combinable column levels, collapsible area trees, global priority, vertical grouping, views). Load when working on the board UI, its hosting projects or the board management contract. The low-level connector / decorator concept is NOT part of this skill; see doc/epics/epic-universal-board.md.
-metadata:
-	version: "2026-11-25"
 ---
 
 # Universal Board Frontend Development

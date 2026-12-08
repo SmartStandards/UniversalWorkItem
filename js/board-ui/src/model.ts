@@ -40,6 +40,10 @@ export interface BoardDescriptor {
   fields: BoardFieldDefinition[] | null;
   /** The fields which are searched by the full-text search (server-approved, connector-aware). */
   fullTextFieldNames: string[] | null;
+  /** The icon of the board within the board navigation (empty = default icon). */
+  iconName: string | null;
+  /** The background color behind the white board icon (empty = derived from the board id). */
+  color: string | null;
 }
 
 /**

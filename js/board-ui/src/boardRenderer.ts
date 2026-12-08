@@ -1,7 +1,7 @@
 import { WorkItem, getRootState, getSubStateLabel } from "./model";
 import { getCardColor, getClassLabel, getContrastTextColor, getTagColor } from "./catalog";
-import { ViewState, formatDimensionValue, getDimensionValue, getDistinctValues, getStateColorKey, moveColumn, toggle } from "./viewState";
-import { showContextMenu } from "./contextMenu";
+import { ViewState, formatDimensionValue, getDimensionValue, getDistinctValues, getHiddenColumnKey, getStateColorKey, moveColumn, toggle } from "./viewState";
+import { ContextMenuItem, showContextMenu } from "./contextMenu";
 import {
   Assignment,
   ColumnNode,
@@ -38,6 +38,15 @@ export interface BoardCallbacks {
   onTitleChanged?: (card: WorkItem, title: string) => void;
   /** Right click on a card; 'startTitleEdit' switches the title of this card into the inline editor. */
   onCardContextMenu?: (card: WorkItem, event: MouseEvent, startTitleEdit: (() => void) | null) => void;
+  /** Additional entries of the context menu of a column header (e.g. adding / removing board columns). */
+  getColumnMenuItems?: (node: ColumnNode) => ContextMenuItem[];
+  /**
+   * Creates a new card within a column ('zoneCards' = cards of the column in display order, 'atTop' = above or below them);
+   * undefined = no card creation (read-only board).
+   */
+  onCreateCard?: (assignments: Assignment[], zoneCards: WorkItem[], atTop: boolean) => void;
+  /** Adds a new column (button right of the last column); undefined = not offered. */
+  onAddColumn?: () => void;
 }
 
 /**
@@ -187,7 +196,12 @@ function placeDropIndicator(container: HTMLElement, clientY: number): number {
       lastCard.after(dropIndicator);
     }
   } else if (dropIndicator.parentElement !== container) {
-    container.appendChild(dropIndicator);
+    const bottomStrip = container.querySelector(":scope > .new-card-strip.bottom");
+    if (bottomStrip !== null) {
+      container.insertBefore(dropIndicator, bottomStrip);
+    } else {
+      container.appendChild(dropIndicator);
+    }
   }
   return index;
 }
@@ -439,11 +453,63 @@ function appendCards(container: HTMLElement, cards: WorkItem[], callbacks: Board
   }
 }
 
+/**
+ * Surrounds the content of a column cell with the 'new card' strips (top and bottom); does nothing for read-only boards.
+ * An empty column only gets one strip (top and bottom would be the same position).
+ */
+function addNewCardStrips(cell: HTMLElement, assignments: Assignment[], zoneCards: WorkItem[], callbacks: BoardCallbacks): void {
+  const onCreateCard = callbacks.onCreateCard;
+  if (onCreateCard === undefined) {
+    return;
+  }
+  if (zoneCards.length === 0) {
+    cell.prepend(createNewCardStrip("single", () => onCreateCard(assignments, zoneCards, true)));
+    return;
+  }
+  cell.prepend(createNewCardStrip("top", () => onCreateCard(assignments, zoneCards, true)));
+  cell.appendChild(createNewCardStrip("bottom", () => onCreateCard(assignments, zoneCards, false)));
+}
+
+function createNewCardStrip(position: "top" | "bottom" | "single", onClick: () => void): HTMLElement {
+  const strip = createElement("button", "new-card-strip " + position, "+ New card");
+  (strip as HTMLButtonElement).type = "button";
+  if (position === "top") {
+    strip.title = "Create a new card at the top of this column";
+  } else if (position === "bottom") {
+    strip.title = "Create a new card at the bottom of this column";
+  } else {
+    strip.title = "Create a new card in this column";
+  }
+  strip.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onClick();
+  });
+  return strip;
+}
+
 function createCell(leaf: ColumnNode, column: number, row: number): HTMLElement {
   const cell = createElement("div", leaf.collapsed ? "cell collapsed" : "cell");
+  if (isHiddenLeaf(leaf)) {
+    cell.classList.add("hidden-column");
+  }
   cell.style.gridColumn = String(column);
   cell.style.gridRow = String(row);
   return cell;
+}
+
+/** True, if the leaf (or one of its parents) is a permanently hidden column (only rendered with 'show hidden columns'). */
+function isHiddenLeaf(leaf: ColumnNode): boolean {
+  return leaf.hidden || hiddenAncestorKeys.has(leaf.key);
+}
+
+/** Keys of the leaves below a hidden parent column (filled while rendering the headers). */
+const hiddenAncestorKeys = new Set<string>();
+
+function markHiddenDescendants(node: ColumnNode): void {
+  for (const child of node.children) {
+    hiddenAncestorKeys.add(child.key);
+    markHiddenDescendants(child);
+  }
 }
 
 function renderWithinColumnGroups(cell: HTMLElement, leaf: ColumnNode, view: ViewState, callbacks: BoardCallbacks): void {
@@ -490,6 +556,12 @@ function createColumnHeader(node: ColumnNode, column: number, maxDepth: number, 
   if (node.collapsed) {
     header.classList.add("collapsed");
   }
+  if (node.hidden || hiddenAncestorKeys.has(node.key)) {
+    header.classList.add("hidden-column");
+  }
+  if (node.hidden) {
+    markHiddenDescendants(node);
+  }
 
   let rowSpan = 1;
   if (node.children.length === 0) {
@@ -514,12 +586,12 @@ function createColumnHeader(node: ColumnNode, column: number, maxDepth: number, 
   header.appendChild(title);
 
   const siblings = node.siblingValues;
-  if (siblings !== null && siblings.length > 1) {
-    header.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
+  const isReorderable = siblings !== null && siblings.length > 1;
+  header.addEventListener("contextmenu", (event) => {
+    const items: ContextMenuItem[] = [];
+    if (siblings !== null && isReorderable) {
       const index = siblings.indexOf(node.value);
-      showContextMenu(event.clientX, event.clientY, () => [
+      items.push(
         {
           label: "Move column to the left",
           disabled: index <= 0,
@@ -536,9 +608,25 @@ function createColumnHeader(node: ColumnNode, column: number, maxDepth: number, 
             callbacks.onViewChanged();
           }
         }
-      ]);
+      );
+    }
+    items.push({
+      label: "Hide column",
+      checked: node.hidden,
+      onClick: () => {
+        toggle(view.hiddenColumns, getHiddenColumnKey(node.dimension, node.value));
+        callbacks.onViewChanged();
+      }
     });
-  }
+    if (callbacks.getColumnMenuItems !== undefined) {
+      for (const item of callbacks.getColumnMenuItems(node)) {
+        items.push(item);
+      }
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    showContextMenu(event.clientX, event.clientY, () => items);
+  });
 
   if (node.areaExpanded !== null) {
     let drillTitle = "Show the sub-areas of '" + node.label + "' as separate columns";
@@ -612,7 +700,20 @@ export function renderBoard(host: HTMLElement, cards: WorkItem[], view: ViewStat
   headerBackdrop.style.gridRow = "1 / span " + maxDepth;
   grid.appendChild(headerBackdrop);
 
+  hiddenAncestorKeys.clear();
   appendHeaders(grid, columns, 1, maxDepth, view, callbacks);
+
+  const onAddColumn = callbacks.onAddColumn;
+  if (onAddColumn !== undefined) {
+    grid.style.gridTemplateColumns += " auto";
+    const addColumnButton = createElement("button", "add-column-button", "+");
+    (addColumnButton as HTMLButtonElement).type = "button";
+    addColumnButton.title = "Add a board column";
+    addColumnButton.style.gridColumn = String(leaves.length + 1);
+    addColumnButton.style.gridRow = "1 / span " + maxDepth;
+    addColumnButton.addEventListener("click", () => onAddColumn());
+    grid.appendChild(addColumnButton);
+  }
 
   let row = maxDepth + 1;
 
@@ -650,6 +751,7 @@ export function renderBoard(host: HTMLElement, cards: WorkItem[], view: ViewStat
             cell.appendChild(createElement("div", cellCards.length > 0 ? "collapsed-count" : "collapsed-count empty", String(cellCards.length)));
           } else {
             appendCards(cell, cellCards, callbacks);
+            addNewCardStrips(cell, leaf.assignments.concat([groupAssignment]), cellCards, callbacks);
           }
           makeDropZone(cell, cell, {
             assignments: leaf.assignments.concat([groupAssignment]),
@@ -660,6 +762,14 @@ export function renderBoard(host: HTMLElement, cards: WorkItem[], view: ViewStat
         row++;
       }
     }
+
+    // filler row: the columns always reach down to the bottom edge of the viewport
+    leaves.forEach((leaf, index) => {
+      const filler = createCell(leaf, index + 1, row);
+      filler.classList.add("filler");
+      grid.appendChild(filler);
+    });
+    row++;
   } else {
     leaves.forEach((leaf, index) => {
       const cell = createCell(leaf, index + 1, row);
@@ -669,8 +779,10 @@ export function renderBoard(host: HTMLElement, cards: WorkItem[], view: ViewStat
         cell.appendChild(createElement("div", "collapsed-label", leaf.path));
       } else if (grouped) {
         renderWithinColumnGroups(cell, leaf, view, callbacks);
+        addNewCardStrips(cell, leaf.assignments, leaf.cards, callbacks);
       } else {
         appendCards(cell, leaf.cards, callbacks);
+        addNewCardStrips(cell, leaf.assignments, leaf.cards, callbacks);
       }
       makeDropZone(cell, cell, {
         assignments: leaf.assignments,
@@ -678,7 +790,11 @@ export function renderBoard(host: HTMLElement, cards: WorkItem[], view: ViewStat
       }, callbacks);
       grid.appendChild(cell);
     });
+    row++;
   }
+
+  // all rows take their natural height, the last one stretches the columns down to the bottom of the viewport
+  grid.style.gridTemplateRows = "repeat(" + (row - 2) + ", auto) 1fr";
 
   host.replaceChildren(grid);
 }
@@ -732,7 +848,8 @@ export function renderMobileBoard(
     page.appendChild(header);
 
     const cell = createElement("div", "cell mobile-cell");
-    if (view.groupBy !== "none") {
+    const grouped = view.groupBy !== "none";
+    if (grouped) {
       renderWithinColumnGroups(cell, leaf, view, callbacks);
     } else {
       appendCards(cell, leaf.cards, callbacks);
@@ -740,9 +857,78 @@ export function renderMobileBoard(
     if (leaf.cards.length === 0) {
       cell.appendChild(createElement("div", "mobile-empty", "No cards"));
     }
+    addNewCardStrips(cell, leaf.assignments, leaf.cards, callbacks);
+    makeDropZone(cell, cell, { assignments: leaf.assignments, cards: grouped ? null : leaf.cards }, callbacks);
     page.appendChild(cell);
     pages.appendChild(page);
+
+    // dropping a card onto a column tab moves it into that column (keeping its priority)
+    makeDropZone(tab, tab, { assignments: leaf.assignments, cards: null }, callbacks);
   });
+
+  // dragging a card (mouse) to the left / right edge switches to the neighbor column after a short delay
+  let edgeTimer = 0;
+  let edgeDirection = 0;
+  const clearEdgeTimer = (): void => {
+    if (edgeTimer !== 0) {
+      window.clearTimeout(edgeTimer);
+    }
+    edgeTimer = 0;
+    edgeDirection = 0;
+  };
+  pages.addEventListener("dragover", (event) => {
+    if (draggedCard === null || pages.clientWidth === 0) {
+      return;
+    }
+    const rect = pages.getBoundingClientRect();
+    let direction = 0;
+    if (event.clientX < rect.left + mobileEdgeWidth) {
+      direction = -1;
+    } else if (event.clientX > rect.right - mobileEdgeWidth) {
+      direction = 1;
+    }
+    pages.classList.toggle("edge-left", direction === -1);
+    pages.classList.toggle("edge-right", direction === 1);
+    if (direction === edgeDirection) {
+      return;
+    }
+    clearEdgeTimer();
+    if (direction === 0) {
+      return;
+    }
+    edgeDirection = direction;
+    edgeTimer = window.setTimeout(() => {
+      edgeTimer = 0;
+      edgeDirection = 0;
+      const target = Math.round(pages.scrollLeft / pages.clientWidth) + direction;
+      if (target >= 0 && target < leaves.length) {
+        pages.scrollTo({ left: target * pages.clientWidth, behavior: "smooth" });
+      }
+    }, mobileEdgeDelay);
+  }, true);
+  const endEdgeScrolling = (): void => {
+    clearEdgeTimer();
+    pages.classList.remove("edge-left", "edge-right");
+  };
+  pages.addEventListener("drop", endEdgeScrolling, true);
+  pages.addEventListener("dragend", endEdgeScrolling, true);
+  pages.addEventListener("dragleave", (event) => {
+    const related = event.relatedTarget as Node | null;
+    if (related === null || !pages.contains(related)) {
+      endEdgeScrolling();
+    }
+  });
+
+  const scrollIndicator = createMobileScrollIndicator(() => {
+    const page = pages.children[Math.round(pages.scrollLeft / Math.max(1, pages.clientWidth))];
+    if (page === undefined) {
+      return null;
+    }
+    return page as HTMLElement;
+  });
+  for (const page of Array.from(pages.children)) {
+    page.addEventListener("scroll", () => scrollIndicator.update(), { passive: true });
+  }
 
   let currentIndex = pageIndex;
 
@@ -763,16 +949,126 @@ export function renderMobileBoard(
       currentIndex = index;
       markActiveTab(index);
       onActiveIndexChanged(index);
+      scrollIndicator.update();
     }
   }, { passive: true });
 
+  // the column tabs are at the bottom (directly above the board picker of the footer)
+  const pageArea = createElement("div", "mobile-page-area");
+  pageArea.appendChild(pages);
+  pageArea.appendChild(scrollIndicator.element);
+  container.appendChild(pageArea);
   container.appendChild(tabs);
-  container.appendChild(pages);
   host.replaceChildren(container);
 
   // restore the active column (after layout, otherwise the width is unknown)
   pages.scrollLeft = pageIndex * pages.clientWidth;
   markActiveTab(pageIndex);
+  scrollIndicator.update();
 
   return leaves.length;
+}
+
+const mobileEdgeWidth = 36;
+const mobileEdgeDelay = 600;
+const mobileIndicatorIdleDelay = 2500;
+
+interface MobileScrollIndicator {
+  element: HTMLElement;
+  update: () => void;
+}
+
+/**
+ * Thin vertical scroll indicator (right edge). Touching it expands it to a bar with a 'to top' and a
+ * 'to bottom' button; dragging along the track scrolls the current column proportionally.
+ */
+function createMobileScrollIndicator(getScroller: () => HTMLElement | null): MobileScrollIndicator {
+  const element = createElement("div", "mobile-scroll");
+  const topButton = createElement("button", "mobile-scroll-button", "\u25B2");
+  const track = createElement("div", "mobile-scroll-track");
+  const thumb = createElement("div", "mobile-scroll-thumb");
+  const bottomButton = createElement("button", "mobile-scroll-button", "\u25BC");
+  (topButton as HTMLButtonElement).type = "button";
+  (bottomButton as HTMLButtonElement).type = "button";
+  topButton.title = "To the top of the column";
+  bottomButton.title = "To the bottom of the column";
+  track.appendChild(thumb);
+  element.appendChild(topButton);
+  element.appendChild(track);
+  element.appendChild(bottomButton);
+
+  let idleTimer = 0;
+
+  const collapseLater = (): void => {
+    if (idleTimer !== 0) {
+      window.clearTimeout(idleTimer);
+    }
+    idleTimer = window.setTimeout(() => {
+      idleTimer = 0;
+      element.classList.remove("expanded");
+    }, mobileIndicatorIdleDelay);
+  };
+
+  const update = (): void => {
+    const scroller = getScroller();
+    if (scroller === null || scroller.scrollHeight <= scroller.clientHeight + 1) {
+      element.hidden = true;
+      return;
+    }
+    element.hidden = false;
+    const visibleRatio = scroller.clientHeight / scroller.scrollHeight;
+    const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+    const position = scroller.scrollTop / maxScroll;
+    const thumbPercent = Math.max(8, visibleRatio * 100);
+    thumb.style.height = thumbPercent + "%";
+    thumb.style.top = (position * (100 - thumbPercent)) + "%";
+  };
+
+  const scrollToTrackPosition = (clientY: number): void => {
+    const scroller = getScroller();
+    if (scroller === null) {
+      return;
+    }
+    const rect = track.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+    scroller.scrollTop = ratio * (scroller.scrollHeight - scroller.clientHeight);
+  };
+
+  element.addEventListener("pointerdown", (event) => {
+    if (!element.classList.contains("expanded")) {
+      // the first touch only expands the indicator
+      event.preventDefault();
+      element.classList.add("expanded");
+      collapseLater();
+      return;
+    }
+    collapseLater();
+    if (event.target === track || event.target === thumb) {
+      event.preventDefault();
+      track.setPointerCapture(event.pointerId);
+      scrollToTrackPosition(event.clientY);
+    }
+  });
+  track.addEventListener("pointermove", (event) => {
+    if (track.hasPointerCapture(event.pointerId)) {
+      scrollToTrackPosition(event.clientY);
+      collapseLater();
+    }
+  });
+  topButton.addEventListener("click", () => {
+    const scroller = getScroller();
+    if (scroller !== null && element.classList.contains("expanded")) {
+      scroller.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    collapseLater();
+  });
+  bottomButton.addEventListener("click", () => {
+    const scroller = getScroller();
+    if (scroller !== null && element.classList.contains("expanded")) {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
+    }
+    collapseLater();
+  });
+
+  return { element: element, update: update };
 }

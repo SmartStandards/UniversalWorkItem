@@ -19,6 +19,11 @@ export interface CardEditorOptions {
 	tags: string[];
 	/** The promoted additional fields of the board (shown below the universal fields). */
 	fields: BoardFieldDefinition[];
+	/**
+	 * true = the card does not exist yet: the dialog is titled 'New card', the title is mandatory and ALL
+	 * (non-empty) values are returned instead of only the changed ones.
+	 */
+	isNew?: boolean;
 }
 
 interface EditorField {
@@ -315,6 +320,36 @@ function createControl(field: EditorField, card: WorkItem, options: CardEditorOp
 }
 
 /**
+ * Collects all non-empty values of a new card (PascalCase field names, typed values for promoted fields).
+ */
+function collectNewCardValues(controls: Map<EditorField, FieldControl>, richTextEditor: RichTextEditor | null): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const [field, control] of controls) {
+    const text = control.read();
+    if (text.trim().length === 0) {
+      continue;
+    }
+    if (field.definition !== undefined) {
+      if (field.definition.isWritable) {
+        values[field.fieldName] = parseFieldValue(field.definition, text);
+      }
+    } else if (field.kind === "tags") {
+      values[field.fieldName] = parseTags(text);
+    } else {
+      values[field.fieldName] = text.trim();
+    }
+  }
+  if (richTextEditor !== null) {
+    const content = richTextEditor.getContent();
+    if (content.trim().length > 0) {
+      values["BodyContent"] = content;
+      values["BodyContentMimetype"] = richTextEditor.getMimeType();
+    }
+  }
+  return values;
+}
+
+/**
  * Opens a modal editor for the given card.
  * Resolves the CHANGED fields (PascalCase field names, ready for 'TryUpdateEntityFields')
  * or null if the editor was cancelled / nothing was changed.
@@ -333,7 +368,12 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 		header.className = "editor-header";
 		const heading = document.createElement("h2");
 		heading.className = "editor-title";
-		heading.appendChild(createCardIdentity(card, "editor-identity"));
+		const isNew = options.isNew === true;
+		if (isNew) {
+			heading.textContent = "New card";
+		} else {
+			heading.appendChild(createCardIdentity(card, "editor-identity"));
+		}
 		header.appendChild(heading);
 		form.appendChild(header);
 
@@ -389,7 +429,7 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 			const saveButton = document.createElement("button");
 			saveButton.type = "submit";
 			saveButton.className = "button";
-			saveButton.textContent = "Save";
+			saveButton.textContent = isNew ? "Create card" : "Save";
 			buttons.appendChild(saveButton);
 		}
 		form.appendChild(buttons);
@@ -409,8 +449,22 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 			}
 		});
 
-		form.addEventListener("submit", () => {
+		form.addEventListener("submit", (event) => {
 			if (options.readOnly) {
+				return;
+			}
+			if (isNew) {
+				const values = collectNewCardValues(controls, richTextEditor);
+				if (!values["Title"]) {
+					// a card without title cannot be created - keep the dialog open
+					event.preventDefault();
+					const titleControl = controls.get(editorFields[0]);
+					if (titleControl !== undefined) {
+						titleControl.focus();
+					}
+					return;
+				}
+				result = values;
 				return;
 			}
 			const changes: Record<string, unknown> = {};

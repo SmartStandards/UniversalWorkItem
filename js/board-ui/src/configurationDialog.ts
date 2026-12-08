@@ -12,6 +12,7 @@ import {
   testConnectorConfiguration
 } from "./boardApi";
 import { BoardFieldDefinition } from "./model";
+import { BoardColors, BoardIcons, DefaultBoardIconName, createBoardIconSvg, getBoardColor } from "./boardIcons";
 
 /**
  * UI metadata of the supported connector types.
@@ -63,7 +64,9 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     promotedFieldNames: [],
     teamName: "",
     hiddenWorkItemClasses: [],
-    tagSemantics: []
+    tagSemantics: [],
+    iconName: "",
+    color: ""
   };
 }
 
@@ -532,6 +535,53 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       };
 
       rows.push(createElement("div", "config-section-title editor-row-wide", "Board properties"));
+
+      // board properties: icon and color (board navigation)
+      let selectedIcon = configuration.iconName || DefaultBoardIconName;
+      let selectedColor = getBoardColor(configuration.color, configuration.boardId || titleInput.value || "new");
+      const appearance = createElement("div", "config-appearance editor-row-wide");
+      const iconList = createElement("div", "config-icon-list");
+      const colorList = createElement("div", "config-color-list");
+      const colorInput = createTextInput(selectedColor, "color");
+      colorInput.className = "config-color-input";
+      colorInput.title = "Custom color";
+
+      const renderAppearance = (): void => {
+        iconList.replaceChildren();
+        for (const icon of BoardIcons) {
+          const button = createButton("", "config-icon-choice", () => {
+            selectedIcon = icon.name;
+            renderAppearance();
+          });
+          button.title = icon.label;
+          button.style.backgroundColor = selectedColor;
+          button.classList.toggle("selected", icon.name === selectedIcon);
+          button.appendChild(createBoardIconSvg(icon));
+          iconList.appendChild(button);
+        }
+        colorList.replaceChildren();
+        for (const color of BoardColors) {
+          const swatch = createButton("", "config-color-choice", () => {
+            selectedColor = color;
+            colorInput.value = color;
+            renderAppearance();
+          });
+          swatch.title = color;
+          swatch.style.backgroundColor = color;
+          swatch.classList.toggle("selected", color.toLowerCase() === selectedColor.toLowerCase());
+          colorList.appendChild(swatch);
+        }
+        colorList.appendChild(colorInput);
+      };
+      colorInput.addEventListener("input", () => {
+        selectedColor = colorInput.value;
+        renderAppearance();
+      });
+      appearance.appendChild(createElement("span", "editor-caption", "Icon and color (board navigation)"));
+      appearance.appendChild(iconList);
+      appearance.appendChild(colorList);
+      rows.push(appearance);
+      renderAppearance();
       rows.push(createElement(
         "span", "config-hint editor-row-wide",
         "Ticked work item types are never shown on this board (mandatory default filter)."
@@ -634,6 +684,8 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         promotedFieldNames: Array.from(promotedOriginalNames.values()),
         teamName: info.type === "AzureDevOps" ? teamSelect.value : "",
         hiddenWorkItemClasses: Array.from(hiddenClasses),
+        iconName: selectedIcon,
+        color: selectedColor,
         tagSemantics: tagSemantics
           .filter((entry) => entry.tag.trim().length > 0)
           .map((entry) => ({ tag: entry.tag.trim(), semantic: entry.semantic, value: entry.value.trim() }))

@@ -41,9 +41,9 @@ button {
 .toolbar {
 	display: flex;
 	flex-wrap: wrap;
-	align-items: center;
-	gap: 14px;
-	padding: 10px 16px;
+	align-items: flex-end;
+	gap: 6px 10px;
+	padding: 5px 10px 6px;
 	background: var(--toolbar);
 	color: var(--toolbar-text);
 	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
@@ -56,17 +56,20 @@ button {
 	letter-spacing: 0.3px;
 }
 
+/* caption in tiny letters ABOVE its combobox (saves horizontal space) */
 .toolbar-field {
 	display: flex;
-	align-items: center;
-	gap: 6px;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 1px;
 }
 
 .field-caption {
-	font-size: 11px;
+	font-size: 9px;
 	font-weight: 600;
 	text-transform: uppercase;
-	letter-spacing: 0.6px;
+	letter-spacing: 0.5px;
+	line-height: 11px;
 	color: #9ca3af;
 }
 
@@ -99,9 +102,9 @@ button {
 .combo select {
 	appearance: none;
 	-webkit-appearance: none;
-	min-width: 150px;
-	height: 32px;
-	padding: 0 32px 0 12px;
+	min-width: 120px;
+	height: 28px;
+	padding: 0 28px 0 10px;
 	font: inherit;
 	font-size: 13px;
 	color: var(--toolbar-text);
@@ -136,8 +139,8 @@ button {
 /* buttons */
 
 .button {
-	height: 32px;
-	padding: 0 14px;
+	height: 28px;
+	padding: 0 12px;
 	font-size: 13px;
 	font-weight: 600;
 	color: #ffffff;
@@ -167,10 +170,19 @@ button {
 	position: relative;
 	display: inline-flex;
 	align-items: center;
-	gap: 8px;
+	gap: 6px;
+	height: 28px;
 	font-size: 12px;
 	cursor: pointer;
 	user-select: none;
+}
+
+.switch-field[hidden] {
+	display: none;
+}
+
+.switch-text:empty {
+	display: none;
 }
 
 .switch-field.disabled {
@@ -260,9 +272,31 @@ button {
 
 .board-grid {
 	display: grid;
-	column-gap: 10px;
+	column-gap: 8px;
 	align-items: start;
-	padding-top: 10px;
+	padding-top: 8px;
+	/* the columns always reach down to the bottom edge of the viewport (the last grid row is '1fr') */
+	min-height: 100%;
+	box-sizing: border-box;
+}
+
+.board {
+	padding: 0 10px 10px 10px;
+}
+
+.cell.filler {
+	min-height: 0;
+	padding: 0;
+}
+
+/* permanently hidden columns (only rendered with 'show hidden columns') */
+.column-header.hidden-column,
+.cell.hidden-column {
+	opacity: 0.45;
+}
+
+.column-header.hidden-column .header-title {
+	text-decoration: line-through;
 }
 
 .count-pill {
@@ -1373,12 +1407,17 @@ textarea.editor-input {
 
 .mobile-tabs {
 	display: flex;
+	flex: 0 0 auto;
 	gap: 6px;
-	padding: 8px 10px;
+	padding: 6px 10px;
 	overflow-x: auto;
+	overflow-y: hidden;
+	overscroll-behavior-x: contain;
+	touch-action: pan-x;
+	-webkit-overflow-scrolling: touch;
 	scrollbar-width: none;
 	background: var(--surface);
-	border-bottom: 1px solid var(--border);
+	border-top: 1px solid var(--border);
 }
 
 .mobile-tabs::-webkit-scrollbar {
@@ -1408,9 +1447,104 @@ textarea.editor-input {
 	background: var(--column-header);
 }
 
+.mobile-page-area {
+	position: relative;
+	display: flex;
+	flex: 1 1 auto;
+	min-height: 0;
+}
+
+.mobile-tab.drop-target {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+/* dragging a card to the left / right edge switches the column */
+.mobile-pages.edge-left {
+	box-shadow: inset 24px 0 16px -16px var(--accent);
+}
+
+.mobile-pages.edge-right {
+	box-shadow: inset -24px 0 16px -16px var(--accent);
+}
+
+/* thin scroll indicator, expands on touch to a bar with 'to top' / 'to bottom' buttons */
+.mobile-scroll {
+	position: absolute;
+	top: 8px;
+	bottom: 8px;
+	right: 0;
+	z-index: 5;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	width: 14px;
+	touch-action: none;
+	transition: width 0.15s, background 0.15s;
+}
+
+.mobile-scroll[hidden] {
+	display: none;
+}
+
+.mobile-scroll-button {
+	display: none;
+	flex: 0 0 auto;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	font-size: 12px;
+	color: var(--toolbar-text);
+	background: var(--toolbar);
+	border: none;
+	border-radius: var(--radius);
+	cursor: pointer;
+}
+
+.mobile-scroll-track {
+	position: relative;
+	flex: 1 1 auto;
+	width: 4px;
+	margin-left: 6px;
+	border-radius: 2px;
+	background: transparent;
+}
+
+.mobile-scroll-thumb {
+	position: absolute;
+	left: 0;
+	right: 0;
+	border-radius: 2px;
+	background: rgba(100, 116, 139, 0.55);
+	pointer-events: none;
+}
+
+.mobile-scroll.expanded,
+.mobile-scroll:hover {
+	width: 40px;
+	gap: 4px;
+	padding: 4px 0;
+	background: rgba(15, 23, 42, 0.12);
+	border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.mobile-scroll.expanded .mobile-scroll-button,
+.mobile-scroll:hover .mobile-scroll-button {
+	display: block;
+}
+
+.mobile-scroll.expanded .mobile-scroll-track,
+.mobile-scroll:hover .mobile-scroll-track {
+	width: 12px;
+	margin-left: 0;
+	background: rgba(100, 116, 139, 0.2);
+	cursor: pointer;
+}
+
 .mobile-pages {
 	display: flex;
 	flex: 1 1 auto;
+	min-width: 0;
 	overflow-x: auto;
 	overflow-y: hidden;
 	scroll-snap-type: x mandatory;
@@ -1428,7 +1562,7 @@ textarea.editor-input {
 	flex-direction: column;
 	flex: 0 0 100%;
 	box-sizing: border-box;
-	padding: 10px 12px 0;
+	padding: 10px 16px 0 12px;
 	scroll-snap-align: start;
 	scroll-snap-stop: always;
 	overflow-y: auto;
@@ -1497,5 +1631,407 @@ textarea.editor-input {
 
 	.editor-body {
 		flex: 1 1 auto;
+	}
+}
+
+/* subtle (gray) 'new card' strips at the top and the bottom of every column (only one in empty columns) */
+.new-card-strip {
+	display: block;
+	width: 100%;
+	height: 22px;
+	padding: 0;
+	font-size: 11px;
+	font-weight: 600;
+	color: #94a3b8;
+	background: transparent;
+	border: 1px dashed #cbd5e1;
+	border-radius: 6px;
+	cursor: pointer;
+	opacity: 0.75;
+	transition: background 0.15s, color 0.15s, opacity 0.15s, border-color 0.15s;
+}
+
+.new-card-strip.top {
+	margin-bottom: 6px;
+}
+
+.new-card-strip.bottom {
+	margin-top: 6px;
+}
+
+.new-card-strip:hover,
+.new-card-strip:focus-visible {
+	color: #475569;
+	background: rgba(148, 163, 184, 0.18);
+	border-color: #94a3b8;
+	opacity: 1;
+	outline: none;
+}
+
+.new-card-strip:active {
+	transform: scale(0.98);
+}
+
+/* '+' button right of the last column (adds a board column) */
+.add-column-button {
+	position: sticky;
+	top: 0;
+	z-index: 3;
+	align-self: stretch;
+	width: 40px;
+	min-height: 36px;
+	padding: 0;
+	font-size: 22px;
+	font-weight: 700;
+	color: var(--accent);
+	background: var(--accent-soft);
+	border: 1.5px dashed var(--accent);
+	border-radius: var(--radius) var(--radius) 0 0;
+	cursor: pointer;
+	transition: background 0.15s, color 0.15s;
+}
+
+.add-column-button:hover,
+.add-column-button:focus-visible {
+	color: #ffffff;
+	background: var(--accent);
+	border-style: solid;
+	outline: none;
+}
+
+/* application shell: board rail (left) + content */
+
+.app-shell {
+	display: flex;
+	flex: 1 1 auto;
+	min-height: 0;
+}
+
+.app-content {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+}
+
+/* icon-only toolbar buttons (connectors, reload, board options) */
+.icon-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	color: #d1d5db;
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: var(--radius);
+	cursor: pointer;
+	transition: background 0.15s, color 0.15s;
+}
+
+.icon-button:hover,
+.icon-button:focus-visible {
+	color: #ffffff;
+	background: var(--toolbar-control);
+	border-color: var(--toolbar-border);
+	outline: none;
+}
+
+/* board rail: one colored icon per board, pinned wide = icon + name */
+.board-rail {
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 auto;
+	width: 48px;
+	background: var(--toolbar);
+	border-right: 1px solid var(--toolbar-border);
+	transition: width 0.15s;
+	z-index: 11;
+}
+
+.board-rail.wide {
+	width: 200px;
+}
+
+.board-rail-list {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	gap: 4px;
+	padding: 6px;
+	overflow-y: auto;
+	overflow-x: hidden;
+}
+
+.board-rail-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	padding: 2px;
+	color: #d1d5db;
+	background: transparent;
+	border: 2px solid transparent;
+	border-radius: 9px;
+	cursor: pointer;
+	text-align: left;
+	transition: background 0.15s, border-color 0.15s;
+}
+
+.board-rail-item:hover {
+	background: var(--toolbar-control);
+}
+
+.board-rail-item.active {
+	color: #ffffff;
+	border-color: var(--accent);
+}
+
+.board-rail-name {
+	display: none;
+	overflow: hidden;
+	font-size: 13px;
+	font-weight: 600;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.board-rail.wide .board-rail-name {
+	display: inline;
+}
+
+.board-badge {
+	display: inline-flex;
+	flex: 0 0 auto;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	color: #ffffff;
+	border-radius: 7px;
+}
+
+.board-rail-pin {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 32px;
+	margin: 6px;
+	color: #6b7280;
+	background: transparent;
+	border: none;
+	border-radius: var(--radius);
+	cursor: pointer;
+}
+
+.board-rail-pin:hover {
+	color: #ffffff;
+	background: var(--toolbar-control);
+}
+
+.board-rail-pin.active {
+	color: var(--accent);
+}
+
+/* board selector: only on small screens, as fixed footer */
+.mobile-board-footer {
+	display: none;
+}
+
+/* quick filter buttons of the known tags (next to the funnel): at most 3 rows, further tags run out to the right */
+.filter-quick-tags {
+	display: grid;
+	grid-auto-flow: column;
+	grid-template-rows: repeat(var(--quick-tag-rows, 1), auto);
+	justify-content: start;
+	gap: 3px 4px;
+	flex: 1 1 0;
+	min-width: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: thin;
+}
+
+.filter-quick-tags[hidden] {
+	display: none;
+}
+
+.filter-quick-tag {
+	height: 22px;
+	padding: 0 8px;
+	font-size: 11px;
+	white-space: nowrap;
+	color: var(--muted);
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 11px;
+	cursor: pointer;
+}
+
+.filter-quick-tag:hover:not(:disabled) {
+	color: var(--text);
+	border-color: var(--accent);
+}
+
+.filter-quick-tag.active,
+.filter-quick-tag:disabled {
+	color: var(--accent);
+	border-color: var(--accent);
+	background: var(--accent-soft);
+	cursor: default;
+}
+
+/* board options: icon and color */
+.config-appearance {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.config-icon-list,
+.config-color-list {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.config-icon-choice {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 34px;
+	height: 34px;
+	padding: 0;
+	color: #ffffff;
+	border: 2px solid transparent;
+	border-radius: 8px;
+	cursor: pointer;
+	opacity: 0.55;
+}
+
+.config-color-choice {
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 2px solid transparent;
+	border-radius: 50%;
+	cursor: pointer;
+}
+
+.config-icon-choice.selected,
+.config-color-choice.selected {
+	border-color: var(--text);
+	opacity: 1;
+}
+
+.config-color-input {
+	width: 34px;
+	height: 26px;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: transparent;
+	cursor: pointer;
+}
+
+@media (max-width: 700px) {
+
+	.board-rail {
+		display: none;
+	}
+
+	.mobile-board-footer {
+		display: flex;
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 20;
+		padding: 6px 10px;
+		background: var(--toolbar);
+		box-shadow: 0 -2px 6px rgba(0, 0, 0, 0.25);
+	}
+
+	.mobile-board-button {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex: 1 1 auto;
+		padding: 2px 6px;
+		color: var(--toolbar-text);
+		background: var(--toolbar-control);
+		border: 1px solid var(--toolbar-border);
+		border-radius: var(--radius);
+		font: inherit;
+		font-weight: 600;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.mobile-board-button::after {
+		content: "";
+		margin-left: auto;
+		margin-right: 6px;
+		width: 6px;
+		height: 6px;
+		border-left: 2px solid #9ca3af;
+		border-top: 2px solid #9ca3af;
+		transform: rotate(45deg);
+	}
+
+	.mobile-board-list {
+		position: absolute;
+		left: 10px;
+		right: 10px;
+		bottom: 100%;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		max-height: 60vh;
+		padding: 4px;
+		overflow-y: auto;
+		background: var(--toolbar);
+		border: 1px solid var(--toolbar-border);
+		border-radius: var(--radius) var(--radius) 0 0;
+		box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.35);
+	}
+
+	.mobile-board-list[hidden] {
+		display: none;
+	}
+
+	.mobile-board-item {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 3px 6px;
+		color: #d1d5db;
+		background: transparent;
+		border: none;
+		border-radius: var(--radius);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.mobile-board-item:hover,
+	.mobile-board-item.active {
+		color: #ffffff;
+		background: var(--toolbar-control);
+	}
+
+	.mobile-board-name {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.app-shell {
+		padding-bottom: 42px;
 	}
 }

@@ -44,6 +44,17 @@ export interface ViewState {
   cardLimit: number;
   /** True = the newest cards are loaded (default), false = the oldest ones. */
   newestFirst: boolean;
+  /** Permanently hidden column values (key: dimension + '=' + value, see getHiddenColumnKey). */
+  hiddenColumns: Set<string>;
+  /** True = hidden columns are displayed anyway (dimmed). */
+  showHiddenColumns: boolean;
+}
+
+/**
+ * The key of a hidden column: per dimension (field) and value - independent of the position within the column tree.
+ */
+export function getHiddenColumnKey(dimension: Dimension, value: string): string {
+  return dimension + "=" + value;
 }
 
 export const UnassignedLabel = "(unassigned)";
@@ -198,7 +209,9 @@ export function createDefaultViewState(): ViewState {
     collapsedGroups: new Set<string>(),
     columnOrders: {},
     cardLimit: DefaultCardLimit,
-    newestFirst: true
+    newestFirst: true,
+    hiddenColumns: new Set<string>(),
+    showHiddenColumns: false
   };
 }
 
@@ -256,7 +269,9 @@ export function saveViewState(boardId: string, view: ViewState): void {
       toggledSplits: Array.from(view.toggledSplits),
       expandedAreas: Array.from(view.expandedAreas),
       collapsedGroups: Array.from(view.collapsedGroups),
-      columnOrders: view.columnOrders
+      columnOrders: view.columnOrders,
+      hiddenColumns: Array.from(view.hiddenColumns),
+      showHiddenColumns: view.showHiddenColumns
     };
     window.localStorage.setItem(viewStorageKeyPrefix + boardId, JSON.stringify(stored));
   } catch (error) {
@@ -299,6 +314,8 @@ export function loadViewState(boardId: string): ViewState {
     view.toggledSplits = readSet(stored["toggledSplits"]);
     view.expandedAreas = readSet(stored["expandedAreas"]);
     view.collapsedGroups = readSet(stored["collapsedGroups"]);
+    view.hiddenColumns = readSet(stored["hiddenColumns"]);
+    view.showHiddenColumns = stored["showHiddenColumns"] === true;
 
     const orders = stored["columnOrders"];
     if (orders !== null && typeof orders === "object" && !Array.isArray(orders)) {

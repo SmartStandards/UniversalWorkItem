@@ -18,14 +18,20 @@ namespace Collaboration.WorkTracking.Boards {
     private static readonly AsyncLocal<string> _CurrentBoardId = new AsyncLocal<string>();
 
     private readonly BoardRegistry _Registry;
+    private readonly BoardMetadataStore _MetadataStore;
 
-    public BoardWorkItemRepositoryFacade(BoardRegistry registry) {
+    public BoardWorkItemRepositoryFacade(BoardRegistry registry, BoardMetadataStore metadataStore) {
 
       if (registry == null) {
         throw new ArgumentNullException(nameof(registry));
       }
 
+      if (metadataStore == null) {
+        throw new ArgumentNullException(nameof(metadataStore));
+      }
+
       _Registry = registry;
+      _MetadataStore = metadataStore;
     }
 
     /// <summary>
@@ -47,6 +53,12 @@ namespace Collaboration.WorkTracking.Boards {
 
     private IWorkItemRepository CurrentRepository {
       get {
+        return this.CurrentBoard.Repository;
+      }
+    }
+
+    private BoardRegistration CurrentBoard {
+      get {
 
         string boardId = _CurrentBoardId.Value;
         BoardRegistration board;
@@ -55,16 +67,48 @@ namespace Collaboration.WorkTracking.Boards {
           throw new InvalidOperationException($"Unknown board '{boardId}'.");
         }
 
-        return board.Repository;
+        return board;
       }
     }
 
     public WorkItem AddOrUpdateEntity(WorkItem entity) {
-      return this.CurrentRepository.AddOrUpdateEntity(entity);
+
+      bool hasRoutingKey;
+      string routingKey;
+      WorkItem providerEntity = ExtractRoutingKey(entity, out hasRoutingKey, out routingKey);
+
+      WorkItem result = this.CurrentRepository.AddOrUpdateEntity(providerEntity);
+
+      if (hasRoutingKey && result != null) {
+        this.StoreRoutingKey(WorkItemIdentity.FromModel(result), routingKey);
+      }
+
+      return this.EnrichEntity(result);
     }
 
     public Dictionary<string, object> AddOrUpdateEntityFields(Dictionary<string, object> fields) {
-      return this.CurrentRepository.AddOrUpdateEntityFields(fields);
+
+      string routingKey;
+      Dictionary<string, object> providerFields = ExtractRoutingKey(fields, out routingKey);
+
+      if (providerFields == null) {
+        return this.CurrentRepository.AddOrUpdateEntityFields(fields);
+      }
+
+      Dictionary<string, object> result = this.CurrentRepository.AddOrUpdateEntityFields(providerFields);
+
+      if (result == null) {
+        return null;
+      }
+
+      // a newly created card reports its (new) key within the result, an updated card has the given key
+      WorkItemIdentity key = GetKey(result);
+
+      if (key == null) {
+        key = GetKey(providerFields);
+      }
+
+      return this.ApplyRoutingKey(result, key, routingKey);
     }
 
     public bool ContainsKey(WorkItemIdentity key) {
@@ -72,7 +116,7 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public int Count(ExpressionTree filter) {
-      return this.CurrentRepository.Count(NormalizeFilter(filter));
+      return this.CurrentRepository.Count(NormalizeFilter(EnsureNoRoutingFieldFilter(filter)));
     }
 
     public int CountAll() {
@@ -88,31 +132,51 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
-      return this.CurrentRepository.GetEntities(NormalizeFilter(filter), sortedBy, limit, skip);
+      return this.EnrichEntities(this.CurrentRepository.GetEntities(NormalizeFilter(EnsureNoRoutingFieldFilter(filter)), sortedBy, limit, skip));
     }
 
     public WorkItem[] GetEntitiesByKey(WorkItemIdentity[] keysToLoad) {
-      return this.CurrentRepository.GetEntitiesByKey(keysToLoad);
+      return this.EnrichEntities(this.CurrentRepository.GetEntitiesByKey(keysToLoad));
     }
 
     public WorkItem[] GetEntitiesBySearchExpression(string searchExpression, string[] sortedBy, int limit = 100, int skip = 0) {
-      return this.CurrentRepository.GetEntitiesBySearchExpression(searchExpression, sortedBy, limit, skip);
+      return this.EnrichEntities(this.CurrentRepository.GetEntitiesBySearchExpression(searchExpression, sortedBy, limit, skip));
     }
 
     public Dictionary<string, object>[] GetEntityFields(ExpressionTree filter, string[] includedFieldNames, string[] sortedBy, int limit = 100, int skip = 0) {
-      return this.CurrentRepository.GetEntityFields(NormalizeFilter(filter), includedFieldNames, sortedBy, limit, skip);
+
+      bool includeRoutingKey;
+      string[] providerFieldNames = ExtractRoutingFieldName(includedFieldNames, out includeRoutingKey);
+
+      Dictionary<string, object>[] result = this.CurrentRepository.GetEntityFields(
+        NormalizeFilter(EnsureNoRoutingFieldFilter(filter)), providerFieldNames, sortedBy, limit, skip
+      );
+
+      return this.EnrichFields(result, includeRoutingKey);
     }
 
     public Dictionary<string, object>[] GetEntityFieldsByKey(WorkItemIdentity[] keysToLoad, string[] includedFieldNames) {
-      return this.CurrentRepository.GetEntityFieldsByKey(keysToLoad, includedFieldNames);
+
+      bool includeRoutingKey;
+      string[] providerFieldNames = ExtractRoutingFieldName(includedFieldNames, out includeRoutingKey);
+
+      return this.EnrichFields(this.CurrentRepository.GetEntityFieldsByKey(keysToLoad, providerFieldNames), includeRoutingKey);
     }
 
     public Dictionary<string, object>[] GetEntityFieldsBySearchExpression(string searchExpression, string[] includedFieldNames, string[] sortedBy, int limit = 100, int skip = 0) {
-      return this.CurrentRepository.GetEntityFieldsBySearchExpression(searchExpression, includedFieldNames, sortedBy, limit, skip);
+
+      bool includeRoutingKey;
+      string[] providerFieldNames = ExtractRoutingFieldName(includedFieldNames, out includeRoutingKey);
+
+      Dictionary<string, object>[] result = this.CurrentRepository.GetEntityFieldsBySearchExpression(
+        searchExpression, providerFieldNames, sortedBy, limit, skip
+      );
+
+      return this.EnrichFields(result, includeRoutingKey);
     }
 
     public EntityRef<WorkItemIdentity>[] GetEntityRefs(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
-      return this.CurrentRepository.GetEntityRefs(NormalizeFilter(filter), sortedBy, limit, skip);
+      return this.CurrentRepository.GetEntityRefs(NormalizeFilter(EnsureNoRoutingFieldFilter(filter)), sortedBy, limit, skip);
     }
 
     public EntityRef<WorkItemIdentity>[] GetEntityRefsByKey(WorkItemIdentity[] keysToLoad) {
@@ -128,7 +192,8 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public WorkItemIdentity[] Massupdate(ExpressionTree filter, Dictionary<string, object> fields) {
-      return this.CurrentRepository.Massupdate(NormalizeFilter(filter), fields);
+      EnsureNoRoutingFieldUpdate(fields);
+      return this.CurrentRepository.Massupdate(NormalizeFilter(EnsureNoRoutingFieldFilter(filter)), fields);
     }
 
     #region " Filter Normalization "
@@ -231,32 +296,387 @@ namespace Collaboration.WorkTracking.Boards {
     #endregion
 
     public WorkItemIdentity[] MassupdateByKeys(WorkItemIdentity[] keysToUpdate, Dictionary<string, object> fields) {
+      EnsureNoRoutingFieldUpdate(fields);
       return this.CurrentRepository.MassupdateByKeys(keysToUpdate, fields);
     }
 
     public WorkItemIdentity[] MassupdateBySearchExpression(string searchExpression, Dictionary<string, object> fields) {
+      EnsureNoRoutingFieldUpdate(fields);
       return this.CurrentRepository.MassupdateBySearchExpression(searchExpression, fields);
     }
 
     public WorkItemIdentity TryAddEntity(WorkItem entity) {
-      return this.CurrentRepository.TryAddEntity(entity);
+
+      bool hasRoutingKey;
+      string routingKey;
+      WorkItem providerEntity = ExtractRoutingKey(entity, out hasRoutingKey, out routingKey);
+
+      WorkItemIdentity result = this.CurrentRepository.TryAddEntity(providerEntity);
+
+      if (hasRoutingKey && result != null) {
+        this.StoreRoutingKey(result, routingKey);
+      }
+
+      return result;
     }
 
     public WorkItemIdentity[] TryDeleteEntities(WorkItemIdentity[] keysToDelete) {
-      return this.CurrentRepository.TryDeleteEntities(keysToDelete);
+
+      WorkItemIdentity[] deletedKeys = this.CurrentRepository.TryDeleteEntities(keysToDelete);
+
+      if (deletedKeys != null) {
+
+        string boardId = this.CurrentBoard.BoardId;
+
+        foreach (WorkItemIdentity deletedKey in deletedKeys) {
+          _MetadataStore.RemoveAssignment(boardId, deletedKey);
+        }
+
+      }
+
+      return deletedKeys;
     }
 
     public WorkItem TryUpdateEntity(WorkItem entity) {
-      return this.CurrentRepository.TryUpdateEntity(entity);
+
+      bool hasRoutingKey;
+      string routingKey;
+      WorkItem providerEntity = ExtractRoutingKey(entity, out hasRoutingKey, out routingKey);
+
+      WorkItem result = this.CurrentRepository.TryUpdateEntity(providerEntity);
+
+      if (hasRoutingKey && result != null) {
+        this.StoreRoutingKey(WorkItemIdentity.FromModel(result), routingKey);
+      }
+
+      return this.EnrichEntity(result);
     }
 
     public Dictionary<string, object> TryUpdateEntityFields(Dictionary<string, object> fields) {
-      return this.CurrentRepository.TryUpdateEntityFields(fields);
+
+      string routingKey;
+      Dictionary<string, object> providerFields = ExtractRoutingKey(fields, out routingKey);
+
+      if (providerFields == null) {
+        return this.CurrentRepository.TryUpdateEntityFields(fields);
+      }
+
+      WorkItemIdentity key = GetKey(providerFields);
+
+      if (key == null) {
+        throw new ArgumentException("The given fields must contain the key fields 'Origin' and 'OriginRelatedId'.", nameof(fields));
+      }
+
+      Dictionary<string, object> result;
+
+      if (HasNonKeyFields(providerFields)) {
+        result = this.CurrentRepository.TryUpdateEntityFields(providerFields);
+      }
+      else {
+
+        // only the virtual field was changed - the connected system is not touched at all
+        if (!this.CurrentRepository.ContainsKey(key)) {
+          return null;
+        }
+
+        result = new Dictionary<string, object>();
+      }
+
+      if (result == null) {
+        return null;
+      }
+
+      // the result only contains the DEVIATING fields - the routing key itself was applied as given
+      this.StoreRoutingKey(key, routingKey);
+
+      return result;
     }
 
     public bool TryUpdateKey(WorkItemIdentity currentKey, WorkItemIdentity newKey) {
-      return this.CurrentRepository.TryUpdateKey(currentKey, newKey);
+
+      bool updated = this.CurrentRepository.TryUpdateKey(currentKey, newKey);
+
+      if (updated) {
+        _MetadataStore.MoveCardIdentity(this.CurrentBoard.BoardId, currentKey, newKey);
+      }
+
+      return updated;
     }
+
+    #region " Virtual Routing Field (BoardMetadataStore) "
+
+    /// <summary>
+    /// Adds the routing keys of the board metadata store to the given cards. Cards with an assignment are copied
+    /// before, so the instances of the connected repository are never modified.
+    /// </summary>
+    private WorkItem[] EnrichEntities(WorkItem[] entities) {
+
+      if (entities == null || entities.Length == 0) {
+        return entities;
+      }
+
+      Dictionary<WorkItemIdentity, string> routingKeys = this.LoadRoutingKeys();
+
+      if (routingKeys.Count == 0) {
+        return entities;
+      }
+
+      WorkItem[] result = new WorkItem[entities.Length];
+
+      for (int index = 0; index < entities.Length; index++) {
+        result[index] = EnrichEntity(entities[index], routingKeys);
+      }
+
+      return result;
+    }
+
+    private WorkItem EnrichEntity(WorkItem entity) {
+
+      if (entity == null) {
+        return null;
+      }
+
+      return EnrichEntity(entity, this.LoadRoutingKeys());
+    }
+
+    private static WorkItem EnrichEntity(WorkItem entity, Dictionary<WorkItemIdentity, string> routingKeys) {
+
+      if (entity == null) {
+        return null;
+      }
+
+      string routingKey;
+
+      if (!routingKeys.TryGetValue(WorkItemIdentity.FromModel(entity), out routingKey)) {
+        return entity;
+      }
+
+      WorkItem copy = (WorkItem)JsonConvert.DeserializeObject(JsonConvert.SerializeObject(entity), entity.GetType());
+      copy.SetField(BoardRoutingField.FieldName, routingKey);
+
+      return copy;
+    }
+
+    private Dictionary<string, object>[] EnrichFields(Dictionary<string, object>[] fieldSets, bool includeRoutingKey) {
+
+      if (!includeRoutingKey || fieldSets == null || fieldSets.Length == 0) {
+        return fieldSets;
+      }
+
+      Dictionary<WorkItemIdentity, string> routingKeys = this.LoadRoutingKeys();
+
+      foreach (Dictionary<string, object> fields in fieldSets) {
+
+        WorkItemIdentity key = GetKey(fields);
+        string routingKey = null;
+
+        if (key != null) {
+          routingKeys.TryGetValue(key, out routingKey);
+        }
+
+        fields[BoardRoutingField.FieldName] = routingKey;
+      }
+
+      return fieldSets;
+    }
+
+    private Dictionary<WorkItemIdentity, string> LoadRoutingKeys() {
+
+      Dictionary<WorkItemIdentity, string> routingKeys = new Dictionary<WorkItemIdentity, string>();
+
+      foreach (BoardRoutingAssignment assignment in _MetadataStore.GetAssignments(this.CurrentBoard.BoardId)) {
+        routingKeys[new WorkItemIdentity(assignment.Origin, assignment.OriginRelatedId)] = assignment.RoutingKey;
+      }
+
+      return routingKeys;
+    }
+
+    /// <summary>
+    /// Writes the routing key of the card into the board metadata store and reports it within the result.
+    /// </summary>
+    private Dictionary<string, object> ApplyRoutingKey(Dictionary<string, object> result, WorkItemIdentity key, string routingKey) {
+
+      if (key == null) {
+        throw new InvalidOperationException("The key of the card could not be determined.");
+      }
+
+      this.StoreRoutingKey(key, routingKey);
+
+      return result;
+    }
+
+    private void StoreRoutingKey(WorkItemIdentity key, string routingKey) {
+      _MetadataStore.SetRoutingKey(this.CurrentBoard.BoardId, key, routingKey);
+    }
+
+    /// <summary>
+    /// Returns a copy of the fields without the virtual routing field (null, if the fields do not contain it).
+    /// </summary>
+    private static Dictionary<string, object> ExtractRoutingKey(Dictionary<string, object> fields, out string routingKey) {
+
+      routingKey = null;
+
+      if (fields == null) {
+        return null;
+      }
+
+      string fieldKey = BoardRoutingField.FindFieldKey(fields.Keys);
+
+      if (fieldKey == null) {
+        return null;
+      }
+
+      routingKey = ToRoutingKey(fields[fieldKey]);
+
+      Dictionary<string, object> providerFields = new Dictionary<string, object>(fields);
+      providerFields.Remove(fieldKey);
+
+      return providerFields;
+    }
+
+    /// <summary>
+    /// Returns a copy of the entity without the virtual routing field (it must never reach the connected system).
+    /// If the entity does not contain the field, the entity itself is returned.
+    /// </summary>
+    private static WorkItem ExtractRoutingKey(WorkItem entity, out bool hasRoutingKey, out string routingKey) {
+
+      hasRoutingKey = false;
+      routingKey = null;
+
+      if (entity == null || entity.AdditionalFields == null) {
+        return entity;
+      }
+
+      string fieldKey = BoardRoutingField.FindFieldKey(entity.AdditionalFields.Keys);
+
+      if (fieldKey == null) {
+        return entity;
+      }
+
+      hasRoutingKey = true;
+      routingKey = ToRoutingKey(entity.AdditionalFields[fieldKey]);
+
+      WorkItem copy = (WorkItem)JsonConvert.DeserializeObject(JsonConvert.SerializeObject(entity), entity.GetType());
+      copy.AdditionalFields.Remove(fieldKey);
+
+      return copy;
+    }
+
+    private static string ToRoutingKey(object value) {
+
+      object clrValue = ToClrValue(value);
+
+      if (clrValue == null) {
+        return null;
+      }
+
+      string routingKey = ToText(clrValue).Trim();
+
+      if (routingKey.Length == 0) {
+        return null;
+      }
+
+      return routingKey;
+    }
+
+    private static string[] ExtractRoutingFieldName(string[] includedFieldNames, out bool includeRoutingKey) {
+
+      if (includedFieldNames == null) {
+        includeRoutingKey = true;
+        return null;
+      }
+
+      includeRoutingKey = BoardRoutingField.FindFieldKey(includedFieldNames) != null;
+
+      if (!includeRoutingKey) {
+        return includedFieldNames;
+      }
+
+      return includedFieldNames.Where((fieldName) => !BoardRoutingField.IsRoutingField(fieldName)).ToArray();
+    }
+
+    private static bool HasNonKeyFields(Dictionary<string, object> fields) {
+
+      foreach (string fieldName in fields.Keys) {
+
+        bool isKeyField = (
+          string.Equals(fieldName, nameof(WorkItem.Origin), StringComparison.OrdinalIgnoreCase) ||
+          string.Equals(fieldName, nameof(WorkItem.OriginRelatedId), StringComparison.OrdinalIgnoreCase)
+        );
+
+        if (!isKeyField) {
+          return true;
+        }
+
+      }
+
+      return false;
+    }
+
+    private static WorkItemIdentity GetKey(Dictionary<string, object> fields) {
+
+      string origin = null;
+      string originRelatedId = null;
+
+      foreach (KeyValuePair<string, object> field in fields) {
+
+        if (string.Equals(field.Key, nameof(WorkItem.Origin), StringComparison.OrdinalIgnoreCase)) {
+          origin = ToText(ToClrValue(field.Value));
+        }
+        else if (string.Equals(field.Key, nameof(WorkItem.OriginRelatedId), StringComparison.OrdinalIgnoreCase)) {
+          originRelatedId = ToText(ToClrValue(field.Value));
+        }
+
+      }
+
+      if (string.IsNullOrEmpty(origin) || string.IsNullOrEmpty(originRelatedId)) {
+        return null;
+      }
+
+      return new WorkItemIdentity(origin, originRelatedId);
+    }
+
+    /// <summary>
+    /// The virtual field cannot be evaluated by the connected system - such filters are rejected (never silently dropped).
+    /// </summary>
+    private static ExpressionTree EnsureNoRoutingFieldFilter(ExpressionTree filter) {
+
+      if (filter == null) {
+        return null;
+      }
+
+      if (filter.Predicates != null) {
+
+        foreach (FieldPredicate predicate in filter.Predicates) {
+
+          if (predicate != null && BoardRoutingField.IsRoutingField(predicate.FieldName)) {
+            throw new NotSupportedException($"Filtering by the board field '{BoardRoutingField.FieldName}' is not supported.");
+          }
+
+        }
+
+      }
+
+      if (filter.SubTree != null) {
+
+        foreach (ExpressionTree subTree in filter.SubTree) {
+          EnsureNoRoutingFieldFilter(subTree);
+        }
+
+      }
+
+      return filter;
+    }
+
+    private static void EnsureNoRoutingFieldUpdate(Dictionary<string, object> fields) {
+
+      if (fields != null && BoardRoutingField.FindFieldKey(fields.Keys) != null) {
+        throw new NotSupportedException($"Mass updates of the board field '{BoardRoutingField.FieldName}' are not supported.");
+      }
+
+    }
+
+    #endregion
 
   }
 

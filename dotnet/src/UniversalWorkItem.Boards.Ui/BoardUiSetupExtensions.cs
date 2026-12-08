@@ -58,6 +58,8 @@ namespace Collaboration.WorkTracking.Boards {
       string routePrefix = NormalizeRoutePrefix(mountPath);
 
       services.TryAddSingleton<BoardRegistry>();
+      // hosts register a persistent store; without one the board metadata only lives in memory
+      services.TryAddSingleton<BoardMetadataStore>((serviceProvider) => new BoardMetadataStore(new InMemoryBoardMetadataStorage()));
       services.TryAddSingleton<IBoardManagementService, BoardManagementService>();
       services.TryAddSingleton<IBoardCatalogService, BoardCatalogService>();
       services.TryAddSingleton<IWorkItemRepository, BoardWorkItemRepositoryFacade>();
@@ -177,6 +179,9 @@ namespace Collaboration.WorkTracking.Boards {
 
       ConnectorConfigurationStore store = serviceProvider.GetRequiredService<ConnectorConfigurationStore>();
       BoardRegistry registry = serviceProvider.GetRequiredService<BoardRegistry>();
+
+      // first start: a ready-to-use board based on the file system connector
+      DefaultBoardSetup.EnsureDefaultConfiguration(store);
 
       foreach (string problem in ConnectorConfigurationService.RegisterStoredBoards(store, registry)) {
         Console.Error.WriteLine("Connector configuration skipped: " + problem);

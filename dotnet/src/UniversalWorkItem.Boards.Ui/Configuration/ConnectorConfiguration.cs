@@ -38,9 +38,35 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _HiddenWorkItemClasses = new string[0];
     private BoardTagSemantic[] _TagSemantics = new BoardTagSemantic[0];
     private string _TeamName = string.Empty;
+    private string _IconName = string.Empty;
+    private string _Color = string.Empty;
 
     /// <summary>
-    /// AzureDevOps: the team whose Kanban board columns are exposed as sub-states (e.g. 'Signed-Off').
+    /// The name of the icon of the board within the board navigation (empty = UI default).
+    /// </summary>
+    public string IconName {
+      get {
+        return _IconName;
+      }
+      set {
+        _IconName = value;
+      }
+    }
+
+    /// <summary>
+    /// The background color behind the (white) board icon, e.g. '#2563eb' (empty = UI default).
+    /// </summary>
+    public string Color {
+      get {
+        return _Color;
+      }
+      set {
+        _Color = value;
+      }
+    }
+
+    /// <summary>
+    /// AzureDevOps: the team whose
     /// Empty = no team board (only the native work item states are used).
     /// </summary>
     public string TeamName {
@@ -314,6 +340,26 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _HiddenWorkItemClasses = new string[0];
     private BoardTagSemantic[] _TagSemantics = new BoardTagSemantic[0];
     private string _TeamName = string.Empty;
+    private string _IconName = string.Empty;
+    private string _Color = string.Empty;
+
+    public string IconName {
+      get {
+        return _IconName;
+      }
+      set {
+        _IconName = value;
+      }
+    }
+
+    public string Color {
+      get {
+        return _Color;
+      }
+      set {
+        _Color = value;
+      }
+    }
 
     public string TeamName {
       get {
