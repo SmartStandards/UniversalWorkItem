@@ -151,6 +151,9 @@ namespace Collaboration.WorkTracking.Boards {
         copy.TagSemantics = configuration.TagSemantics;
         copy.IconName = configuration.IconName;
         copy.Color = configuration.Color;
+        copy.SourceBoardIds = configuration.SourceBoardIds;
+        copy.DefaultSourceBoardId = configuration.DefaultSourceBoardId;
+        copy.AllowCrossSourceMoves = configuration.AllowCrossSourceMoves;
         copy.AccessToken = this.Protect(configuration.AccessToken);
 
         protectedCopies.Add(copy);

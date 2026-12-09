@@ -10,6 +10,11 @@ namespace Collaboration.WorkTracking.Boards {
     public const string Trello = "Trello";
     public const string FileSystem = "FileSystem";
 
+    /// <summary>
+    /// Multi-source board: combines other (single-source) connector boards via area routing.
+    /// </summary>
+    public const string Composite = "Composite";
+
   }
 
   /// <summary>
@@ -40,6 +45,46 @@ namespace Collaboration.WorkTracking.Boards {
     private string _TeamName = string.Empty;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
+    private string[] _SourceBoardIds = new string[0];
+    private string _DefaultSourceBoardId = string.Empty;
+    private bool _AllowCrossSourceMoves = false;
+
+    /// <summary>
+    /// Composite: the ids of the (single-source) connector boards which are combined by this board. The credentials
+    /// stay with the referenced connector boards (configured once per connection).
+    /// </summary>
+    public string[] SourceBoardIds {
+      get {
+        return _SourceBoardIds;
+      }
+      set {
+        _SourceBoardIds = value;
+      }
+    }
+
+    /// <summary>
+    /// Composite: the source board which receives new cards whose area does not address a source (empty = the first source).
+    /// </summary>
+    public string DefaultSourceBoardId {
+      get {
+        return _DefaultSourceBoardId;
+      }
+      set {
+        _DefaultSourceBoardId = value;
+      }
+    }
+
+    /// <summary>
+    /// Composite: true = cards may be moved between all sources (in every direction), default: rejected.
+    /// </summary>
+    public bool AllowCrossSourceMoves {
+      get {
+        return _AllowCrossSourceMoves;
+      }
+      set {
+        _AllowCrossSourceMoves = value;
+      }
+    }
 
     /// <summary>
     /// The name of the icon of the board within the board navigation (empty = UI default).
@@ -342,6 +387,36 @@ namespace Collaboration.WorkTracking.Boards {
     private string _TeamName = string.Empty;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
+    private string[] _SourceBoardIds = new string[0];
+    private string _DefaultSourceBoardId = string.Empty;
+    private bool _AllowCrossSourceMoves = false;
+
+    public string[] SourceBoardIds {
+      get {
+        return _SourceBoardIds;
+      }
+      set {
+        _SourceBoardIds = value;
+      }
+    }
+
+    public string DefaultSourceBoardId {
+      get {
+        return _DefaultSourceBoardId;
+      }
+      set {
+        _DefaultSourceBoardId = value;
+      }
+    }
+
+    public bool AllowCrossSourceMoves {
+      get {
+        return _AllowCrossSourceMoves;
+      }
+      set {
+        _AllowCrossSourceMoves = value;
+      }
+    }
 
     public string IconName {
       get {

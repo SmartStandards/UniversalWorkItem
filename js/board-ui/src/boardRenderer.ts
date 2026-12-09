@@ -876,10 +876,38 @@ export function renderMobileBoard(
     edgeTimer = 0;
     edgeDirection = 0;
   };
-  pages.addEventListener("dragover", (event) => {
+  const pageArea = createElement("div", "mobile-page-area");
+  const acceptDrag = (event: DragEvent): void => {
+    // the whole mobile board accepts the drag (no 'forbidden' cursor at the edges, headers or gaps)
+    if (draggedCard === null || callbacks.onCardDropped === null) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer !== null) {
+      event.dataTransfer.dropEffect = "move";
+    }
+  };
+  container.addEventListener("dragover", acceptDrag);
+  container.addEventListener("dragenter", acceptDrag);
+  pageArea.addEventListener("drop", (event) => {
+    // dropped outside of a cell (edge, header, scroll indicator): the card goes into the visible column
+    const onCardDropped = callbacks.onCardDropped;
+    if (draggedCard === null || onCardDropped === null || pages.clientWidth === 0) {
+      return;
+    }
+    event.preventDefault();
+    const card = draggedCard;
+    const leaf = leaves[Math.round(pages.scrollLeft / pages.clientWidth)];
+    clearDropHighlights();
+    if (leaf !== undefined) {
+      onCardDropped(card, { assignments: leaf.assignments, orderedCards: null, insertIndex: 0 });
+    }
+  });
+  pageArea.addEventListener("dragover", (event) => {
     if (draggedCard === null || pages.clientWidth === 0) {
       return;
     }
+    acceptDrag(event);
     const rect = pages.getBoundingClientRect();
     let direction = 0;
     if (event.clientX < rect.left + mobileEdgeWidth) {
@@ -910,11 +938,11 @@ export function renderMobileBoard(
     clearEdgeTimer();
     pages.classList.remove("edge-left", "edge-right");
   };
-  pages.addEventListener("drop", endEdgeScrolling, true);
-  pages.addEventListener("dragend", endEdgeScrolling, true);
-  pages.addEventListener("dragleave", (event) => {
+  pageArea.addEventListener("drop", endEdgeScrolling, true);
+  pageArea.addEventListener("dragend", endEdgeScrolling, true);
+  pageArea.addEventListener("dragleave", (event) => {
     const related = event.relatedTarget as Node | null;
-    if (related === null || !pages.contains(related)) {
+    if (related === null || !pageArea.contains(related)) {
       endEdgeScrolling();
     }
   });
@@ -954,7 +982,6 @@ export function renderMobileBoard(
   }, { passive: true });
 
   // the column tabs are at the bottom (directly above the board picker of the footer)
-  const pageArea = createElement("div", "mobile-page-area");
   pageArea.appendChild(pages);
   pageArea.appendChild(scrollIndicator.element);
   container.appendChild(pageArea);

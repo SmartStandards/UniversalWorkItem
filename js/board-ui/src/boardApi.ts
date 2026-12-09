@@ -8,7 +8,7 @@ const catalogServiceUrl = "boardApi/catalog/";
 /**
  * The connector types supported by the configuration UI (see ConnectorTypes on the server).
  */
-export type ConnectorType = "GitHubIssues" | "AzureDevOps" | "Trello" | "FileSystem";
+export type ConnectorType = "GitHubIssues" | "AzureDevOps" | "Trello" | "FileSystem" | "Composite";
 
 /**
  * Connector configuration as exchanged with IConnectorConfigurationService (access token and api key are write-only).
@@ -49,6 +49,12 @@ export interface ConnectorConfiguration {
   iconName: string;
   /** The background color behind the white board icon (empty = derived from the board id). */
   color: string;
+  /** Composite (multi-source board): the combined single-source boards. */
+  sourceBoardIds: string[] | null;
+  /** Composite: the source board which receives new cards (empty = the first source). */
+  defaultSourceBoardId: string;
+  /** Composite: cards may be moved between the sources (copy + delete). */
+  allowCrossSourceMoves: boolean;
 }
 
 /** Well-known tag meanings (see BoardTagSemantics on the server). */

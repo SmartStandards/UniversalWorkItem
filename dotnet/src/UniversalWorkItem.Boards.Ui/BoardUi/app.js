@@ -1580,8 +1580,30 @@
 			edgeTimer = 0;
 			edgeDirection = 0;
 		};
-		pages.addEventListener("dragover", (event) => {
+		const pageArea = createElement$2("div", "mobile-page-area");
+		const acceptDrag = (event) => {
+			if (draggedCard === null || callbacks.onCardDropped === null) return;
+			event.preventDefault();
+			if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "move";
+		};
+		container.addEventListener("dragover", acceptDrag);
+		container.addEventListener("dragenter", acceptDrag);
+		pageArea.addEventListener("drop", (event) => {
+			const onCardDropped = callbacks.onCardDropped;
+			if (draggedCard === null || onCardDropped === null || pages.clientWidth === 0) return;
+			event.preventDefault();
+			const card = draggedCard;
+			const leaf = leaves[Math.round(pages.scrollLeft / pages.clientWidth)];
+			clearDropHighlights();
+			if (leaf !== void 0) onCardDropped(card, {
+				assignments: leaf.assignments,
+				orderedCards: null,
+				insertIndex: 0
+			});
+		});
+		pageArea.addEventListener("dragover", (event) => {
 			if (draggedCard === null || pages.clientWidth === 0) return;
+			acceptDrag(event);
 			const rect = pages.getBoundingClientRect();
 			let direction = 0;
 			if (event.clientX < rect.left + mobileEdgeWidth) direction = -1;
@@ -1606,11 +1628,11 @@
 			clearEdgeTimer();
 			pages.classList.remove("edge-left", "edge-right");
 		};
-		pages.addEventListener("drop", endEdgeScrolling, true);
-		pages.addEventListener("dragend", endEdgeScrolling, true);
-		pages.addEventListener("dragleave", (event) => {
+		pageArea.addEventListener("drop", endEdgeScrolling, true);
+		pageArea.addEventListener("dragend", endEdgeScrolling, true);
+		pageArea.addEventListener("dragleave", (event) => {
 			const related = event.relatedTarget;
-			if (related === null || !pages.contains(related)) endEdgeScrolling();
+			if (related === null || !pageArea.contains(related)) endEdgeScrolling();
 		});
 		const scrollIndicator = createMobileScrollIndicator(() => {
 			const page = pages.children[Math.round(pages.scrollLeft / Math.max(1, pages.clientWidth))];
@@ -1637,7 +1659,6 @@
 				scrollIndicator.update();
 			}
 		}, { passive: true });
-		const pageArea = createElement$2("div", "mobile-page-area");
 		pageArea.appendChild(pages);
 		pageArea.appendChild(scrollIndicator.element);
 		container.appendChild(pageArea);
@@ -2745,6 +2766,11 @@
 			type: "FileSystem",
 			label: "File system (JSON files)",
 			systemName: "the file system"
+		},
+		{
+			type: "Composite",
+			label: "Multi-source board (combines boards)",
+			systemName: "the source boards"
 		}
 	];
 	function getConnectorTypeInfo(type) {
@@ -2778,7 +2804,10 @@
 			hiddenWorkItemClasses: [],
 			tagSemantics: [],
 			iconName: "",
-			color: ""
+			color: "",
+			sourceBoardIds: [],
+			defaultSourceBoardId: "",
+			allowCrossSourceMoves: false
 		};
 	}
 	function createElement$1(tagName, className, text) {
@@ -2832,6 +2861,7 @@
 			case "AzureDevOps": return configuration.serverUrl + "/" + configuration.projectName;
 			case "Trello": return "board " + configuration.externalBoardId;
 			case "FileSystem": return configuration.directoryPath;
+			case "Composite": return (configuration.sourceBoardIds || []).length + " source boards";
 			default: return configuration.owner + "/" + configuration.repositoryName;
 		}
 	}
@@ -2845,6 +2875,7 @@
 		return new Promise((resolve) => {
 			let changedBoardId = null;
 			let changed = false;
+			let allConfigurations = [];
 			const dialog = createElement$1("dialog", "editor-dialog config-dialog");
 			const form = createElement$1("form", "editor-form");
 			form.method = "dialog";
@@ -2941,6 +2972,40 @@
 				let tokenPlaceholder = "";
 				let requiredInputs = [];
 				const rows = [];
+				const selectedSources = (configuration.sourceBoardIds || []).slice();
+				const sourceList = createElement$1("div", "config-promoted-list editor-row-wide");
+				const defaultSourceSelect = createElement$1("select", "editor-input");
+				const crossMoves = createCheckbox(configuration.allowCrossSourceMoves === true, "allow moving cards between the source boards (changing the root area = copy into the other system + delete)");
+				const renderDefaultSourceOptions = (selected) => {
+					defaultSourceSelect.replaceChildren();
+					for (const boardId of selectedSources) {
+						const option = document.createElement("option");
+						option.value = boardId;
+						const source = allConfigurations.find((candidate) => candidate.boardId === boardId);
+						option.textContent = source !== void 0 ? source.title + " (" + boardId + ")" : boardId;
+						defaultSourceSelect.appendChild(option);
+					}
+					if (selectedSources.indexOf(selected) >= 0) defaultSourceSelect.value = selected;
+				};
+				const renderSourceList = () => {
+					sourceList.replaceChildren();
+					const candidates = allConfigurations.filter((candidate) => candidate.connectorType !== "Composite" && candidate.boardId !== configuration.boardId);
+					if (candidates.length === 0) sourceList.appendChild(createElement$1("span", "config-hint", "Configure the single-source boards (GitHub, Azure DevOps, Trello, ...) first."));
+					for (const candidate of candidates) {
+						const checkbox = createCheckbox(selectedSources.indexOf(candidate.boardId) >= 0, candidate.title);
+						checkbox.row.classList.add("config-promoted-item");
+						checkbox.row.appendChild(createElement$1("span", "config-promoted-detail", getConnectorTypeInfo(candidate.connectorType).label + " · area root '/" + candidate.boardId + "'"));
+						checkbox.input.addEventListener("change", () => {
+							const index = selectedSources.indexOf(candidate.boardId);
+							if (checkbox.input.checked && index < 0) selectedSources.push(candidate.boardId);
+							else if (!checkbox.input.checked && index >= 0) selectedSources.splice(index, 1);
+							renderDefaultSourceOptions(defaultSourceSelect.value);
+						});
+						sourceList.appendChild(checkbox.row);
+					}
+				};
+				renderSourceList();
+				renderDefaultSourceOptions(configuration.defaultSourceBoardId || "");
 				rows.push(createElement$1("div", "config-section-title editor-row-wide", isNew ? "New " + info.label + " board" : "Board '" + configuration.boardId + "'"));
 				rows.push(createRow("Connector type", typeSelect, void 0, true));
 				switch (info.type) {
@@ -2965,6 +3030,15 @@
 						requiredInputs = [directoryInput];
 						rows.push(createRow("Directory (on the server)", directoryInput, "Every card is stored as JSON file in this directory; it is created if it does not exist.", true));
 						break;
+					case "Composite":
+						titleInput.placeholder = "e.g. My personal board";
+						titleInput.required = true;
+						requiredInputs = [titleInput];
+						rows.push(createElement$1("span", "config-hint editor-row-wide", "Combines the cards of several configured boards (any connector types) on one board. The credentials stay with the source boards. The area of every card starts with the id of its source board - new cards go to the selected target unless their area starts with another source board id."));
+						rows.push(sourceList);
+						rows.push(createRow("Target for new cards", defaultSourceSelect, void 0, true));
+						rows.push(crossMoves.row);
+						break;
 					default:
 						titleInput.placeholder = "default: GitHub: owner/repository";
 						tokenPlaceholder = "ghp_... / github_pat_... (empty = anonymous, public repos only)";
@@ -2980,6 +3054,7 @@
 					rows.push(createRow("Max. issues", maxIssuesInput));
 				} else if (info.type === "AzureDevOps") rows.push(createRow("Personal access token", tokenInput, "PAT with scope 'Work Items: Read' (or 'Read & write' for editing). Stored encrypted on the server, never sent back to the browser.", true));
 				else if (info.type === "Trello") rows.push(createRow("Token", tokenInput, "User token authorized for the API key (scope 'read' or 'read,write'). Stored encrypted on the server.", true));
+				if (info.type === "Composite") readOnly.input.nextSibling.textContent = " read-only board (no changes are written to the source boards)";
 				rows.push(readOnly.row);
 				if (configuration.hasAccessToken && info.type === "GitHubIssues") rows.push(removeToken.row);
 				const fullText = createCheckbox(configuration.allowFullTextApproximation === true, "approximate 'contains' filters on long texts via full-text search ('CONTAINS WORDS', word/prefix matching)");
@@ -3246,6 +3321,9 @@
 					hiddenWorkItemClasses: Array.from(hiddenClasses),
 					iconName: selectedIcon,
 					color: selectedColor,
+					sourceBoardIds: selectedSources.slice(),
+					defaultSourceBoardId: info.type === "Composite" ? defaultSourceSelect.value : "",
+					allowCrossSourceMoves: crossMoves.input.checked,
 					tagSemantics: tagSemantics.filter((entry) => entry.tag.trim().length > 0).map((entry) => ({
 						tag: entry.tag.trim(),
 						semantic: entry.semantic,
@@ -3254,6 +3332,10 @@
 				});
 				const validate = () => {
 					for (const input of requiredInputs) if (!input.reportValidity()) return false;
+					if (info.type === "Composite" && selectedSources.length === 0) {
+						setStatus("Select at least one source board.", true);
+						return false;
+					}
 					return formatSchema();
 				};
 				const actions = createElement$1("div", "config-actions editor-row-wide");
@@ -3300,6 +3382,7 @@
 			};
 			const reloadList = async (selectBoardId) => {
 				const configurations = await getConnectorConfigurations();
+				allConfigurations = configurations;
 				list.replaceChildren();
 				let selected = null;
 				for (const configuration of configurations) {

@@ -27,7 +27,8 @@ const connectorTypeInfos: ConnectorTypeInfo[] = [
   { type: "GitHubIssues", label: "GitHub Issues", systemName: "GitHub" },
   { type: "AzureDevOps", label: "Azure DevOps", systemName: "Azure DevOps" },
   { type: "Trello", label: "Trello", systemName: "Trello" },
-  { type: "FileSystem", label: "File system (JSON files)", systemName: "the file system" }
+  { type: "FileSystem", label: "File system (JSON files)", systemName: "the file system" },
+  { type: "Composite", label: "Multi-source board (combines boards)", systemName: "the source boards" }
 ];
 
 function getConnectorTypeInfo(type: string): ConnectorTypeInfo {
@@ -66,7 +67,10 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     hiddenWorkItemClasses: [],
     tagSemantics: [],
     iconName: "",
-    color: ""
+    color: "",
+    sourceBoardIds: [],
+    defaultSourceBoardId: "",
+    allowCrossSourceMoves: false
   };
 }
 
@@ -131,6 +135,8 @@ function describeSource(configuration: ConnectorConfiguration): string {
       return "board " + configuration.externalBoardId;
     case "FileSystem":
       return configuration.directoryPath;
+    case "Composite":
+      return (configuration.sourceBoardIds || []).length + " source boards";
     default:
       return configuration.owner + "/" + configuration.repositoryName;
   }
@@ -146,6 +152,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
   return new Promise<string | null>((resolve) => {
     let changedBoardId: string | null = null;
     let changed = false;
+    let allConfigurations: ConnectorConfiguration[] = [];
 
     const dialog = createElement<HTMLDialogElement>("dialog", "editor-dialog config-dialog");
     const form = createElement<HTMLFormElement>("form", "editor-form");
@@ -263,6 +270,56 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       let requiredInputs: HTMLInputElement[] = [];
       const rows: HTMLElement[] = [];
 
+      // multi-source board: the combined single-source boards
+      const selectedSources: string[] = (configuration.sourceBoardIds || []).slice();
+      const sourceList = createElement("div", "config-promoted-list editor-row-wide");
+      const defaultSourceSelect = createElement<HTMLSelectElement>("select", "editor-input");
+      const crossMoves = createCheckbox(
+        configuration.allowCrossSourceMoves === true,
+        "allow moving cards between the source boards (changing the root area = copy into the other system + delete)"
+      );
+      const renderDefaultSourceOptions = (selected: string): void => {
+        defaultSourceSelect.replaceChildren();
+        for (const boardId of selectedSources) {
+          const option = document.createElement("option");
+          option.value = boardId;
+          const source = allConfigurations.find((candidate) => candidate.boardId === boardId);
+          option.textContent = source !== undefined ? source.title + " (" + boardId + ")" : boardId;
+          defaultSourceSelect.appendChild(option);
+        }
+        if (selectedSources.indexOf(selected) >= 0) {
+          defaultSourceSelect.value = selected;
+        }
+      };
+      const renderSourceList = (): void => {
+        sourceList.replaceChildren();
+        const candidates = allConfigurations.filter(
+          (candidate) => candidate.connectorType !== "Composite" && candidate.boardId !== configuration.boardId
+        );
+        if (candidates.length === 0) {
+          sourceList.appendChild(createElement("span", "config-hint", "Configure the single-source boards (GitHub, Azure DevOps, Trello, ...) first."));
+        }
+        for (const candidate of candidates) {
+          const checkbox = createCheckbox(selectedSources.indexOf(candidate.boardId) >= 0, candidate.title);
+          checkbox.row.classList.add("config-promoted-item");
+          checkbox.row.appendChild(createElement(
+            "span", "config-promoted-detail", getConnectorTypeInfo(candidate.connectorType).label + " \u00B7 area root '/" + candidate.boardId + "'"
+          ));
+          checkbox.input.addEventListener("change", () => {
+            const index = selectedSources.indexOf(candidate.boardId);
+            if (checkbox.input.checked && index < 0) {
+              selectedSources.push(candidate.boardId);
+            } else if (!checkbox.input.checked && index >= 0) {
+              selectedSources.splice(index, 1);
+            }
+            renderDefaultSourceOptions(defaultSourceSelect.value);
+          });
+          sourceList.appendChild(checkbox.row);
+        }
+      };
+      renderSourceList();
+      renderDefaultSourceOptions(configuration.defaultSourceBoardId || "");
+
       rows.push(createElement("div", "config-section-title editor-row-wide", isNew ? "New " + info.label + " board" : "Board '" + configuration.boardId + "'"));
       rows.push(createRow("Connector type", typeSelect, undefined, true));
 
@@ -303,6 +360,20 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
             "Every card is stored as JSON file in this directory; it is created if it does not exist.",
             true
           ));
+          break;
+        case "Composite":
+          titleInput.placeholder = "e.g. My personal board";
+          titleInput.required = true;
+          requiredInputs = [titleInput];
+          rows.push(createElement(
+            "span", "config-hint editor-row-wide",
+            "Combines the cards of several configured boards (any connector types) on one board. The credentials stay " +
+            "with the source boards. The area of every card starts with the id of its source board - new cards go to the " +
+            "selected target unless their area starts with another source board id."
+          ));
+          rows.push(sourceList);
+          rows.push(createRow("Target for new cards", defaultSourceSelect, undefined, true));
+          rows.push(crossMoves.row);
           break;
         default:
           titleInput.placeholder = "default: GitHub: owner/repository";
@@ -345,6 +416,9 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         ));
       }
 
+      if (info.type === "Composite") {
+        readOnly.input.nextSibling!.textContent = " read-only board (no changes are written to the source boards)";
+      }
       rows.push(readOnly.row);
 
       if (configuration.hasAccessToken && info.type === "GitHubIssues") {
@@ -686,6 +760,9 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         hiddenWorkItemClasses: Array.from(hiddenClasses),
         iconName: selectedIcon,
         color: selectedColor,
+        sourceBoardIds: selectedSources.slice(),
+        defaultSourceBoardId: info.type === "Composite" ? defaultSourceSelect.value : "",
+        allowCrossSourceMoves: crossMoves.input.checked,
         tagSemantics: tagSemantics
           .filter((entry) => entry.tag.trim().length > 0)
           .map((entry) => ({ tag: entry.tag.trim(), semantic: entry.semantic, value: entry.value.trim() }))
@@ -696,6 +773,10 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
           if (!input.reportValidity()) {
             return false;
           }
+        }
+        if (info.type === "Composite" && selectedSources.length === 0) {
+          setStatus("Select at least one source board.", true);
+          return false;
         }
         return formatSchema();
       };
@@ -761,6 +842,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
 
     const reloadList = async (selectBoardId: string | null): Promise<void> => {
       const configurations = await getConnectorConfigurations();
+      allConfigurations = configurations;
       list.replaceChildren();
 
       let selected: ConnectorConfiguration | null = null;

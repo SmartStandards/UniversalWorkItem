@@ -4,6 +4,7 @@ using Collaboration.WorkTracking.Connectors.GitHubIssues;
 using Collaboration.WorkTracking.Connectors.Trello;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 
 namespace Collaboration.WorkTracking.Boards {
@@ -84,19 +85,35 @@ namespace Collaboration.WorkTracking.Boards {
     public static string[] RegisterStoredBoards(ConnectorConfigurationStore store, BoardRegistry registry) {
 
       List<string> problems = new List<string>();
+      ConnectorConfiguration[] all = store.LoadAll();
 
-      foreach (ConnectorConfiguration configuration in store.LoadAll()) {
+      // single-source boards first, then the multi-source boards which combine them
+      IEnumerable<ConnectorConfiguration> ordered = all.OrderBy((configuration) => IsComposite(configuration) ? 1 : 0);
+
+      foreach (ConnectorConfiguration configuration in ordered) {
 
         try {
-          RegisterBoard(registry, configuration);
+          RegisterBoard(registry, configuration, all);
         }
         catch (ArgumentException ex) {
+          problems.Add("Board '" + configuration.BoardId + "': " + ex.Message);
+        }
+        catch (InvalidOperationException ex) {
           problems.Add("Board '" + configuration.BoardId + "': " + ex.Message);
         }
 
       }
 
       return problems.ToArray();
+    }
+
+    /// <summary>
+    /// True, if the given configuration describes a multi-source board.
+    /// </summary>
+    internal static bool IsComposite(ConnectorConfiguration configuration) {
+
+      return string.Equals(configuration.ConnectorType, ConnectorTypes.Composite, StringComparison.OrdinalIgnoreCase);
+
     }
 
 		/// <summary>
@@ -134,6 +151,9 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.TagSemantics = BoardTagSemantics.Normalize(configuration.TagSemantics);
 				dto.IconName = Trim(configuration.IconName);
 				dto.Color = Trim(configuration.Color);
+				dto.SourceBoardIds = NormalizeFieldNames(configuration.SourceBoardIds);
+				dto.DefaultSourceBoardId = Trim(configuration.DefaultSourceBoardId);
+				dto.AllowCrossSourceMoves = configuration.AllowCrossSourceMoves;
 
 				result.Add(dto);
 			}
@@ -149,7 +169,7 @@ namespace Collaboration.WorkTracking.Boards {
 			try {
 
 				ConnectorConfiguration effective = this.Merge(configuration);
-				IWorkItemRepository repository = CreateRepository(effective);
+				IWorkItemRepository repository = CreateRepository(effective, _Store.LoadAll());
 
 				try {
 					TestRepository(repository);
@@ -197,16 +217,40 @@ namespace Collaboration.WorkTracking.Boards {
 
 			ConnectorConfiguration effective = this.Merge(configuration);
 
-			RegisterBoard(_Registry, effective);
+			List<ConnectorConfiguration> all = _Store.LoadAll().Where(
+				(candidate) => !string.Equals(candidate.BoardId, effective.BoardId, StringComparison.OrdinalIgnoreCase)
+			).ToList();
+			all.Add(effective);
+
+			RegisterBoard(_Registry, effective, all.ToArray());
 			_Store.Save(effective);
+
+			// multi-source boards which combine this board are rebuilt (they hold own instances of the source connectors)
+			foreach (ConnectorConfiguration composite in all) {
+
+				if (IsComposite(composite) && ReferencesSource(composite, effective.BoardId)) {
+					RegisterBoard(_Registry, composite, all.ToArray());
+				}
+
+			}
 
 			return effective.BoardId;
 		}
 
 		/// <summary>
-		/// Removes a connector board.
+		/// Removes a connector board. Boards which are still combined by a multi-source board cannot be removed.
 		/// </summary>
 		public bool DeleteConnectorConfiguration(string boardId) {
+
+			foreach (ConnectorConfiguration composite in _Store.LoadAll()) {
+
+				if (IsComposite(composite) && ReferencesSource(composite, boardId)) {
+					throw new InvalidOperationException(
+						"The board '" + boardId + "' is a source of the multi-source board '" + composite.Title + "' - remove it there first."
+					);
+				}
+
+			}
 
 			bool deleted = _Store.Delete(boardId);
 
@@ -288,6 +332,24 @@ namespace Collaboration.WorkTracking.Boards {
 				defaultTitle = "Trello: " + result.ExternalBoardId;
 				boardIdSeed = "trello-" + result.ExternalBoardId;
 			}
+			else if (connectorType == ConnectorTypes.Composite) {
+
+				result.SourceBoardIds = NormalizeFieldNames(dto.SourceBoardIds);
+				result.DefaultSourceBoardId = Trim(dto.DefaultSourceBoardId);
+				result.AllowCrossSourceMoves = dto.AllowCrossSourceMoves;
+
+				if (result.SourceBoardIds.Length == 0) {
+					throw new ArgumentException("At least one source board must be selected.");
+				}
+
+				defaultTitle = "Multi-source board";
+				boardIdSeed = "multi-" + Trim(dto.Title);
+
+				if (Trim(dto.Title).Length == 0) {
+					boardIdSeed = "multi-board";
+				}
+
+			}
 			else {
 
 				result.DirectoryPath = Trim(dto.DirectoryPath);
@@ -310,6 +372,10 @@ namespace Collaboration.WorkTracking.Boards {
 			}
 
 			result.BoardId = boardId;
+
+			if (connectorType == ConnectorTypes.Composite) {
+				this.ValidateSources(result);
+			}
 
 			ConnectorConfiguration stored = this.FindStored(boardId);
 
@@ -339,7 +405,7 @@ namespace Collaboration.WorkTracking.Boards {
 				result.ApiKey = string.Empty;
 			}
 
-			if (connectorType == ConnectorTypes.FileSystem) {
+			if (connectorType == ConnectorTypes.FileSystem || connectorType == ConnectorTypes.Composite) {
 				result.AccessToken = string.Empty;
 			}
 
@@ -371,7 +437,7 @@ namespace Collaboration.WorkTracking.Boards {
 		public string DiscoverFieldSchema(ConnectorConfigurationDto configuration) {
 
 			ConnectorConfiguration effective = this.Merge(configuration);
-			IWorkItemRepository repository = CreateRepository(effective);
+			IWorkItemRepository repository = CreateRepository(effective, _Store.LoadAll());
 
 			try {
 				return BoardFieldSchema.CreateTemplateJson(DiscoverFields(repository));
@@ -394,13 +460,14 @@ namespace Collaboration.WorkTracking.Boards {
 		public BoardFieldDefinition[] GetFieldDefinitions(ConnectorConfigurationDto configuration) {
 
 			ConnectorConfiguration effective = this.Merge(configuration);
-			IWorkItemRepository repository = CreateRepository(effective);
+			ConnectorConfiguration[] all = _Store.LoadAll();
+			IWorkItemRepository repository = CreateRepository(effective, all);
 
 			try {
 
 				BoardFieldSchemaProvider provider = new BoardFieldSchemaProvider(
 					() => DiscoverFields(repository), BoardFieldSchema.Parse(effective.FieldSchemaJson), effective.PromotedFieldNames,
-					GetFullTextFieldNames(effective), CanSearchLongTexts(effective)
+					GetFullTextFieldNames(effective, all), CanSearchLongTexts(effective, all)
 				);
 
 				return provider.GetFieldDefinitions();
@@ -457,6 +524,35 @@ namespace Collaboration.WorkTracking.Boards {
 		/// return an empty array, their additional fields can be declared via the field schema overlay).
 		/// </summary>
 		internal static BoardFieldDefinition[] DiscoverFields(IWorkItemRepository repository) {
+
+			BoardScopeWorkItemRepository scopeRepository = repository as BoardScopeWorkItemRepository;
+
+			if (scopeRepository != null) {
+				return DiscoverFields(scopeRepository.Inner);
+			}
+
+			AreaRoutingWorkItemRepository routingRepository = repository as AreaRoutingWorkItemRepository;
+
+			if (routingRepository != null) {
+
+				// multi-source board: the union of the fields of all sources (first definition wins)
+				List<BoardFieldDefinition> union = new List<BoardFieldDefinition>();
+				HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+				foreach (IWorkItemRepository sourceRepository in routingRepository.GetSourceRepositories()) {
+
+					foreach (BoardFieldDefinition field in DiscoverFields(sourceRepository)) {
+
+						if (seen.Add(field.FieldName)) {
+							union.Add(field);
+						}
+
+					}
+
+				}
+
+				return union.ToArray();
+			}
 
 			AzureDevOpsWorkItemRepository azureDevOpsRepository = repository as AzureDevOpsWorkItemRepository;
 
@@ -581,7 +677,7 @@ namespace Collaboration.WorkTracking.Boards {
 		private static string NormalizeConnectorType(string connectorType) {
 
 			string[] knownTypes = new string[] {
-				ConnectorTypes.GitHubIssues, ConnectorTypes.AzureDevOps, ConnectorTypes.Trello, ConnectorTypes.FileSystem
+				ConnectorTypes.GitHubIssues, ConnectorTypes.AzureDevOps, ConnectorTypes.Trello, ConnectorTypes.FileSystem, ConnectorTypes.Composite
 			};
 
 			foreach (string knownType in knownTypes) {
@@ -608,13 +704,13 @@ namespace Collaboration.WorkTracking.Boards {
 			return null;
 		}
 
-		private static void RegisterBoard(BoardRegistry registry, ConnectorConfiguration configuration) {
+		private static void RegisterBoard(BoardRegistry registry, ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
 
-			IWorkItemRepository repository = CreateRepository(configuration);
+			IWorkItemRepository repository = CreateRepository(configuration, all);
 			BoardFieldSchema overlay = BoardFieldSchema.Parse(configuration.FieldSchemaJson);
 			BoardFieldSchemaProvider fieldSchemaProvider = new BoardFieldSchemaProvider(
 				() => DiscoverFields(repository), overlay, NormalizeFieldNames(configuration.PromotedFieldNames),
-				GetFullTextFieldNames(configuration), CanSearchLongTexts(configuration)
+				GetFullTextFieldNames(configuration, all), CanSearchLongTexts(configuration, all)
 			);
 
 			IWorkItemRepository boardRepository = repository;
@@ -666,6 +762,159 @@ namespace Collaboration.WorkTracking.Boards {
 			List<string> fieldNames = new List<string>(BoardFieldSchemaProvider.DefaultFullTextFieldNames);
 
 			if (CanSearchLongTexts(configuration)) {
+				fieldNames.Add(nameof(WorkItem.BodyContent));
+			}
+
+			return fieldNames.ToArray();
+		}
+
+		/// <summary>
+		/// Creates the repository for the given configuration; multi-source boards are composed of new instances of the
+		/// referenced (single-source) connector boards (including their board scope).
+		/// </summary>
+		private static IWorkItemRepository CreateRepository(ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
+
+			if (!IsComposite(configuration)) {
+				return CreateRepository(configuration);
+			}
+
+			AreaRoutingWorkItemRepository routing = new AreaRoutingWorkItemRepository(configuration.BoardId);
+			List<string> origins = new List<string>();
+			bool completed = false;
+
+			try {
+
+				foreach (string sourceBoardId in NormalizeFieldNames(configuration.SourceBoardIds)) {
+
+					ConnectorConfiguration source = FindSource(all, sourceBoardId, configuration.BoardId);
+					IWorkItemRepository sourceRepository = CreateRepository(source);
+
+					if (BoardScopeWorkItemRepository.IsRequired(source.HiddenWorkItemClasses, source.TagSemantics)) {
+						sourceRepository = new BoardScopeWorkItemRepository(sourceRepository, source.HiddenWorkItemClasses, source.TagSemantics);
+					}
+
+					string origin = sourceRepository.GetOriginIdentity();
+					routing.AddSource(source.BoardId, origin, sourceRepository);
+					origins.Add(origin);
+				}
+
+				string defaultSourceBoardId = Trim(configuration.DefaultSourceBoardId);
+
+				if (defaultSourceBoardId.Length == 0) {
+					defaultSourceBoardId = NormalizeFieldNames(configuration.SourceBoardIds)[0];
+				}
+
+				routing.DefaultRootSegment = defaultSourceBoardId;
+
+				if (configuration.AllowCrossSourceMoves) {
+
+					foreach (string sourceOrigin in origins) {
+
+						foreach (string targetOrigin in origins) {
+
+							if (!string.Equals(sourceOrigin, targetOrigin, StringComparison.OrdinalIgnoreCase)) {
+								routing.AllowOriginTransition(sourceOrigin, targetOrigin);
+							}
+
+						}
+
+					}
+
+				}
+
+				completed = true;
+			}
+			finally {
+
+				if (!completed) {
+					routing.Dispose();
+				}
+
+			}
+
+			return routing;
+		}
+
+		/// <summary>
+		/// Resolves a source board of a multi-source board (only single-source boards can be combined).
+		/// </summary>
+		private static ConnectorConfiguration FindSource(ConnectorConfiguration[] all, string sourceBoardId, string compositeBoardId) {
+
+			if (string.Equals(sourceBoardId, compositeBoardId, StringComparison.OrdinalIgnoreCase)) {
+				throw new ArgumentException("A multi-source board cannot contain itself.");
+			}
+
+			foreach (ConnectorConfiguration candidate in all) {
+
+				if (string.Equals(candidate.BoardId, sourceBoardId, StringComparison.OrdinalIgnoreCase)) {
+
+					if (IsComposite(candidate)) {
+						throw new ArgumentException("The board '" + sourceBoardId + "' is a multi-source board itself - only single-source boards can be combined.");
+					}
+
+					return candidate;
+				}
+
+			}
+
+			throw new ArgumentException("The source board '" + sourceBoardId + "' does not exist.");
+		}
+
+		/// <summary>
+		/// Validates the source boards of a multi-source board (existence, no nesting, valid default target).
+		/// </summary>
+		private void ValidateSources(ConnectorConfiguration composite) {
+
+			ConnectorConfiguration[] all = _Store.LoadAll();
+
+			foreach (string sourceBoardId in composite.SourceBoardIds) {
+				FindSource(all, sourceBoardId, composite.BoardId);
+			}
+
+			if (composite.DefaultSourceBoardId.Length > 0 && !ReferencesSource(composite, composite.DefaultSourceBoardId)) {
+				throw new ArgumentException("The target for new cards must be one of the selected source boards.");
+			}
+
+		}
+
+		private static bool ReferencesSource(ConnectorConfiguration composite, string sourceBoardId) {
+
+			foreach (string candidate in NormalizeFieldNames(composite.SourceBoardIds)) {
+
+				if (string.Equals(candidate, sourceBoardId, StringComparison.OrdinalIgnoreCase)) {
+					return true;
+				}
+
+			}
+
+			return false;
+		}
+
+		/// <summary>
+		/// Like <see cref="CanSearchLongTexts(ConnectorConfiguration)"/>; multi-source boards: only if ALL sources can.
+		/// </summary>
+		private static bool CanSearchLongTexts(ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
+
+			if (!IsComposite(configuration)) {
+				return CanSearchLongTexts(configuration);
+			}
+
+			foreach (ConnectorConfiguration candidate in all) {
+
+				if (ReferencesSource(configuration, candidate.BoardId) && !IsComposite(candidate) && !CanSearchLongTexts(candidate)) {
+					return false;
+				}
+
+			}
+
+			return true;
+		}
+
+		private static string[] GetFullTextFieldNames(ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
+
+			List<string> fieldNames = new List<string>(BoardFieldSchemaProvider.DefaultFullTextFieldNames);
+
+			if (CanSearchLongTexts(configuration, all)) {
 				fieldNames.Add(nameof(WorkItem.BodyContent));
 			}
 

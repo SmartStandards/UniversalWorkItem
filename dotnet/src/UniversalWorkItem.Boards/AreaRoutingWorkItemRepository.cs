@@ -23,7 +23,7 @@ namespace Collaboration.WorkTracking.Boards {
   ///   * Entities returned by the sources are copied before the area is rewritten, so the sources are never mutated.
   ///   This class will be refined after the MVP (epic Q14: dynamic routing, authentication, tenancy).
   /// </remarks>
-  public class AreaRoutingWorkItemRepository : IWorkItemRepository, IBoardSourceInfo {
+  public class AreaRoutingWorkItemRepository : IWorkItemRepository, IBoardSourceInfo, IDisposable {
 
     private const string _ConcernAreaFieldName = "ConcernArea";
     private const string _OriginFieldName = "Origin";
@@ -32,6 +32,25 @@ namespace Collaboration.WorkTracking.Boards {
     private readonly string _OriginIdentity;
     private readonly List<RoutedSource> _Sources = new List<RoutedSource>();
     private readonly List<OriginTransition> _AllowedOriginTransitions = new List<OriginTransition>();
+    private string _DefaultRootSegment = string.Empty;
+
+    /// <summary>
+    /// The root segment of the source which receives new cards whose area does not start with the root segment of a
+    /// source (the whole area is passed to that source). Empty = such cards are rejected.
+    /// </summary>
+    public string DefaultRootSegment {
+      get {
+        return _DefaultRootSegment;
+      }
+      set {
+
+        if (value == null) {
+          value = string.Empty;
+        }
+
+        _DefaultRootSegment = value.Trim().Trim('/');
+      }
+    }
 
     /// <summary>
     /// Creates an empty routing repository; sources are added via <see cref="AddSource"/>.
@@ -76,6 +95,15 @@ namespace Collaboration.WorkTracking.Boards {
     public string[] GetRootSegments() {
 
       return this.GetSources().Select((source) => source.RootSegment).ToArray();
+
+    }
+
+    /// <summary>
+    /// Returns the repositories of all registered sources (in registration order).
+    /// </summary>
+    public IWorkItemRepository[] GetSourceRepositories() {
+
+      return this.GetSources().Select((source) => source.Repository).ToArray();
 
     }
 
@@ -156,17 +184,36 @@ namespace Collaboration.WorkTracking.Boards {
     private RoutedSource ResolveSourceByBoardArea(string boardArea, out string sourceArea) {
 
       string rootSegment = SplitBoardArea(boardArea, out sourceArea);
+      RoutedSource defaultSource = null;
+
+      foreach (RoutedSource source in this.GetSources()) {
+
+        if (rootSegment != null && string.Equals(source.RootSegment, rootSegment, StringComparison.OrdinalIgnoreCase)) {
+          return source;
+        }
+
+        if (_DefaultRootSegment.Length > 0 && string.Equals(source.RootSegment, _DefaultRootSegment, StringComparison.OrdinalIgnoreCase)) {
+          defaultSource = source;
+        }
+
+      }
+
+      if (defaultSource != null) {
+
+        // the area does not address a source: the default source gets the whole area
+        sourceArea = "/";
+
+        if (rootSegment != null) {
+          sourceArea = "/" + boardArea.Trim().Trim('/');
+        }
+
+        return defaultSource;
+      }
 
       if (rootSegment == null) {
         throw new InvalidOperationException(
           $"The '{_ConcernAreaFieldName}' must start with the root segment of a source (one of: {string.Join(", ", this.GetRootSegments())})."
         );
-      }
-
-      foreach (RoutedSource source in this.GetSources()) {
-        if (string.Equals(source.RootSegment, rootSegment, StringComparison.OrdinalIgnoreCase)) {
-          return source;
-        }
       }
 
       throw new InvalidOperationException(
@@ -904,6 +951,23 @@ namespace Collaboration.WorkTracking.Boards {
     public string GetOriginIdentity() {
 
       return _OriginIdentity;
+
+    }
+
+    /// <summary>
+    /// Disposes all (disposable) source repositories - the routing repository owns its sources.
+    /// </summary>
+    public void Dispose() {
+
+      foreach (RoutedSource source in this.GetSources()) {
+
+        IDisposable disposable = source.Repository as IDisposable;
+
+        if (disposable != null) {
+          disposable.Dispose();
+        }
+
+      }
 
     }
 
