@@ -51,6 +51,59 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _AllowCrossSourceMoves = false;
     private RoutingFieldDefinition _RoutingDefinition = null;
     private bool _IsHiddenInNavigation = false;
+    private BoardFieldLayoutEntry[] _FieldLayout = new BoardFieldLayoutEntry[0];
+    private BoardColorMapping[] _WorkItemClassColors = new BoardColorMapping[0];
+    private bool _SourceBasedCardColors = false;
+    private BoardColorMapping[] _SourceColors = new BoardColorMapping[0];
+
+    /// <summary>
+    /// The ordered layout of the promoted fields (where they are shown). New fields are shown in the card details,
+    /// but not on the card.
+    /// </summary>
+    public BoardFieldLayoutEntry[] FieldLayout {
+      get {
+        return _FieldLayout;
+      }
+      set {
+        _FieldLayout = value;
+      }
+    }
+
+    /// <summary>
+    /// Configured card colors per work item type (key = class, e.g. 'AzureDevOps.Bug'); others get a stable color.
+    /// </summary>
+    public BoardColorMapping[] WorkItemClassColors {
+      get {
+        return _WorkItemClassColors;
+      }
+      set {
+        _WorkItemClassColors = value;
+      }
+    }
+
+    /// <summary>
+    /// Composite: true = the cards are colored by their source board (instead of their work item type).
+    /// </summary>
+    public bool SourceBasedCardColors {
+      get {
+        return _SourceBasedCardColors;
+      }
+      set {
+        _SourceBasedCardColors = value;
+      }
+    }
+
+    /// <summary>
+    /// Composite: configured card colors per source board (key = source board id; others: the board color of the source).
+    /// </summary>
+    public BoardColorMapping[] SourceColors {
+      get {
+        return _SourceColors;
+      }
+      set {
+        _SourceColors = value;
+      }
+    }
 
     /// <summary>
     /// Single-source boards: the work item types (classes) which were ever discovered for this board (including the
@@ -435,6 +488,46 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _AllowCrossSourceMoves = false;
     private RoutingFieldDefinition _RoutingDefinition = null;
     private bool _IsHiddenInNavigation = false;
+    private BoardFieldLayoutEntry[] _FieldLayout = new BoardFieldLayoutEntry[0];
+    private BoardColorMapping[] _WorkItemClassColors = new BoardColorMapping[0];
+    private bool _SourceBasedCardColors = false;
+    private BoardColorMapping[] _SourceColors = new BoardColorMapping[0];
+
+    public BoardFieldLayoutEntry[] FieldLayout {
+      get {
+        return _FieldLayout;
+      }
+      set {
+        _FieldLayout = value;
+      }
+    }
+
+    public BoardColorMapping[] WorkItemClassColors {
+      get {
+        return _WorkItemClassColors;
+      }
+      set {
+        _WorkItemClassColors = value;
+      }
+    }
+
+    public bool SourceBasedCardColors {
+      get {
+        return _SourceBasedCardColors;
+      }
+      set {
+        _SourceBasedCardColors = value;
+      }
+    }
+
+    public BoardColorMapping[] SourceColors {
+      get {
+        return _SourceColors;
+      }
+      set {
+        _SourceColors = value;
+      }
+    }
 
     /// <summary>
     /// Single-source boards: the persisted known work item types (see ConnectorConfiguration.KnownWorkItemClasses).

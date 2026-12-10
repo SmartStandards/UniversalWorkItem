@@ -45,6 +45,18 @@
 	var managementServiceUrl = "boardApi/management/";
 	var configurationServiceUrl = "boardApi/configuration/";
 	var catalogServiceUrl = "boardApi/catalog/";
+	/**
+	* Creates the layout entry of a newly promoted field: shown in the details, but not on the card.
+	*/
+	function createFieldLayoutEntry(fieldName) {
+		return {
+			fieldName,
+			showInColumns: true,
+			showInDetails: true,
+			showOnCard: false,
+			autoHide: false
+		};
+	}
 	/** Well-known tag meanings (see BoardTagSemantics on the server). */
 	var TagSemanticKinds = [
 		"Tag",
@@ -205,6 +217,84 @@
 		return await invokeUjmw(getWorkItemServiceUrl(boardId), "TryUpdateEntityFields", { fields });
 	}
 	// src/model.ts
+	/**
+	* The universal (standard) fields of every card within the field layout (reserved names, see BoardStandardFields).
+	*/
+	var StandardFields = {
+		state: "$State",
+		workItemType: "$WorkItemType",
+		area: "$Area",
+		assignedTo: "$AssignedTo",
+		origin: "$Origin",
+		tags: "$Tags"
+	};
+	var StandardFieldNames = [
+		StandardFields.state,
+		StandardFields.workItemType,
+		StandardFields.area,
+		StandardFields.assignedTo,
+		StandardFields.origin,
+		StandardFields.tags
+	];
+	var StandardFieldLabels = {
+		"$State": "State",
+		"$WorkItemType": "Work item type",
+		"$Area": "Area",
+		"$AssignedTo": "Assigned to",
+		"$Origin": "Origin",
+		"$Tags": "Tags"
+	};
+	function isStandardFieldName(fieldName) {
+		return fieldName.indexOf("$") === 0;
+	}
+	/** True, if the standard field can be used as column / group dimension (all except the tags). */
+	function isStandardFieldGroupable(fieldName) {
+		return fieldName.toLowerCase() !== StandardFields.tags.toLowerCase();
+	}
+	/**
+	* The default layout entry of a standard field (the state is not shown on the card by default - the column shows it).
+	*/
+	function createStandardFieldLayoutEntry(fieldName) {
+		const onCard = fieldName === StandardFields.workItemType || fieldName === StandardFields.area || fieldName === StandardFields.assignedTo || fieldName === StandardFields.tags;
+		return {
+			fieldName,
+			showInColumns: isStandardFieldGroupable(fieldName),
+			showInDetails: true,
+			showOnCard: onCard,
+			autoHide: false
+		};
+	}
+	/**
+	* Completes a layout with the (fixed) standard fields: missing ones are inserted at the top, the fixed flags are enforced.
+	*/
+	function completeFieldLayout(layout) {
+		const result = [];
+		const seen = /* @__PURE__ */ new Set();
+		for (const entry of layout || []) {
+			if (!entry || !entry.fieldName) continue;
+			let fieldName = entry.fieldName.trim();
+			if (isStandardFieldName(fieldName)) {
+				const known = StandardFieldNames.find((candidate) => candidate.toLowerCase() === fieldName.toLowerCase());
+				if (known === void 0) continue;
+				fieldName = known;
+			}
+			if (seen.has(fieldName.toLowerCase())) continue;
+			seen.add(fieldName.toLowerCase());
+			const copy = {
+				...entry,
+				fieldName
+			};
+			if (isStandardFieldName(fieldName)) {
+				copy.showInColumns = isStandardFieldGroupable(fieldName);
+				copy.showInDetails = true;
+			}
+			if (!copy.showInColumns || !copy.showOnCard) copy.autoHide = false;
+			result.push(copy);
+		}
+		const missing = [];
+		for (const fieldName of StandardFieldNames) if (!seen.has(fieldName.toLowerCase())) missing.push(createStandardFieldLayoutEntry(fieldName));
+		return missing.concat(result);
+	}
 	/** The FUSE operator constants (see System.Data.Fuse.FieldOperators). */
 	var FuseOperators = {
 		equal: "==",
@@ -286,16 +376,86 @@
 	};
 	/** The additional fields of the current board (set when the board changes). */
 	var currentFields = [];
+	/** The complete field layout of the current board (standard fields + promoted fields, ordered). */
+	var currentLayout = completeFieldLayout([]);
 	function setFieldDefinitions(fields) {
 		currentFields = (fields || []).filter((field) => field && field.fieldName);
 	}
+	function setFieldLayout(layout) {
+		currentLayout = completeFieldLayout(layout);
+	}
+	/** The built-in dimensions which represent a standard field. */
+	var StandardFieldDimensions = {
+		"$State": ["status", "statusCategory"],
+		"$WorkItemType": ["workItemType"],
+		"$Area": ["areaRoot", "area"],
+		"$AssignedTo": ["assignedTo"],
+		"$Origin": ["origin"],
+		"$Tags": []
+	};
+	/**
+	* The selectable dimensions in layout order: built-in dimensions of the standard fields and groupable promoted fields
+	* (promoted fields without layout entry follow at the end).
+	*/
+	function getOrderedDimensions() {
+		const result = [];
+		const usedFields = /* @__PURE__ */ new Set();
+		const groupable = getGroupableFields();
+		for (const entry of currentLayout) {
+			if (isStandardFieldName(entry.fieldName)) {
+				for (const dimension of StandardFieldDimensions[entry.fieldName] || []) result.push(dimension);
+				continue;
+			}
+			const field = groupable.find((candidate) => candidate.fieldName.toLowerCase() === entry.fieldName.toLowerCase());
+			if (field !== void 0) {
+				usedFields.add(field.fieldName.toLowerCase());
+				result.push(toFieldDimension(field.fieldName));
+			}
+		}
+		for (const field of groupable) if (!usedFields.has(field.fieldName.toLowerCase())) result.push(toFieldDimension(field.fieldName));
+		return result;
+	}
+	/** The standard fields (reserved layout names) which are shown on the cards of the view, in layout order. */
+	function getCardStandardFields(view) {
+		return currentLayout.filter((entry) => isStandardFieldName(entry.fieldName) && isStandardFieldOnCard(entry.fieldName, view)).map((entry) => entry.fieldName);
+	}
+	/**
+	* True, if the standard field is shown on the cards of the view
+	* while one of their dimensions is used as column / sub-column / group dimension).
+	*/
+	function isStandardFieldOnCard(fieldName, view) {
+		const entry = currentLayout.find((candidate) => candidate.fieldName === fieldName);
+		if (entry === void 0 || !entry.showOnCard) return false;
+		if (entry.autoHide && entry.showInColumns) {
+			for (const dimension of StandardFieldDimensions[fieldName] || []) if (view.columns === dimension || view.secondLevel === dimension || view.groupBy === dimension) return false;
+		}
+		return true;
+	}
 	/** The additional fields of the current board which were promoted to "real" UI fields (per connector configuration). */
 	function getPromotedFields() {
-		return currentFields.filter((field) => field.isPromoted);
+		return currentFields.filter((field) => field.isPromoted).sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
 	}
 	/** The promoted additional fields of the current board which can be used as dimension. */
 	function getGroupableFields() {
-		return currentFields.filter((field) => field.isPromoted && field.isGroupable);
+		return getPromotedFields().filter((field) => field.isGroupable && field.showInColumns !== false);
+	}
+	/** The promoted fields which are shown in the card details (missing flag = shown, the default of new fields). */
+	function getDetailFields() {
+		return getPromotedFields().filter((field) => field.showInDetails !== false);
+	}
+	/**
+	* The promoted fields which are shown on the cards (missing flag = not shown, the default of new fields).
+	* Auto-hide fields are omitted while they are used as column / sub-column / group dimension of the view.
+	*/
+	function getCardFields(view) {
+		return getPromotedFields().filter((field) => {
+			if (field.showOnCard !== true) return false;
+			if (field.autoHide === true && field.showInColumns !== false) {
+				const dimension = toFieldDimension(field.fieldName);
+				if (view.columns === dimension || view.secondLevel === dimension || view.groupBy === dimension) return false;
+			}
+			return true;
+		});
 	}
 	function isFieldDimension(dimension) {
 		return dimension.indexOf(FieldDimensionPrefix) === 0;
@@ -317,7 +477,7 @@
 	function isDimensionAvailable(dimension) {
 		if (!isFieldDimension(dimension)) return true;
 		const field = getFieldDefinition(dimension);
-		return field !== void 0 && field.isPromoted && field.isGroupable;
+		return field !== void 0 && field.isPromoted && field.isGroupable && field.showInColumns !== false;
 	}
 	function getDimensionLabel(dimension) {
 		if (isFieldDimension(dimension)) {
@@ -1163,8 +1323,213 @@
 		identity.appendChild(id);
 		return identity;
 	}
+	/**
+	* Appends one standard field (reserved layout name) to a card.
+	*/
+	function appendStandardField(element, card, standardField, callbacks, showEmptyFields) {
+		switch (standardField) {
+			case StandardFields.state: {
+				const meta = createElement$2("div", "card-meta");
+				const rootState = getRootState(card.progressState);
+				meta.appendChild(createElement$2("span", "state-badge state-" + rootState.toLowerCase(), getSubStateLabel(card.progressState)));
+				element.appendChild(meta);
+				return;
+			}
+			case StandardFields.workItemType: return;
+			case StandardFields.area:
+				element.appendChild(createElement$2("div", "card-area", card.concernArea || "/"));
+				return;
+			case StandardFields.assignedTo: {
+				if (!card.assignedTo && !showEmptyFields) return;
+				const assignee = createElement$2("div", "card-assignee", card.assignedTo || "(empty)");
+				if (!card.assignedTo) assignee.classList.add("card-field-empty");
+				makeStandardFieldEditable(assignee, card, standardField, card.assignedTo || "", "Assigned to", true, callbacks);
+				element.appendChild(assignee);
+				return;
+			}
+			case StandardFields.origin:
+				if (card.origin) element.appendChild(createElement$2("div", "card-origin", card.origin));
+				return;
+			case StandardFields.tags:
+				if (card.tags && card.tags.length > 0) {
+					const tags = createElement$2("div", "card-tags");
+					for (const tag of card.tags) tags.appendChild(createTagElement(tag, callbacks.onTagClicked));
+					element.appendChild(tags);
+				}
+				return;
+		}
+	}
+	/** Inline editing on the card: allowed values, booleans and simple text / number fields. */
+	function isInlineEditable(field) {
+		if (field.allowedValues && field.allowedValues.length > 0) return true;
+		const type = (field.fieldType || "").toLowerCase();
+		return type === "string" || type === "integer" || type === "double" || type === "boolean";
+	}
+	/**
+	* Makes a standard field on a card editable (click opens a menu of the known values), if the board offers
+	* values for it. 'allowEmpty' adds an entry which clears the field (e.g. unassign).
+	*/
+	function makeStandardFieldEditable(valueElement, card, standardField, currentText, label, allowEmpty, callbacks) {
+		const getOptions = callbacks.getStandardFieldOptions;
+		const onChanged = callbacks.onStandardFieldChanged;
+		if (getOptions === void 0 || onChanged === void 0) return;
+		const options = getOptions(card, standardField);
+		if (options === null) return;
+		attachValueMenu(valueElement, label, currentText, options, allowEmpty, true, (value) => onChanged(card, standardField, value));
+	}
+	/**
+	* Makes a value on a card clickable: the click opens a menu with the given values (current value checked),
+	* optionally an entry clearing the value and an entry for entering another value. The click does not open the card.
+	*/
+	function attachValueMenu(valueElement, label, currentText, values, allowEmpty, allowOther, onSelected) {
+		valueElement.classList.add("card-inline-editable");
+		valueElement.title = "Change '" + label + "'";
+		valueElement.addEventListener("mousedown", (event) => event.stopPropagation());
+		valueElement.addEventListener("click", (event) => {
+			event.stopPropagation();
+			const select = (value) => {
+				if (value !== currentText) onSelected(value);
+			};
+			const rect = valueElement.getBoundingClientRect();
+			showContextMenu(rect.left, rect.bottom, () => {
+				const items = [];
+				if (allowEmpty) items.push({
+					label: EmptyFieldLabel,
+					checked: currentText.length === 0,
+					onClick: () => select("")
+				});
+				const offered = values.slice();
+				if (currentText.length > 0 && offered.indexOf(currentText) < 0) offered.unshift(currentText);
+				for (const value of offered) items.push({
+					label: value,
+					checked: value === currentText,
+					onClick: () => select(value)
+				});
+				if (allowOther) items.push({
+					label: "Other...",
+					onClick: () => {
+						const entered = window.prompt(label, currentText);
+						if (entered !== null) select(entered.trim());
+					}
+				});
+				return items;
+			});
+		});
+	}
+	/**
+	* Makes a free text / number value on a card editable: the click replaces it with an input
+	* (Enter / leaving commits, Escape cancels). The card is not draggable while editing, otherwise the mouse
+	* could not place the cursor or select text within the input.
+	*/
+	function attachTextEditor(cardElement, valueElement, label, currentText, inputType, draggable, onCommit) {
+		valueElement.classList.add("card-inline-editable");
+		valueElement.title = "Edit '" + label + "'";
+		valueElement.addEventListener("mousedown", (event) => event.stopPropagation());
+		valueElement.addEventListener("click", (event) => {
+			event.stopPropagation();
+			if (cardElement.classList.contains("editing")) return;
+			const input = document.createElement("input");
+			input.className = "card-field-input";
+			input.type = inputType;
+			if (inputType === "number") input.step = "any";
+			input.value = currentText;
+			input.setAttribute("aria-label", label);
+			let finished = false;
+			const finish = (commit) => {
+				if (finished) return;
+				finished = true;
+				cardElement.classList.remove("editing");
+				cardElement.draggable = draggable;
+				if (input.parentElement !== null) input.parentElement.replaceChild(valueElement, input);
+				const newText = input.value.trim();
+				if (commit && newText !== currentText) onCommit(newText);
+			};
+			input.addEventListener("click", (clickEvent) => clickEvent.stopPropagation());
+			input.addEventListener("mousedown", (mouseEvent) => mouseEvent.stopPropagation());
+			input.addEventListener("contextmenu", (menuEvent) => menuEvent.stopPropagation());
+			input.addEventListener("keydown", (keyEvent) => {
+				keyEvent.stopPropagation();
+				if (keyEvent.key === "Enter") {
+					keyEvent.preventDefault();
+					finish(true);
+				} else if (keyEvent.key === "Escape") {
+					keyEvent.preventDefault();
+					finish(false);
+				}
+			});
+			input.addEventListener("blur", () => finish(true));
+			cardElement.classList.add("editing");
+			cardElement.draggable = false;
+			valueElement.parentElement?.replaceChild(input, valueElement);
+			input.focus();
+			input.select();
+		});
+	}
+	/**
+	* Creates the (inline editable) value of an additional field on a card: allowed values and booleans open a menu,
+	* text and numbers switch into an input.
+	*/
+	function createInlineFieldValue(cardElement, card, field, value, text, callbacks) {
+		const valueElement = createElement$2("span", "card-field-value", text);
+		const onFieldChanged = callbacks.onFieldChanged;
+		if (onFieldChanged === void 0 || !field.isWritable || !isInlineEditable(field)) return valueElement;
+		let currentText = "";
+		if (value !== null && value !== void 0) currentText = String(value);
+		const label = field.label || field.fieldName;
+		const commit = (newValue) => onFieldChanged(card, field, newValue);
+		const type = (field.fieldType || "").toLowerCase();
+		if (field.allowedValues && field.allowedValues.length > 0) attachValueMenu(valueElement, label, currentText, field.allowedValues, true, false, commit);
+		else if (type === "boolean") attachValueMenu(valueElement, label, currentText, ["true", "false"], false, false, commit);
+		else {
+			let inputType = "text";
+			if (type === "integer" || type === "double") inputType = "number";
+			attachTextEditor(cardElement, valueElement, label, currentText, inputType, callbacks.onCardDropped !== null, commit);
+		}
+		return valueElement;
+	}
+	/**
+	* Cards whose empty on-card fields are currently revealed (temporary UI state, survives re-renders of the board).
+	*/
+	var expandedCardKeys = /* @__PURE__ */ new Set();
+	/**
+	* The key of a card within the expansion state.
+	*/
+	function getCardExpansionKey(card) {
+		return (card.origin || "") + "|" + (card.originRelatedId || "");
+	}
+	/**
+	* Appends the '...' toggle at the bottom edge of a card which temporarily reveals the empty on-card fields
+	* (e.g. to fill them inline). Only rendered if the card has empty on-card fields.
+	*/
+	function appendEmptyFieldsToggle(element, card, standardFields, callbacks) {
+		const cardFields = callbacks.cardFields || [];
+		let emptyFieldCount = 0;
+		if (standardFields.indexOf(StandardFields.assignedTo) >= 0 && !card.assignedTo) emptyFieldCount++;
+		for (const field of cardFields) {
+			const text = formatFieldValue(readCardField(card, field.fieldName));
+			if (text === "(empty)" || text.length === 0) emptyFieldCount++;
+		}
+		if (emptyFieldCount === 0) return;
+		const cardKey = getCardExpansionKey(card);
+		const toggle = createElement$2("button", "card-more-fields");
+		toggle.setAttribute("type", "button");
+		if (expandedCardKeys.has(cardKey)) {
+			toggle.textContent = "▴";
+			toggle.title = "Hide the empty fields";
+		} else {
+			toggle.textContent = "…";
+			toggle.title = "Show the empty fields (" + String(emptyFieldCount) + ")";
+		}
+		toggle.addEventListener("mousedown", (event) => event.stopPropagation());
+		toggle.addEventListener("click", (event) => {
+			event.stopPropagation();
+			if (expandedCardKeys.has(cardKey)) expandedCardKeys.delete(cardKey);
+			else expandedCardKeys.add(cardKey);
+			element.replaceWith(createCard(card, callbacks));
+		});
+		element.appendChild(toggle);
+	}
 	function createCard(card, callbacks) {
-		const rootState = getRootState(card.progressState);
 		const element = createElement$2("article", "card");
 		element.style.borderLeftColor = getCardColor(card);
 		element.title = "Priority: " + String(card.manualReorderedPriority);
@@ -1183,16 +1548,37 @@
 				begin();
 			});
 		}
-		const meta = createElement$2("div", "card-meta");
-		meta.appendChild(createElement$2("span", "state-badge state-" + rootState.toLowerCase(), getSubStateLabel(card.progressState)));
-		element.appendChild(meta);
-		element.appendChild(createElement$2("div", "card-area", card.concernArea || "/"));
-		if (card.assignedTo) element.appendChild(createElement$2("div", "card-assignee", card.assignedTo));
-		if (card.tags && card.tags.length > 0) {
-			const tags = createElement$2("div", "card-tags");
-			for (const tag of card.tags) tags.appendChild(createTagElement(tag, callbacks.onTagClicked));
-			element.appendChild(tags);
+		const standardFields = callbacks.cardStandardFields || [
+			StandardFields.state,
+			StandardFields.workItemType,
+			StandardFields.area,
+			StandardFields.assignedTo,
+			StandardFields.tags
+		];
+		if (standardFields.indexOf(StandardFields.workItemType) < 0) for (const classElement of Array.from(element.querySelectorAll(".card-class"))) classElement.remove();
+		const showEmptyFields = expandedCardKeys.has(getCardExpansionKey(card));
+		for (const standardField of standardFields) appendStandardField(element, card, standardField, callbacks, showEmptyFields);
+		const cardFields = callbacks.cardFields || [];
+		if (cardFields.length > 0) {
+			const fieldList = createElement$2("div", "card-fields");
+			for (const field of cardFields) {
+				const value = readCardField(card, field.fieldName);
+				let text = formatFieldValue(value);
+				const isEmpty = text === "(empty)" || text.length === 0;
+				if (isEmpty && !showEmptyFields) continue;
+				const line = createElement$2("div", "card-field");
+				if (isEmpty) {
+					line.classList.add("card-field-empty");
+					text = EmptyFieldLabel;
+				}
+				line.appendChild(createElement$2("span", "card-field-label", (field.label || field.fieldName) + ": "));
+				line.appendChild(createInlineFieldValue(element, card, field, value, text, callbacks));
+				line.title = field.fieldName;
+				fieldList.appendChild(line);
+			}
+			if (fieldList.childElementCount > 0) element.appendChild(fieldList);
 		}
+		appendEmptyFieldsToggle(element, card, standardFields, callbacks);
 		element.tabIndex = 0;
 		element.addEventListener("click", () => callbacks.onCardOpened(card));
 		element.addEventListener("keydown", (event) => {
@@ -2802,6 +3188,7 @@
 		"Routing",
 		"Connection",
 		"Schema",
+		"Fields",
 		"Misc"
 	];
 	function getConnectorTypeInfo(type) {
@@ -2831,6 +3218,10 @@
 			clearableFieldNames: [],
 			fieldSchemaJson: "",
 			promotedFieldNames: [],
+			fieldLayout: [],
+			workItemClassColors: [],
+			sourceBasedCardColors: false,
+			sourceColors: [],
 			teamName: "",
 			hiddenWorkItemClasses: [],
 			knownWorkItemClasses: [],
@@ -3164,6 +3555,16 @@
 					routingVersion = configuration.routingDefinition.configurationVersion || 1;
 				}
 				const sourceRoutings = createSourceRoutings(configuration.routingDefinition || null);
+				const sourceColors = /* @__PURE__ */ new Map();
+				for (const mapping of configuration.sourceColors || []) if (mapping && mapping.key && mapping.color) sourceColors.set(mapping.key.toLowerCase(), mapping.color);
+				const sourceBasedColors = createCheckbox(configuration.sourceBasedCardColors === true, "Quellenbezogene Kartenfarben - the cards are colored by their source board (not by their work item type)");
+				const getSourceColor = (sourceBoardId) => {
+					const configured = sourceColors.get(sourceBoardId.toLowerCase());
+					if (configured !== void 0) return configured;
+					const source = allConfigurations.find((candidate) => candidate.boardId === sourceBoardId);
+					if (source === void 0) return getBoardColor("", sourceBoardId);
+					return getBoardColor(source.color, source.boardId);
+				};
 				const getSourceRouting = (sourceBoardId) => {
 					const key = sourceBoardId.toLowerCase();
 					let entry = sourceRoutings.get(key);
@@ -3202,6 +3603,15 @@
 					title.appendChild(createElement$1("strong", "", getSourceTitle(sourceBoardId)));
 					title.appendChild(document.createTextNode("' is represented by key-value:"));
 					if (sourceBoardId === defaultSourceSelect.value) title.appendChild(createElement$1("span", "config-routing-card-badge", "default target for new cards"));
+					if (sourceBasedColors.input.checked) {
+						const sourceColorInput = createTextInput(getSourceColor(sourceBoardId), "color");
+						sourceColorInput.className = "config-color-input config-routing-card-color";
+						sourceColorInput.title = "Card color of the cards of this source board";
+						sourceColorInput.addEventListener("input", () => {
+							sourceColors.set(sourceBoardId.toLowerCase(), sourceColorInput.value);
+						});
+						title.appendChild(sourceColorInput);
+					}
 					card.appendChild(title);
 					const header = createElement$1("div", "config-routing-line config-routing-header");
 					header.appendChild(createElement$1("span", "", "Routing key"));
@@ -3399,6 +3809,11 @@
 						rows.push(sourceTable);
 						rows.push(createRow("Default target for new cards", defaultSourceSelect, "Only preselects the routing key in the create dialog; its routing card is always shown first.", true));
 						rows.push(crossMoves.row);
+						rows.push(sourceBasedColors.row);
+						sourceBasedColors.input.addEventListener("change", () => {
+							renderRouting();
+							renderShownTypes();
+						});
 						rows.push(createElement$1("div", "config-section-title editor-row-wide", "Routing table"));
 						rows.push(createElement$1("span", "config-hint editor-row-wide", "Every selected source board has its own card with at least one key mapping: the routing key (the value of the routing field on this board) and an optional binding filter (e.g. TAG=customer-a); new cards and moves write the binding values into the source. The display override (e.g. TAG-=customer-a) applies to all cards of the source board. The magic routing key '*' catches all other cards of its source board and may only be used once in the whole table (binding filter TAG=Concern:* keeps the key in the source, without filter the key is kept on the board)."));
 						rows.push(routingContainer);
@@ -3434,16 +3849,241 @@
 					rows.push(fullText.row);
 					rows.push(createRow("Clearable fields", clearableInput, "Fields which may be CLEARED when a whole card is saved with an empty value. By default empty values keep the current value, so no data gets lost. Editing single fields can always clear them.", true));
 				}
+				const fieldLayout = /* @__PURE__ */ new Map();
+				const initialLayout = (configuration.fieldLayout || []).slice();
+				for (const name of configuration.promotedFieldNames || []) initialLayout.push(createFieldLayoutEntry(name));
+				for (const entry of completeFieldLayout(initialLayout)) fieldLayout.set(entry.fieldName.toLowerCase(), { ...entry });
+				const fieldLabels = /* @__PURE__ */ new Map();
+				const fieldTypes = /* @__PURE__ */ new Map();
+				let loadedFields = null;
+				let loadingFields = null;
+				const fieldLayoutTable = createElement$1("div", "config-source-table config-field-table editor-row-wide");
+				const moveLayoutEntry = (key, targetKey, after) => {
+					if (key === targetKey) return;
+					const entries = Array.from(fieldLayout.entries());
+					const index = entries.findIndex((candidate) => candidate[0] === key);
+					if (index < 0) return;
+					const moved = entries.splice(index, 1)[0];
+					let target = entries.findIndex((candidate) => candidate[0] === targetKey);
+					if (target < 0) return;
+					if (after) target++;
+					entries.splice(target, 0, moved);
+					fieldLayout.clear();
+					for (const entry of entries) fieldLayout.set(entry[0], entry[1]);
+					renderFieldLayout();
+					scheduleDirtyCheck();
+				};
+				const ensureFieldsLoaded = () => {
+					if (loadedFields !== null) return Promise.resolve();
+					if (loadingFields !== null) return loadingFields;
+					if (!validate()) return Promise.resolve();
+					setStatus("Loading the fields of " + info.systemName + "...", false);
+					loadingFields = getFieldDefinitions(collect()).then((fields) => {
+						loadedFields = fields;
+						for (const field of fields) {
+							fieldLabels.set(field.fieldName.toLowerCase(), field.label || field.fieldName);
+							fieldTypes.set(field.fieldName.toLowerCase(), field.fieldType + (field.isWritable ? "" : ", read-only"));
+						}
+						setStatus("", false);
+						renderFieldLayout();
+					}).catch((error) => {
+						setStatus(error instanceof Error ? error.message : String(error), true);
+					}).finally(() => {
+						loadingFields = null;
+					});
+					return loadingFields;
+				};
+				let draggedKey = null;
+				const renderFieldLayout = () => {
+					fieldLayoutTable.replaceChildren();
+					const table = createElement$1("table", "config-table config-field-layout-table");
+					const head = createElement$1("thead", "");
+					const headRow = createElement$1("tr", "");
+					for (const caption of [
+						"",
+						"Field",
+						"Columns / Groups",
+						"In details",
+						"On card",
+						"Auto-hide",
+						""
+					]) headRow.appendChild(createElement$1("th", "", caption));
+					head.appendChild(headRow);
+					table.appendChild(head);
+					const tableBody = createElement$1("tbody", "");
+					for (const key of Array.from(fieldLayout.keys())) {
+						const entry = fieldLayout.get(key);
+						const isStandard = isStandardFieldName(entry.fieldName);
+						const line = createElement$1("tr", isStandard ? "config-field-standard" : "");
+						const handleCell = createElement$1("td", "config-table-drag");
+						const handle = createElement$1("span", "config-drag-handle", "☰");
+						handle.title = "Drag to reorder";
+						handle.addEventListener("mousedown", () => {
+							line.draggable = true;
+						});
+						handleCell.appendChild(handle);
+						line.appendChild(handleCell);
+						line.addEventListener("dragstart", (event) => {
+							draggedKey = key;
+							line.classList.add("dragging");
+							if (event.dataTransfer !== null) {
+								event.dataTransfer.effectAllowed = "move";
+								event.dataTransfer.setData("text/plain", key);
+							}
+						});
+						line.addEventListener("dragend", () => {
+							draggedKey = null;
+							line.draggable = false;
+							line.classList.remove("dragging");
+							for (const element of Array.from(tableBody.querySelectorAll(".drop-before, .drop-after"))) element.classList.remove("drop-before", "drop-after");
+						});
+						line.addEventListener("dragover", (event) => {
+							if (draggedKey === null || draggedKey === key) return;
+							event.preventDefault();
+							const bounds = line.getBoundingClientRect();
+							const after = event.clientY > bounds.top + bounds.height / 2;
+							line.classList.toggle("drop-after", after);
+							line.classList.toggle("drop-before", !after);
+						});
+						line.addEventListener("dragleave", () => {
+							line.classList.remove("drop-before", "drop-after");
+						});
+						line.addEventListener("drop", (event) => {
+							if (draggedKey === null) return;
+							event.preventDefault();
+							const after = line.classList.contains("drop-after");
+							moveLayoutEntry(draggedKey, key, after);
+						});
+						const nameCell = createElement$1("td", "");
+						let label = fieldLabels.get(key);
+						if (isStandard) label = StandardFieldLabels[entry.fieldName] || entry.fieldName;
+						if (label !== void 0 && label !== entry.fieldName) {
+							nameCell.appendChild(createElement$1("span", "", label));
+							if (!isStandard) nameCell.appendChild(createElement$1("span", "config-promoted-detail", entry.fieldName));
+						} else nameCell.appendChild(createElement$1("span", "", entry.fieldName));
+						if (isStandard) nameCell.appendChild(createElement$1("span", "config-promoted-detail", "standard field"));
+						else {
+							const typeText = fieldTypes.get(key);
+							if (typeText !== void 0) nameCell.title = entry.fieldName + " (" + typeText + ")";
+						}
+						line.appendChild(nameCell);
+						const createSwitch = (checked, title) => {
+							const input = createElement$1("input", "");
+							input.type = "checkbox";
+							input.checked = checked;
+							input.title = title;
+							const cell = createElement$1("td", "config-table-check");
+							cell.appendChild(input);
+							line.appendChild(cell);
+							return input;
+						};
+						const columns = createSwitch(entry.showInColumns, "Offered in the Columns / Sub-columns / Group by selectors");
+						const details = createSwitch(entry.showInDetails, "Shown in the card details");
+						const onCard = createSwitch(entry.showOnCard, "Shown on the card itself (editable there, if the field is writable)");
+						const autoHide = createSwitch(entry.autoHide, "Only shown on the card while the field is NEITHER used as column NOR as group (saves space)");
+						if (isStandard) {
+							columns.disabled = true;
+							details.disabled = true;
+						}
+						const updateAutoHide = () => {
+							autoHide.disabled = !(columns.checked && onCard.checked);
+							if (autoHide.disabled) autoHide.checked = false;
+							entry.autoHide = autoHide.checked;
+						};
+						columns.addEventListener("change", () => {
+							entry.showInColumns = columns.checked;
+							updateAutoHide();
+						});
+						details.addEventListener("change", () => {
+							entry.showInDetails = details.checked;
+						});
+						onCard.addEventListener("change", () => {
+							entry.showOnCard = onCard.checked;
+							updateAutoHide();
+						});
+						autoHide.addEventListener("change", () => {
+							entry.autoHide = autoHide.checked;
+						});
+						updateAutoHide();
+						const removeCell = createElement$1("td", "config-table-remove");
+						if (!isStandard) {
+							const removeButton = createButton$1("✕", "button button-secondary config-remove-button", () => {
+								fieldLayout.delete(key);
+								renderFieldLayout();
+								scheduleDirtyCheck();
+							});
+							removeButton.title = "Remove the field from the board";
+							removeCell.appendChild(removeButton);
+						}
+						line.appendChild(removeCell);
+						tableBody.appendChild(line);
+					}
+					const addLine = createElement$1("tr", "config-field-add");
+					addLine.appendChild(createElement$1("td", "config-table-drag", "+"));
+					const addCell = createElement$1("td", "");
+					addCell.colSpan = 6;
+					const addSelect = createElement$1("select", "editor-input config-field-add-select");
+					const placeholder = document.createElement("option");
+					placeholder.value = "";
+					placeholder.textContent = "Add field of " + info.systemName + "...";
+					addSelect.appendChild(placeholder);
+					if (loadedFields !== null) {
+						const candidates = loadedFields.filter((field) => !fieldLayout.has(field.fieldName.toLowerCase())).sort((a, b) => (a.label || a.fieldName).localeCompare(b.label || b.fieldName));
+						if (candidates.length === 0) {
+							const none = document.createElement("option");
+							none.value = "";
+							none.disabled = true;
+							none.textContent = "(all known fields are added)";
+							addSelect.appendChild(none);
+						}
+						for (const field of candidates) {
+							const option = document.createElement("option");
+							option.value = field.fieldName;
+							option.textContent = (field.label || field.fieldName) + " · " + field.fieldName + " · " + field.fieldType + (field.isWritable ? "" : " (read-only)");
+							addSelect.appendChild(option);
+						}
+					}
+					addSelect.value = "";
+					const loadOnOpen = () => {
+						if (loadedFields !== null) return;
+						ensureFieldsLoaded().then(() => {
+							const select = fieldLayoutTable.querySelector(".config-field-add-select");
+							if (select !== null) select.focus();
+						});
+					};
+					addSelect.addEventListener("mousedown", loadOnOpen);
+					addSelect.addEventListener("keydown", loadOnOpen);
+					addSelect.addEventListener("change", () => {
+						const fieldName = addSelect.value;
+						if (fieldName.length === 0 || fieldLayout.has(fieldName.toLowerCase())) return;
+						fieldLayout.set(fieldName.toLowerCase(), createFieldLayoutEntry(fieldName));
+						renderFieldLayout();
+						scheduleDirtyCheck();
+					});
+					addCell.appendChild(addSelect);
+					addLine.appendChild(addCell);
+					tableBody.appendChild(addLine);
+					table.appendChild(tableBody);
+					fieldLayoutTable.appendChild(table);
+				};
+				useTab("Schema");
+				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Fields"));
+				rows.push(createElement$1("span", "config-hint editor-row-wide", "Standard fields are always part of the board. Add further fields of " + info.systemName + " via the last line (newly added fields are shown in the details, but not on the card). Columns / Groups: offered in the Columns / Sub-columns / Group by selectors. On card: shown (and editable, if writable) on the card. Auto-hide: not shown on the card while the field is used as column or group. Drag the lines to change the order."));
+				rows.push(fieldLayoutTable);
 				const schemaInput = createElement$1("textarea", "editor-input config-schema");
 				schemaInput.rows = 8;
 				schemaInput.spellcheck = false;
 				schemaInput.value = configuration.fieldSchemaJson || "";
 				schemaInput.placeholder = "{\n  \"includeDiscoveredFields\": true,\n  \"fields\": [\n    { \"fieldName\": \"Custom.Severity\", \"label\": \"Severity\", \"allowedValues\": [\"1 - Critical\", \"2 - High\"] },\n    { \"fieldName\": \"System.Reason\", \"hidden\": true }\n  ]\n}";
-				let schemaHint = "Optional. Declares/overrides the additional fields which can be chosen as Columns, Sub-columns and Group by (label, type, allowed values, hidden, writable=false). Empty = only the fields discovered from " + info.systemName + ".";
-				if (info.type !== "AzureDevOps") schemaHint = "Optional. Declares the additional fields of the cards which can be chosen as Columns, Sub-columns and Group by (fieldName, label, type, allowedValues, writable).";
-				useTab("Schema");
-				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Field schema"));
-				rows.push(createRow("Field schema (JSON)", schemaInput, schemaHint, true));
+				let schemaHint = "Optional. Declares/overrides the additional fields (label, type, allowed values, hidden, writable=false). Empty = only the fields discovered from " + info.systemName + ".";
+				if (info.type !== "AzureDevOps") schemaHint = "Optional. Declares the additional fields of the cards (fieldName, label, type, allowedValues, writable).";
+				const schemaDetails = createElement$1("details", "config-schema-details editor-row-wide");
+				schemaDetails.open = schemaInput.value.trim().length > 0;
+				schemaDetails.appendChild(createElement$1("summary", "config-section-title", "Advanced: field schema (JSON)"));
+				schemaDetails.appendChild(createRow("Field schema (JSON)", schemaInput, schemaHint, true));
+				schemaInput.addEventListener("change", () => {
+					loadedFields = null;
+				});
 				const formatSchema = () => {
 					const text = schemaInput.value.trim();
 					if (text.length === 0) return true;
@@ -3452,6 +4092,7 @@
 						return true;
 					} catch (error) {
 						selectTab("Schema");
+						schemaDetails.open = true;
 						setStatus("The field schema is no valid JSON: " + (error instanceof Error ? error.message : String(error)), true);
 						schemaInput.focus();
 						return false;
@@ -3461,76 +4102,25 @@
 				schemaActions.appendChild(createButton$1("Format", "button button-secondary", () => {
 					if (formatSchema()) setStatus("", false);
 				}));
-				if (info.type === "AzureDevOps") schemaActions.appendChild(createButton$1("Load fields from " + info.systemName, "button button-secondary", async () => {
+				if (info.type === "AzureDevOps") schemaActions.appendChild(createButton$1("Load schema from " + info.systemName, "button button-secondary", async () => {
 					if (!validate()) return;
 					if (schemaInput.value.trim().length > 0 && !window.confirm("Replace the current field schema with the fields discovered from " + info.systemName + "?")) return;
 					setStatus("Loading the fields of " + info.systemName + "...", false);
 					try {
 						schemaInput.value = await discoverFieldSchema(collect());
+						loadedFields = null;
 						setStatus("✔ Fields loaded - adjust (rename, hide, restrict) and save.", false);
 					} catch (error) {
 						setStatus(error instanceof Error ? error.message : String(error), true);
 					}
 				}));
-				rows.push(schemaActions);
-				const promotedNames = new Set((configuration.promotedFieldNames || []).map((name) => name.toLowerCase()));
-				const promotedOriginalNames = /* @__PURE__ */ new Map();
-				for (const name of configuration.promotedFieldNames || []) promotedOriginalNames.set(name.toLowerCase(), name);
-				const promotedList = createElement$1("div", "config-promoted-list editor-row-wide");
-				const renderPromotedSummary = () => {
-					promotedList.replaceChildren();
-					if (promotedOriginalNames.size === 0) {
-						promotedList.appendChild(createElement$1("span", "config-hint", "No field is promoted yet - load the fields and tick the ones you need."));
-						return;
-					}
-					for (const name of promotedOriginalNames.values()) promotedList.appendChild(createElement$1("span", "config-promoted-chip", name));
-				};
-				const renderPromotedFields = (fields) => {
-					promotedList.replaceChildren();
-					if (fields.length === 0) {
-						promotedList.appendChild(createElement$1("span", "config-hint", "No additional fields found - declare them via the field schema (JSON) above."));
-						return;
-					}
-					const sorted = fields.slice().sort((a, b) => (a.label || a.fieldName).localeCompare(b.label || b.fieldName));
-					for (const field of sorted) {
-						const key = field.fieldName.toLowerCase();
-						const checkbox = createCheckbox(promotedNames.has(key), field.label || field.fieldName);
-						checkbox.row.classList.add("config-promoted-item");
-						checkbox.row.title = field.fieldName + " (" + field.fieldType + (field.isWritable ? "" : ", read-only") + ")";
-						checkbox.row.appendChild(createElement$1("span", "config-promoted-detail", field.fieldName + " · " + field.fieldType));
-						checkbox.input.addEventListener("change", () => {
-							if (checkbox.input.checked) {
-								promotedNames.add(key);
-								promotedOriginalNames.set(key, field.fieldName);
-							} else {
-								promotedNames.delete(key);
-								promotedOriginalNames.delete(key);
-							}
-						});
-						promotedList.appendChild(checkbox.row);
-					}
-				};
-				const loadPromotableFields = async () => {
-					if (!validate()) return;
-					setStatus("Loading the fields of " + info.systemName + "...", false);
-					try {
-						renderPromotedFields(await getFieldDefinitions(collect()));
-						setStatus("Tick the fields which should be offered as columns, groups, filters and in the card details - then save.", false);
-					} catch (error) {
-						setStatus(error instanceof Error ? error.message : String(error), true);
-					}
-				};
-				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Promoted fields"));
-				rows.push(createElement$1("span", "config-hint editor-row-wide", "Promoted fields appear in the Columns / Sub-columns / Group by selectors, in the filter bar and in the card details."));
-				rows.push(promotedList);
-				const promotedActions = createElement$1("div", "config-actions editor-row-wide");
-				promotedActions.appendChild(createButton$1("Load fields", "button button-secondary", () => {
-					loadPromotableFields();
-				}));
-				rows.push(promotedActions);
-				renderPromotedSummary();
+				schemaDetails.appendChild(schemaActions);
+				rows.push(schemaDetails);
+				renderFieldLayout();
 				const hiddenClasses = new Set(configuration.hiddenWorkItemClasses || []);
 				const addedClasses = /* @__PURE__ */ new Set();
+				const classColors = /* @__PURE__ */ new Map();
+				for (const mapping of configuration.workItemClassColors || []) if (mapping && mapping.key && mapping.color) classColors.set(mapping.key.toLowerCase(), mapping.color);
 				const shownTypesTable = createElement$1("div", "config-source-table editor-row-wide");
 				const addTypeInput = createTextInput("");
 				addTypeInput.placeholder = "e.g. AzureDevOps.Epic";
@@ -3555,10 +4145,15 @@
 						shownTypesTable.appendChild(createElement$1("span", "config-hint", "No work item types known yet - all types are shown (add a type by name to hide it)."));
 						return;
 					}
+					const typeColorsActive = !(info.type === "Composite" && sourceBasedColors.input.checked);
 					const table = createElement$1("table", "config-table");
 					const head = createElement$1("thead", "");
 					const headRow = createElement$1("tr", "");
-					for (const caption of ["", "Work item type"]) headRow.appendChild(createElement$1("th", "", caption));
+					for (const caption of [
+						"",
+						"Work item type",
+						typeColorsActive ? "Card color" : ""
+					]) headRow.appendChild(createElement$1("th", "", caption));
 					head.appendChild(headRow);
 					table.appendChild(head);
 					const tableBody = createElement$1("tbody", "");
@@ -3571,6 +4166,31 @@
 						checkCell.appendChild(checkbox);
 						line.appendChild(checkCell);
 						line.appendChild(createElement$1("td", "", value));
+						const colorCell = createElement$1("td", "config-table-color");
+						if (typeColorsActive) {
+							const configuredColor = classColors.get(value.toLowerCase());
+							let shownColor = getStableColor(value);
+							if (configuredColor !== void 0) shownColor = configuredColor;
+							const colorPicker = createTextInput(shownColor, "color");
+							colorPicker.className = "config-color-input";
+							colorPicker.title = "Card color of '" + value + "'";
+							colorPicker.addEventListener("click", (event) => event.stopPropagation());
+							colorPicker.addEventListener("input", () => {
+								classColors.set(value.toLowerCase(), colorPicker.value);
+								resetButton.hidden = false;
+							});
+							const resetButton = createButton$1("↺", "button button-secondary config-color-reset", () => {
+								classColors.delete(value.toLowerCase());
+								colorPicker.value = getStableColor(value);
+								resetButton.hidden = true;
+							});
+							resetButton.title = "Use the default color";
+							resetButton.hidden = configuredColor === void 0;
+							resetButton.addEventListener("click", (event) => event.stopPropagation());
+							colorCell.appendChild(colorPicker);
+							colorCell.appendChild(resetButton);
+						}
+						line.appendChild(colorCell);
 						line.classList.toggle("selected", checkbox.checked);
 						line.addEventListener("click", (event) => {
 							if (event.target !== checkbox) {
@@ -3706,6 +4326,16 @@
 				}));
 				rows.push(tagActions);
 				renderTagSemantics();
+				const findClassName = (key) => {
+					const found = availableClasses.concat(Array.from(hiddenClasses), Array.from(addedClasses)).find((candidate) => candidate.toLowerCase() === key);
+					if (found === void 0) return key;
+					return found;
+				};
+				const findSourceBoardId = (key) => {
+					const found = selectedSources.find((candidate) => candidate.toLowerCase() === key);
+					if (found === void 0) return key;
+					return found;
+				};
 				const collect = () => ({
 					boardId: configuration.boardId,
 					title: titleInput.value.trim(),
@@ -3727,7 +4357,17 @@
 					allowFullTextApproximation: fullText.input.checked,
 					clearableFieldNames: clearableInput.value.split(/[,;\n]/).map((name) => name.trim()).filter((name) => name.length > 0),
 					fieldSchemaJson: schemaInput.value.trim(),
-					promotedFieldNames: Array.from(promotedOriginalNames.values()),
+					promotedFieldNames: Array.from(fieldLayout.values()).filter((entry) => !isStandardFieldName(entry.fieldName)).map((entry) => entry.fieldName),
+					fieldLayout: Array.from(fieldLayout.values()).map((entry) => ({ ...entry })),
+					workItemClassColors: Array.from(classColors.entries()).map((entry) => ({
+						key: findClassName(entry[0]),
+						color: entry[1]
+					})),
+					sourceBasedCardColors: info.type === "Composite" && sourceBasedColors.input.checked,
+					sourceColors: Array.from(sourceColors.entries()).map((entry) => ({
+						key: findSourceBoardId(entry[0]),
+						color: entry[1]
+					})),
 					teamName: info.type === "AzureDevOps" ? teamSelect.value : "",
 					hiddenWorkItemClasses: Array.from(hiddenClasses),
 					knownWorkItemClasses: info.type === "Composite" ? [] : availableClasses.slice(),
@@ -4493,25 +5133,29 @@
 		return BoardRoutingFieldName;
 	}
 	/**
-	* Fills a dimension selector with the built-in dimensions plus the groupable additional fields of the board.
+	* Fills a dimension selector with the dimensions in the order of the field layout of the board (built-in dimensions
+	* of the standard fields and the groupable promoted fields); the routing field is always on top.
 	*/
 	function populateDimensionSelect(select, labels) {
 		select.replaceChildren();
-		const allFields = getGroupableFields();
-		const routingFields = allFields.filter((field) => field.fieldName === currentRoutingFieldName);
-		const fields = allFields.filter((field) => field.fieldName !== currentRoutingFieldName);
+		const routingFields = getGroupableFields().filter((field) => field.fieldName === currentRoutingFieldName);
 		for (const field of routingFields) select.appendChild(createFieldOption(field));
-		for (const value of Object.keys(labels)) {
-			const option = document.createElement("option");
-			option.value = value;
-			option.textContent = labels[value] || value;
-			select.appendChild(option);
+		if (labels.none !== void 0) select.appendChild(createBuiltInOption("none", labels.none));
+		for (const dimension of getOrderedDimensions()) {
+			if (isFieldDimension(dimension)) {
+				const field = getFieldDefinition(dimension);
+				if (field !== void 0 && field.fieldName !== currentRoutingFieldName) select.appendChild(createFieldOption(field));
+				continue;
+			}
+			const label = labels[dimension];
+			if (label !== void 0) select.appendChild(createBuiltInOption(dimension, label));
 		}
-		if (fields.length === 0) return;
-		const fieldGroup = document.createElement("optgroup");
-		fieldGroup.label = "Fields";
-		for (const field of fields) fieldGroup.appendChild(createFieldOption(field));
-		select.appendChild(fieldGroup);
+	}
+	function createBuiltInOption(dimension, label) {
+		const option = document.createElement("option");
+		option.value = dimension;
+		option.textContent = label;
+		return option;
 	}
 	function createFieldOption(field) {
 		const option = document.createElement("option");
@@ -5056,6 +5700,7 @@
 			const view = this.currentView;
 			currentRoutingFieldName = getRoutingFieldName(board);
 			setFieldDefinitions(board === void 0 ? [] : board.fields);
+			setFieldLayout(board === void 0 ? [] : board.fieldLayout);
 			const filterableFields = (board === void 0 ? [] : board.fields || []).filter((field) => field.fieldName !== currentRoutingFieldName);
 			this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)));
 			if (this.filteredBoardId !== this.currentBoardId) {
@@ -5107,7 +5752,12 @@
 					onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
 					onCardOpened: (card) => this.editCard(card),
 					onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
-					onCreateCard: isReadOnly ? void 0 : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop)
+					onCreateCard: isReadOnly ? void 0 : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
+					cardFields: getCardFields(this.currentView),
+					cardStandardFields: getCardStandardFields(this.currentView),
+					onFieldChanged: isReadOnly ? void 0 : (card, field, value) => this.updateCardField(card, field, value),
+					getStandardFieldOptions: isReadOnly ? void 0 : (card, standardField) => this.getStandardFieldOptions(standardField),
+					onStandardFieldChanged: isReadOnly ? void 0 : (card, standardField, value) => this.updateStandardField(card, standardField, value)
 				}, this.mobileColumnIndex, (index) => {
 					this.mobileColumnIndex = index;
 				});
@@ -5123,7 +5773,12 @@
 				onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly),
 				getColumnMenuItems: isReadOnly ? void 0 : (node) => this.getRoutingColumnMenuItems(node),
 				onCreateCard: isReadOnly ? void 0 : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
-				onAddColumn: this.isRoutingColumnView(isReadOnly) ? () => this.addRoutingColumn() : void 0
+				onAddColumn: this.isRoutingColumnView(isReadOnly) ? () => this.addRoutingColumn() : void 0,
+				cardFields: getCardFields(this.currentView),
+				cardStandardFields: getCardStandardFields(this.currentView),
+				onFieldChanged: isReadOnly ? void 0 : (card, field, value) => this.updateCardField(card, field, value),
+				getStandardFieldOptions: isReadOnly ? void 0 : (card, standardField) => this.getStandardFieldOptions(standardField),
+				onStandardFieldChanged: isReadOnly ? void 0 : (card, standardField, value) => this.updateStandardField(card, standardField, value)
 			});
 		}
 		/** The 'show hidden columns' switch is only offered if columns of the current view are hidden. */
@@ -5171,7 +5826,7 @@
 					areas: this.getKnownValues("ConcernArea"),
 					assignees: this.getKnownValues("AssignedTo"),
 					tags: this.getKnownValues("Tags"),
-					fields: getPromotedFields(),
+					fields: getDetailFields(),
 					isNew: true
 				});
 				if (values === null) return;
@@ -5287,6 +5942,36 @@
 			});
 		}
 		/**
+		* The values offered by the inline editor of a standard field on a card (null = not editable inline).
+		* Only the assignee is edited inline - state and area are changed by moving the card or within the card dialog.
+		*/
+		getStandardFieldOptions(standardField) {
+			if (standardField === StandardFields.assignedTo) return this.getKnownValues("AssignedTo");
+			return null;
+		}
+		/**
+		* Saves a standard field which was edited inline on a card.
+		*/
+		updateStandardField(card, standardField, value) {
+			if (standardField === StandardFields.assignedTo) this.updateCard(card, { AssignedTo: value });
+		}
+		/**
+		* Saves an additional field which was edited inline on a card (invalid values are reported, the card is re-rendered).
+		*/
+		updateCardField(card, field, value) {
+			let parsed;
+			try {
+				parsed = parseFieldValue(field, value);
+			} catch (error) {
+				this.reportError(error);
+				this.render();
+				return;
+			}
+			const changedFields = {};
+			changedFields[field.fieldName] = parsed;
+			this.updateCard(card, changedFields);
+		}
+		/**
 		* Saves a few fields of a card (inline edits) and reloads the board. Concurrent saves are serialized.
 		*/
 		updateCard(card, changedFields) {
@@ -5352,7 +6037,7 @@
 					areas: this.getKnownValues("ConcernArea"),
 					assignees: this.getKnownValues("AssignedTo"),
 					tags: this.getKnownValues("Tags"),
-					fields: getPromotedFields()
+					fields: getDetailFields()
 				});
 				if (changedFields === null) return;
 				if ("ConcernArea" in changedFields) {

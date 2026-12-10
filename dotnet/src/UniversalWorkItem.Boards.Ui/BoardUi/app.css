@@ -2276,4 +2276,122 @@ textarea.editor-input {
 		padding-bottom: 42px;
 	}
 }
+
+/* promoted fields on the card + field visibility table (connector configuration) */
+
+.card-fields {
+	margin-top: 4px;
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.card-field {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.card-field-label {
+	font-weight: 600;
+}
+
+.card-field-empty {
+	opacity: 0.75;
+}
+
+.card-more-fields {
+	display: block;
+	width: 100%;
+	margin: 2px 0 -4px 0;
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: var(--muted);
+	font-size: 14px;
+	line-height: 12px;
+	cursor: pointer;
+	opacity: 0.6;
+}
+
+.card-more-fields:hover,
+.card-more-fields:focus-visible {
+	opacity: 1;
+}
+
+.config-field-layout-table td.config-table-check,
+.config-field-layout-table th:not(:nth-child(2)) {
+	text-align: center;
+}
+
+.config-table-drag {
+	width: 24px;
+	text-align: center;
+	color: var(--text-muted, #6b7280);
+}
+
+.config-drag-handle {
+	cursor: grab;
+	user-select: none;
+	padding: 0 4px;
+}
+
+.config-field-layout-table tr.dragging {
+	opacity: 0.5;
+}
+
+.config-field-layout-table tr.drop-before td {
+	box-shadow: inset 0 2px 0 #2563eb;
+}
+
+.config-field-layout-table tr.drop-after td {
+	box-shadow: inset 0 -2px 0 #2563eb;
+}
+
+.config-field-standard td:nth-child(2) {
+	font-weight: 600;
+}
+
+.config-table-remove {
+	width: 32px;
+	text-align: center;
+}
+
+.config-remove-button,
+.config-color-reset {
+	padding: 0 6px;
+	min-width: 0;
+	font-size: 11px;
+}
+
+.config-field-add-select {
+	width: 100%;
+}
+
+.config-schema-details > summary {
+	cursor: pointer;
+}
+
+.config-table-color {
+	white-space: nowrap;
+}
+
+.config-table-color .config-color-input {
+	vertical-align: middle;
+	margin-right: 4px;
+}
+
+.config-routing-card-color {
+	margin-left: 8px;
+	vertical-align: middle;
+}
+
+.config-table-order {
+	white-space: nowrap;
+}
+
+.config-order-button {
+	padding: 0 6px;
+	min-width: 0;
+	font-size: 10px;
+}
 /*$vite$:1*/

@@ -95,7 +95,13 @@ namespace Collaboration.WorkTracking.Boards {
           .ToArray();
       }
 
-      return BoardCatalogBuilder.Build(providerCatalog, items, identityFieldNames);
+      BoardCatalog catalog = BoardCatalogBuilder.Build(providerCatalog, items, identityFieldNames);
+
+      if (board.ConfiguredCardColorRules.Length > 0) {
+        catalog.CardColorRules = board.ConfiguredCardColorRules.Concat(catalog.CardColorRules).ToArray();
+      }
+
+      return catalog;
     }
 
     private sealed class CachedCatalog {

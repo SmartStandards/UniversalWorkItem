@@ -491,6 +491,7 @@ namespace Collaboration.WorkTracking.Boards {
     private readonly HashSet<string> _PromotedFieldNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private readonly string[] _BaseFullTextFieldNames;
     private readonly bool _SearchLongTextFields;
+    private readonly BoardFieldLayoutEntry[] _Layout;
     private readonly object _Sync = new object();
     private BoardFieldDefinition[] _Discovered = null;
 
@@ -513,9 +514,35 @@ namespace Collaboration.WorkTracking.Boards {
     public BoardFieldSchemaProvider(
       Func<BoardFieldDefinition[]> discoverFields, BoardFieldSchema overlay, string[] promotedFieldNames,
       string[] baseFullTextFieldNames, bool searchLongTextFields
+    ) : this(discoverFields, overlay, promotedFieldNames, baseFullTextFieldNames, searchLongTextFields, null) {
+    }
+
+    /// <param name="discoverFields">Loads the fields of the connected system (may be null = overlay only).</param>
+    /// <param name="overlay">The user-defined overlay (may be null = discovered fields only).</param>
+    /// <param name="promotedFieldNames">The fields which are promoted to 'real' board fields (may be null = none).</param>
+    /// <param name="baseFullTextFieldNames">
+    /// The universal fields which are searched by the full-text search (null = <see cref="DefaultFullTextFieldNames"/>).
+    /// </param>
+    /// <param name="searchLongTextFields">True, if promoted long text fields are included into the full-text search.</param>
+    /// <param name="layout">
+    /// The ordered field layout (may be null). Fields of the layout are promoted as well; promoted fields without
+    /// layout entry are shown in the details, but not on the card.
+    /// </param>
+    public BoardFieldSchemaProvider(
+      Func<BoardFieldDefinition[]> discoverFields, BoardFieldSchema overlay, string[] promotedFieldNames,
+      string[] baseFullTextFieldNames, bool searchLongTextFields, BoardFieldLayoutEntry[] layout
     ) {
 
       _DiscoverFields = discoverFields;
+
+      // the standard fields (reserved names) are part of the layout, but no additional fields
+      _Layout = BoardFieldLayoutEntry.Normalize(layout).Where(
+        (entry) => !BoardStandardFields.IsStandardFieldName(entry.FieldName)
+      ).ToArray();
+
+      foreach (BoardFieldLayoutEntry entry in _Layout) {
+        _PromotedFieldNames.Add(entry.FieldName);
+      }
 
       if (overlay == null) {
         _Overlay = new BoardFieldSchema();
@@ -557,9 +584,38 @@ namespace Collaboration.WorkTracking.Boards {
 
       foreach (BoardFieldDefinition field in effective) {
         field.IsPromoted = _PromotedFieldNames.Contains(field.FieldName);
+        this.ApplyLayout(field);
       }
 
       return effective;
+    }
+
+    /// <summary>
+    /// Applies the layout entry of the field; fields without entry are shown in the details, but not on the card
+    /// (and are ordered behind the configured fields).
+    /// </summary>
+    private void ApplyLayout(BoardFieldDefinition field) {
+
+      for (int index = 0; index < _Layout.Length; index++) {
+
+        BoardFieldLayoutEntry entry = _Layout[index];
+
+        if (string.Equals(entry.FieldName, field.FieldName, StringComparison.OrdinalIgnoreCase)) {
+          field.ShowInColumns = entry.ShowInColumns;
+          field.ShowInDetails = entry.ShowInDetails;
+          field.ShowOnCard = entry.ShowOnCard;
+          field.AutoHide = entry.AutoHide;
+          field.DisplayOrder = index;
+          return;
+        }
+
+      }
+
+      field.ShowInColumns = true;
+      field.ShowInDetails = true;
+      field.ShowOnCard = false;
+      field.AutoHide = false;
+      field.DisplayOrder = _Layout.Length;
     }
 
     /// <summary>

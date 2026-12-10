@@ -61,6 +61,38 @@ export interface ConnectorConfiguration {
   routingDefinition: RoutingDefinition | null;
   /** The board is not offered within the board navigation (but stays addressable, e.g. as source board). */
   isHiddenInNavigation: boolean;
+  /** The ordered layout of the promoted fields (new fields: in the details, not on the card). */
+  fieldLayout: BoardFieldLayoutEntry[] | null;
+  /** Configured card colors per work item type (key = class). */
+  workItemClassColors: BoardColorMapping[] | null;
+  /** Composite: the cards are colored by their source board. */
+  sourceBasedCardColors: boolean;
+  /** Composite: configured card colors per source board (key = source board id). */
+  sourceColors: BoardColorMapping[] | null;
+}
+
+/**
+ * Where a promoted field is shown (see BoardFieldLayoutEntry on the server).
+ */
+export interface BoardFieldLayoutEntry {
+  fieldName: string;
+  showInColumns: boolean;
+  showInDetails: boolean;
+  showOnCard: boolean;
+  /** Only effective with showInColumns and showOnCard: hidden on the card while the field is a column / group dimension. */
+  autoHide: boolean;
+}
+
+/**
+ * Creates the layout entry of a newly promoted field: shown in the details, but not on the card.
+ */
+export function createFieldLayoutEntry(fieldName: string): BoardFieldLayoutEntry {
+  return { fieldName: fieldName, showInColumns: true, showInDetails: true, showOnCard: false, autoHide: false };
+}
+
+export interface BoardColorMapping {
+  key: string;
+  color: string;
 }
 
 /**

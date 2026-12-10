@@ -45,6 +45,20 @@ namespace Collaboration.WorkTracking.Boards {
     private string _Color = string.Empty;
     private bool _IsHiddenInNavigation = false;
     private string _RoutingFieldName = string.Empty;
+    private BoardFieldLayoutEntry[] _FieldLayout = new BoardFieldLayoutEntry[0];
+
+    /// <summary>
+    /// The complete, ordered field layout (standard fields with reserved names like '$State' and promoted fields):
+    /// determines the order of the column / group selectors and which parts are shown on the cards.
+    /// </summary>
+    public BoardFieldLayoutEntry[] FieldLayout {
+      get {
+        return _FieldLayout;
+      }
+      set {
+        _FieldLayout = value;
+      }
+    }
 
     /// <summary>
     /// True, if the board is not listed within the board navigation (it stays addressable by its id).

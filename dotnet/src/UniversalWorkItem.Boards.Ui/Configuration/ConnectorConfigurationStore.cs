@@ -157,6 +157,10 @@ namespace Collaboration.WorkTracking.Boards {
         copy.AllowCrossSourceMoves = configuration.AllowCrossSourceMoves;
         copy.RoutingDefinition = configuration.RoutingDefinition;
         copy.IsHiddenInNavigation = configuration.IsHiddenInNavigation;
+        copy.FieldLayout = configuration.FieldLayout;
+        copy.WorkItemClassColors = configuration.WorkItemClassColors;
+        copy.SourceBasedCardColors = configuration.SourceBasedCardColors;
+        copy.SourceColors = configuration.SourceColors;
         copy.AccessToken = this.Protect(configuration.AccessToken);
 
         protectedCopies.Add(copy);

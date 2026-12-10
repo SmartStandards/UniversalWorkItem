@@ -42,13 +42,54 @@ There is no global "new card" button. Every column shows a `+` icon at its **top
 | U10 | If the column level is not the routing field, the create dialog requires a routing key, preset with the first available key or `""` (DR3 of [epic-origin-routing.md](epic-origin-routing.md)). |
 | U11 | The dialog calls `Validate` before "Save" is enabled. |
 
-## 4. Further Candidates
+## 4. Card Colors (implemented)
+
+### 4.1 Idea
+
+The left border color of a card is configurable in the board configuration, so cards can be recognized by their work item type - or, on multi-source boards, by their source board.
+
+### 4.2 Requirements
+
+| # | Requirement |
+| --- | --- |
+| U12 | The work item type table of the configuration shows a color picker per type ("Card color"). Only explicitly chosen colors are persisted (`ConnectorConfiguration.WorkItemClassColors`); a reset button (↺) returns to the stable generated default color. |
+| U13 | Multi-source (`Composite`) boards offer the switch **"Quellenbezogene Kartenfarben"** (`SourceBasedCardColors`): the cards are colored by their source board instead of their work item type. |
+| U14 | While the switch is active, every routing card of a source board shows a color picker (`SourceColors`, keyed by source board id); without a chosen color the board color of the source is used. The per-type color column is hidden, because the type colors do not apply. |
+| U15 | The colors are turned into `BoardColorRule`s on registration (`ConnectorConfigurationService.CreateCardColorRules`): source based colors as `ConcernArea` prefix rules, otherwise per work item type. |
+
+## 5. Field Layout: Promotion and Display Levels (implemented)
+
+### 5.1 Idea
+
+Cards no longer show a fixed set of standard fields (state, tags, ...) unconditionally - that was intrusive and not always wanted. Instead, field promotion and display levels are combined in one field table ("Schema" section of the configuration). Every field - standard or promoted custom field - decides where it appears.
+
+### 5.2 Requirements
+
+| # | Requirement |
+| --- | --- |
+| U16 | The field table always contains the standard fields (`$State`, `$WorkItemType`, `$Area`, `$AssignedTo`, `$Origin`, `$Tags` - reserved layout names, see `BoardStandardFields`); they cannot be removed. |
+| U17 | Custom fields are made known via an add row at the bottom: opening its dropdown loads the connector fields internally (no extra button) and lists only fields not yet in the table; selecting one adds it. |
+| U18 | Promoted custom fields have a remove button in their row. |
+| U19 | Every row has the switches **Columns / Groups** (offered in the column / sub-column / group selectors; fixed for standard fields), **In details** (visible in the card dialog), **On card** (visible on the card, inline editable if writable) and **Auto-hide**. |
+| U20 | **Auto-hide** can only be enabled if *Columns / Groups* and *On card* are both active (otherwise unchecked and disabled). It hides the field on the card while it is currently selected as column, sub-column or group level - the value is then redundant. |
+| U21 | Rows are reorderable via mouse drag & drop (handle ☰). The order applies to the cards and to the column / group selectors - except the routing field, which is always first. |
+| U22 | Empty on-card fields are hidden. Like Azure DevOps, a small **`…`** at the bottom edge of a card reveals them temporarily (e.g. to fill them via inline edit); `▴` hides them again. Affected are promoted custom fields defined as *On card* and the standard field `$AssignedTo` (the other standard fields always show a value). The toggle is only shown if such a field is empty. The expansion is a temporary UI state per card (not persisted). |
+| U23 | The raw JSON field schema overlay stays available as collapsible "Advanced" section below the table. |
+| U24 | Inline editing on the card works by clicking the value (no permanently embedded form controls): fields with allowed values, booleans and `$AssignedTo` open a compact value menu (current value checked, `—` clears the value; for the assignee "Other..." allows a free entry); free text / number fields switch into a small input (Enter / leaving commits, Escape cancels; the card is not draggable while editing). Only writable fields of writable boards are editable; state and area are changed by moving the card or in the card dialog. |
+
+### 5.3 Relation to existing artifacts
+
+- `BoardFieldLayoutEntry` (`ShowInColumns`, `ShowInDetails`, `ShowOnCard`, `AutoHide`, order) is persisted as `ConnectorConfiguration.FieldLayout` and delivered as `BoardDescriptor.FieldLayout`; `BoardStandardFields.Complete()` (C#) and `completeFieldLayout()` (TypeScript) insert missing standard entries and enforce the fixed switches.
+- `PromotedFieldNames` contains only custom fields; standard names are never persisted there.
+
+## 6. Further Candidates
 
 | Candidate | Notes |
 | --- | --- |
 | Tag colors maintained in the board UI | Already in the backlog ("Configurable card color rules ... and tag colors"). |
+| Card color rules per field values | Extension of section 4 (e.g. color by severity). |
 
-## 5. Decisions
+## 7. Decisions
 
 | # | Decision |
 | --- | --- |

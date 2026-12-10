@@ -43,6 +43,7 @@ namespace Collaboration.WorkTracking.Boards {
         descriptor.IconName = board.IconName;
         descriptor.Color = board.Color;
         descriptor.IsHiddenInNavigation = board.IsHiddenInNavigation;
+        descriptor.FieldLayout = board.FieldLayout;
 
         IBoardSourceInfo sourceInfo = board.Repository as IBoardSourceInfo;
 

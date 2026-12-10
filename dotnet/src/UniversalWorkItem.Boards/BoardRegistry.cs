@@ -160,6 +160,39 @@ namespace Collaboration.WorkTracking.Boards {
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
     private bool _IsHiddenInNavigation = false;
+    private BoardColorRule[] _ConfiguredCardColorRules = new BoardColorRule[0];
+    private BoardFieldLayoutEntry[] _FieldLayout = BoardStandardFields.Complete(new BoardFieldLayoutEntry[0]);
+
+    /// <summary>
+    /// The complete, ordered field layout of the board (standard fields and promoted fields): where the fields are
+    /// shown (columns / groups, details, card). Always contains all standard fields.
+    /// </summary>
+    public BoardFieldLayoutEntry[] FieldLayout {
+      get {
+        return _FieldLayout;
+      }
+      set {
+        _FieldLayout = BoardStandardFields.Complete(value);
+      }
+    }
+
+    /// <summary>
+    /// Configured card color rules
+    /// catalog provider and the generated default rules (first matching rule wins).
+    /// </summary>
+    public BoardColorRule[] ConfiguredCardColorRules {
+      get {
+        return _ConfiguredCardColorRules;
+      }
+      set {
+
+        if (value == null) {
+          value = new BoardColorRule[0];
+        }
+
+        _ConfiguredCardColorRules = value;
+      }
+    }
 
     /// <summary>
     /// True, if the board is not listed within the board navigation (e.g. a source connection which is only used by

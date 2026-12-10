@@ -1,4 +1,7 @@
-import { BoardFieldDefinition, WorkItem, RootStates, getAreaRoot, getRootState, getSubStateLabel } from "./model";
+import {
+  BoardFieldDefinition, FieldLayoutEntry, WorkItem, RootStates, completeFieldLayout, getAreaRoot, getRootState,
+  getSubStateLabel, isStandardFieldName
+} from "./model";
 import { getClassLabel } from "./catalog";
 
 /**
@@ -84,18 +87,120 @@ export const ColumnDimensionLabels: Record<Exclude<BuiltInDimension, "none">, st
 /** The additional fields of the current board (set when the board changes). */
 let currentFields: BoardFieldDefinition[] = [];
 
+/** The complete field layout of the current board (standard fields + promoted fields, ordered). */
+let currentLayout: FieldLayoutEntry[] = completeFieldLayout([]);
+
 export function setFieldDefinitions(fields: BoardFieldDefinition[] | null | undefined): void {
   currentFields = (fields || []).filter((field) => field && field.fieldName);
 }
 
+export function setFieldLayout(layout: FieldLayoutEntry[] | null | undefined): void {
+  currentLayout = completeFieldLayout(layout);
+}
+
+export function getFieldLayout(): FieldLayoutEntry[] {
+  return currentLayout;
+}
+
+/** The built-in dimensions which represent a standard field. */
+export const StandardFieldDimensions: Record<string, BuiltInDimension[]> = {
+  "$State": ["status", "statusCategory"],
+  "$WorkItemType": ["workItemType"],
+  "$Area": ["areaRoot", "area"],
+  "$AssignedTo": ["assignedTo"],
+  "$Origin": ["origin"],
+  "$Tags": []
+};
+
+/**
+ * The selectable dimensions in layout order: built-in dimensions of the standard fields and groupable promoted fields
+ * (promoted fields without layout entry follow at the end).
+ */
+export function getOrderedDimensions(): Dimension[] {
+  const result: Dimension[] = [];
+  const usedFields = new Set<string>();
+  const groupable = getGroupableFields();
+  for (const entry of currentLayout) {
+    if (isStandardFieldName(entry.fieldName)) {
+      for (const dimension of StandardFieldDimensions[entry.fieldName] || []) {
+        result.push(dimension);
+      }
+      continue;
+    }
+    const field = groupable.find((candidate) => candidate.fieldName.toLowerCase() === entry.fieldName.toLowerCase());
+    if (field !== undefined) {
+      usedFields.add(field.fieldName.toLowerCase());
+      result.push(toFieldDimension(field.fieldName));
+    }
+  }
+  for (const field of groupable) {
+    if (!usedFields.has(field.fieldName.toLowerCase())) {
+      result.push(toFieldDimension(field.fieldName));
+    }
+  }
+  return result;
+}
+
+/** The standard fields (reserved layout names) which are shown on the cards of the view, in layout order. */
+export function getCardStandardFields(view: ViewState): string[] {
+  return currentLayout
+    .filter((entry) => isStandardFieldName(entry.fieldName) && isStandardFieldOnCard(entry.fieldName, view))
+    .map((entry) => entry.fieldName);
+}
+
+/**
+ * True, if the standard field is shown on the cards of the view
+ * while one of their dimensions is used as column / sub-column / group dimension).
+ */
+export function isStandardFieldOnCard(fieldName: string, view: ViewState): boolean {
+  const entry = currentLayout.find((candidate) => candidate.fieldName === fieldName);
+  if (entry === undefined || !entry.showOnCard) {
+    return false;
+  }
+  if (entry.autoHide && entry.showInColumns) {
+    for (const dimension of StandardFieldDimensions[fieldName] || []) {
+      if (view.columns === dimension || view.secondLevel === dimension || view.groupBy === dimension) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** The additional fields of the current board which were promoted to "real" UI fields (per connector configuration). */
 export function getPromotedFields(): BoardFieldDefinition[] {
-  return currentFields.filter((field) => field.isPromoted);
+  return currentFields
+    .filter((field) => field.isPromoted)
+    .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
 }
 
 /** The promoted additional fields of the current board which can be used as dimension. */
 export function getGroupableFields(): BoardFieldDefinition[] {
-  return currentFields.filter((field) => field.isPromoted && field.isGroupable);
+  return getPromotedFields().filter((field) => field.isGroupable && field.showInColumns !== false);
+}
+
+/** The promoted fields which are shown in the card details (missing flag = shown, the default of new fields). */
+export function getDetailFields(): BoardFieldDefinition[] {
+  return getPromotedFields().filter((field) => field.showInDetails !== false);
+}
+
+/**
+ * The promoted fields which are shown on the cards (missing flag = not shown, the default of new fields).
+ * Auto-hide fields are omitted while they are used as column / sub-column / group dimension of the view.
+ */
+export function getCardFields(view: ViewState): BoardFieldDefinition[] {
+  return getPromotedFields().filter((field) => {
+    if (field.showOnCard !== true) {
+      return false;
+    }
+    if (field.autoHide === true && field.showInColumns !== false) {
+      const dimension = toFieldDimension(field.fieldName);
+      if (view.columns === dimension || view.secondLevel === dimension || view.groupBy === dimension) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 export function isFieldDimension(dimension: Dimension): dimension is `field:${string}` {
@@ -125,7 +230,7 @@ export function isDimensionAvailable(dimension: Dimension): boolean {
     return true;
   }
   const field = getFieldDefinition(dimension);
-  return field !== undefined && field.isPromoted && field.isGroupable;
+  return field !== undefined && field.isPromoted && field.isGroupable && field.showInColumns !== false;
 }
 
 export function getDimensionLabel(dimension: Dimension): string {

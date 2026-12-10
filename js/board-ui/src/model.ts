@@ -28,6 +28,16 @@ export interface BoardFieldDefinition {
   isPromoted: boolean;
   /** Allowed values in display order (empty = free values). */
   allowedValues: string[] | null;
+  /** Offered as Columns / Sub-columns / Group by (promoted fields only). */
+  showInColumns?: boolean;
+  /** Shown in the card details (default for new fields). */
+  showInDetails?: boolean;
+  /** Shown on the card (default: not). */
+  showOnCard?: boolean;
+  /** Hidden on the card while the field is used as column / group dimension. */
+  autoHide?: boolean;
+  /** Position within the field layout. */
+  displayOrder?: number;
 }
 
 export interface BoardDescriptor {
@@ -48,6 +58,112 @@ export interface BoardDescriptor {
   isHiddenInNavigation: boolean;
   /** The name of the virtual routing field (routing table boards, empty = legacy routing). */
   routingFieldName: string | null;
+  /** The complete, ordered field layout (standard fields with reserved names like '$State' and promoted fields). */
+  fieldLayout?: FieldLayoutEntry[] | null;
+}
+
+/**
+ * Where a field is shown (see BoardFieldLayoutEntry on the server).
+ */
+export interface FieldLayoutEntry {
+  fieldName: string;
+  showInColumns: boolean;
+  showInDetails: boolean;
+  showOnCard: boolean;
+  /** Only effective with showInColumns and showOnCard: hidden on the card while the field is a column / group dimension. */
+  autoHide: boolean;
+}
+
+/**
+ * The universal (standard) fields of every card within the field layout (reserved names, see BoardStandardFields).
+ */
+export const StandardFields = {
+  state: "$State",
+  workItemType: "$WorkItemType",
+  area: "$Area",
+  assignedTo: "$AssignedTo",
+  origin: "$Origin",
+  tags: "$Tags"
+} as const;
+
+export const StandardFieldNames: readonly string[] = [
+  StandardFields.state, StandardFields.workItemType, StandardFields.area,
+  StandardFields.assignedTo, StandardFields.origin, StandardFields.tags
+];
+
+export const StandardFieldLabels: Record<string, string> = {
+  "$State": "State",
+  "$WorkItemType": "Work item type",
+  "$Area": "Area",
+  "$AssignedTo": "Assigned to",
+  "$Origin": "Origin",
+  "$Tags": "Tags"
+};
+
+export function isStandardFieldName(fieldName: string): boolean {
+  return fieldName.indexOf("$") === 0;
+}
+
+/** True, if the standard field can be used as column / group dimension (all except the tags). */
+export function isStandardFieldGroupable(fieldName: string): boolean {
+  return fieldName.toLowerCase() !== StandardFields.tags.toLowerCase();
+}
+
+/**
+ * The default layout entry of a standard field (the state is not shown on the card by default - the column shows it).
+ */
+export function createStandardFieldLayoutEntry(fieldName: string): FieldLayoutEntry {
+  const onCard =
+    fieldName === StandardFields.workItemType || fieldName === StandardFields.area ||
+    fieldName === StandardFields.assignedTo || fieldName === StandardFields.tags;
+  return {
+    fieldName: fieldName,
+    showInColumns: isStandardFieldGroupable(fieldName),
+    showInDetails: true,
+    showOnCard: onCard,
+    autoHide: false
+  };
+}
+
+/**
+ * Completes a layout with the (fixed) standard fields: missing ones are inserted at the top, the fixed flags are enforced.
+ */
+export function completeFieldLayout(layout: FieldLayoutEntry[] | null | undefined): FieldLayoutEntry[] {
+  const result: FieldLayoutEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of layout || []) {
+    if (!entry || !entry.fieldName) {
+      continue;
+    }
+    let fieldName = entry.fieldName.trim();
+    if (isStandardFieldName(fieldName)) {
+      const known = StandardFieldNames.find((candidate) => candidate.toLowerCase() === fieldName.toLowerCase());
+      if (known === undefined) {
+        continue;
+      }
+      fieldName = known;
+    }
+    if (seen.has(fieldName.toLowerCase())) {
+      continue;
+    }
+    seen.add(fieldName.toLowerCase());
+    const copy: FieldLayoutEntry = { ...entry, fieldName: fieldName };
+    if (isStandardFieldName(fieldName)) {
+      copy.showInColumns = isStandardFieldGroupable(fieldName);
+      copy.showInDetails = true;
+    }
+    if (!copy.showInColumns || !copy.showOnCard) {
+      copy.autoHide = false;
+    }
+    result.push(copy);
+  }
+  const missing: FieldLayoutEntry[] = [];
+  for (const fieldName of StandardFieldNames) {
+    if (!seen.has(fieldName.toLowerCase())) {
+      missing.push(createStandardFieldLayoutEntry(fieldName));
+    }
+  }
+  return missing.concat(result);
 }
 
 /**

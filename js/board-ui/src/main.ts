@@ -11,7 +11,7 @@ import {
   tryUpdateCardFields
 } from "./boardApi";
 import { getKnownPersons, getKnownValues, setCatalog } from "./catalog";
-import { BoardDescriptor, BoardFieldDefinition, RootStates, WorkItem, getAreaRoot, getRootState } from "./model";
+import { BoardDescriptor, BoardFieldDefinition, RootStates, StandardFields, WorkItem, getAreaRoot, getRootState } from "./model";
 import { DropTarget, renderBoard, renderMobileBoard } from "./boardRenderer";
 import { openCardEditor } from "./cardEditor";
 import { ContextMenuItem, showContextMenu } from "./contextMenu";
@@ -33,16 +33,21 @@ import {
   getDimensionLabel,
   getDimensionValue,
   getFieldDefinition,
+  getCardFields,
+  getCardStandardFields,
+  getDetailFields,
   getGroupableFields,
-  getPromotedFields,
+  getOrderedDimensions,
   isDimensionAvailable,
   isFieldDimension,
+  isStandardFieldOnCard,
   loadViewState,
   normalizeArea,
   parseFieldValue,
   readCardField,
   saveViewState,
   setFieldDefinitions,
+  setFieldLayout,
   toFieldDimension
 } from "./viewState";
 
@@ -86,7 +91,8 @@ function getRoutingFieldName(board: BoardDescriptor | undefined): string {
 }
 
 /**
- * Fills a dimension selector with the built-in dimensions plus the groupable additional fields of the board.
+ * Fills a dimension selector with the dimensions in the order of the field layout of the board (built-in dimensions
+ * of the standard fields and the groupable promoted fields); the routing field is always on top.
  */
 function populateDimensionSelect(select: HTMLSelectElement, labels: Partial<Record<BuiltInDimension, string>>): void {
   select.replaceChildren();
@@ -94,28 +100,34 @@ function populateDimensionSelect(select: HTMLSelectElement, labels: Partial<Reco
   // routing fields (stored by the board itself) are superordinate to all other dimensions - always on top
   const allFields = getGroupableFields();
   const routingFields = allFields.filter((field) => field.fieldName === currentRoutingFieldName);
-  const fields = allFields.filter((field) => field.fieldName !== currentRoutingFieldName);
   for (const field of routingFields) {
     select.appendChild(createFieldOption(field));
   }
 
-  for (const value of Object.keys(labels) as BuiltInDimension[]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = labels[value] || value;
-    select.appendChild(option);
+  if (labels.none !== undefined) {
+    select.appendChild(createBuiltInOption("none", labels.none));
   }
 
-  if (fields.length === 0) {
-    return;
+  for (const dimension of getOrderedDimensions()) {
+    if (isFieldDimension(dimension)) {
+      const field = getFieldDefinition(dimension);
+      if (field !== undefined && field.fieldName !== currentRoutingFieldName) {
+        select.appendChild(createFieldOption(field));
+      }
+      continue;
+    }
+    const label = labels[dimension];
+    if (label !== undefined) {
+      select.appendChild(createBuiltInOption(dimension, label));
+    }
   }
+}
 
-  const fieldGroup = document.createElement("optgroup");
-  fieldGroup.label = "Fields";
-  for (const field of fields) {
-    fieldGroup.appendChild(createFieldOption(field));
-  }
-  select.appendChild(fieldGroup);
+function createBuiltInOption(dimension: BuiltInDimension, label: string): HTMLOptionElement {
+  const option = document.createElement("option");
+  option.value = dimension;
+  option.textContent = label;
+  return option;
 }
 
 function createFieldOption(field: BoardFieldDefinition): HTMLOptionElement {
@@ -799,6 +811,7 @@ class BoardApp {
     // the field dimensions depend on the board
     currentRoutingFieldName = getRoutingFieldName(board);
     setFieldDefinitions(board === undefined ? [] : board.fields);
+    setFieldLayout(board === undefined ? [] : board.fieldLayout);
     // the board column field is stored by the board itself - the connected systems cannot filter it
     const filterableFields = (board === undefined ? [] : (board.fields || [])).filter((field) => field.fieldName !== currentRoutingFieldName);
     this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)));
@@ -869,7 +882,12 @@ class BoardApp {
         onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
         onCardOpened: (card) => this.editCard(card),
         onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
-        onCreateCard: isReadOnly ? undefined : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop)
+        onCreateCard: isReadOnly ? undefined : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
+        cardFields: getCardFields(this.currentView),
+        cardStandardFields: getCardStandardFields(this.currentView),
+        onFieldChanged: isReadOnly ? undefined : (card, field, value) => this.updateCardField(card, field, value),
+        getStandardFieldOptions: isReadOnly ? undefined : (card, standardField) => this.getStandardFieldOptions(standardField),
+        onStandardFieldChanged: isReadOnly ? undefined : (card, standardField, value) => this.updateStandardField(card, standardField, value)
       }, this.mobileColumnIndex, (index) => {
         this.mobileColumnIndex = index;
       });
@@ -886,7 +904,12 @@ class BoardApp {
       onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly),
       getColumnMenuItems: isReadOnly ? undefined : (node) => this.getRoutingColumnMenuItems(node),
       onCreateCard: isReadOnly ? undefined : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
-      onAddColumn: this.isRoutingColumnView(isReadOnly) ? () => this.addRoutingColumn() : undefined
+      onAddColumn: this.isRoutingColumnView(isReadOnly) ? () => this.addRoutingColumn() : undefined,
+      cardFields: getCardFields(this.currentView),
+      cardStandardFields: getCardStandardFields(this.currentView),
+      onFieldChanged: isReadOnly ? undefined : (card, field, value) => this.updateCardField(card, field, value),
+      getStandardFieldOptions: isReadOnly ? undefined : (card, standardField) => this.getStandardFieldOptions(standardField),
+      onStandardFieldChanged: isReadOnly ? undefined : (card, standardField, value) => this.updateStandardField(card, standardField, value)
     });
   }
 
@@ -953,7 +976,7 @@ class BoardApp {
         areas: this.getKnownValues("ConcernArea"),
         assignees: this.getKnownValues("AssignedTo"),
         tags: this.getKnownValues("Tags"),
-        fields: getPromotedFields(),
+        fields: getDetailFields(),
         isNew: true
       });
       if (values === null) {
@@ -1106,6 +1129,43 @@ class BoardApp {
   }
 
   /**
+   * The values offered by the inline editor of a standard field on a card (null = not editable inline).
+   * Only the assignee is edited inline - state and area are changed by moving the card or within the card dialog.
+   */
+  private getStandardFieldOptions(standardField: string): string[] | null {
+    if (standardField === StandardFields.assignedTo) {
+      return this.getKnownValues("AssignedTo");
+    }
+    return null;
+  }
+
+  /**
+   * Saves a standard field which was edited inline on a card.
+   */
+  private updateStandardField(card: WorkItem, standardField: string, value: string): void {
+    if (standardField === StandardFields.assignedTo) {
+      this.updateCard(card, { AssignedTo: value });
+    }
+  }
+
+  /**
+   * Saves an additional field which was edited inline on a card (invalid values are reported, the card is re-rendered).
+   */
+  private updateCardField(card: WorkItem, field: BoardFieldDefinition, value: string): void {
+    let parsed: unknown;
+    try {
+      parsed = parseFieldValue(field, value);
+    } catch (error) {
+      this.reportError(error);
+      this.render();
+      return;
+    }
+    const changedFields: Record<string, unknown> = {};
+    changedFields[field.fieldName] = parsed;
+    this.updateCard(card, changedFields);
+  }
+
+  /**
    * Saves a few fields of a card (inline edits) and reloads the board. Concurrent saves are serialized.
    */
   private updateCard(card: WorkItem, changedFields: Record<string, unknown>): void {
@@ -1206,7 +1266,7 @@ class BoardApp {
         areas: this.getKnownValues("ConcernArea"),
         assignees: this.getKnownValues("AssignedTo"),
         tags: this.getKnownValues("Tags"),
-        fields: getPromotedFields()
+        fields: getDetailFields()
       });
 
       if (changedFields === null) {

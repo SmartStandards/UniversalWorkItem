@@ -223,6 +223,10 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.DefaultSourceBoardId = Trim(configuration.DefaultSourceBoardId);
 				dto.AllowCrossSourceMoves = configuration.AllowCrossSourceMoves;
 				dto.IsHiddenInNavigation = configuration.IsHiddenInNavigation;
+				dto.FieldLayout = GetEffectiveFieldLayout(configuration);
+				dto.WorkItemClassColors = BoardColorMapping.Normalize(configuration.WorkItemClassColors);
+				dto.SourceBasedCardColors = configuration.SourceBasedCardColors;
+				dto.SourceColors = BoardColorMapping.Normalize(configuration.SourceColors);
 
 				if (configuration.RoutingDefinition != null) {
 					dto.RoutingDefinition = configuration.RoutingDefinition.Clone();
@@ -532,6 +536,24 @@ namespace Collaboration.WorkTracking.Boards {
 			result.IconName = Trim(dto.IconName);
 			result.Color = Trim(dto.Color);
 			result.IsHiddenInNavigation = dto.IsHiddenInNavigation;
+			result.WorkItemClassColors = BoardColorMapping.Normalize(dto.WorkItemClassColors);
+
+			if (connectorType == ConnectorTypes.Composite) {
+				result.SourceBasedCardColors = dto.SourceBasedCardColors;
+				result.SourceColors = BoardColorMapping.Normalize(dto.SourceColors);
+			}
+			else {
+				result.SourceBasedCardColors = false;
+				result.SourceColors = new BoardColorMapping[0];
+			}
+
+			// the layout and the promoted fields are kept in sync (every promoted field has a layout entry)
+			result.FieldLayout = BoardFieldLayoutEntry.Normalize(dto.FieldLayout);
+			result.FieldLayout = GetEffectiveFieldLayout(result);
+			result.PromotedFieldNames = result.FieldLayout
+				.Where((entry) => !BoardStandardFields.IsStandardFieldName(entry.FieldName))
+				.Select((entry) => entry.FieldName)
+				.ToArray();
 
 			if (connectorType == ConnectorTypes.Composite && dto.RoutingDefinition != null) {
 
@@ -978,7 +1000,7 @@ namespace Collaboration.WorkTracking.Boards {
 			BoardFieldSchema overlay = BoardFieldSchema.Parse(configuration.FieldSchemaJson);
 			BoardFieldSchemaProvider fieldSchemaProvider = new BoardFieldSchemaProvider(
 				() => DiscoverFields(repository), overlay, NormalizeFieldNames(configuration.PromotedFieldNames),
-				GetFullTextFieldNames(configuration, all), CanSearchLongTexts(configuration, all)
+				GetFullTextFieldNames(configuration, all), CanSearchLongTexts(configuration, all), GetEffectiveFieldLayout(configuration)
 			);
 
 			IWorkItemRepository boardRepository = repository;
@@ -997,8 +1019,86 @@ namespace Collaboration.WorkTracking.Boards {
 
 			if (registry.TryGetBoard(configuration.BoardId, out registration)) {
 				registration.IsHiddenInNavigation = configuration.IsHiddenInNavigation;
+				registration.ConfiguredCardColorRules = CreateCardColorRules(configuration, all);
+				registration.FieldLayout = GetEffectiveFieldLayout(configuration);
 			}
 
+		}
+
+		/// <summary>
+		/// Creates the configured card color rules: multi-source boards with source based colors color the cards by
+		/// their source board (configured color, otherwise the board color of the source); otherwise the configured
+		/// work item type colors apply (types without color keep their stable default color).
+		/// </summary>
+		internal static BoardColorRule[] CreateCardColorRules(ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
+
+			List<BoardColorRule> rules = new List<BoardColorRule>();
+
+			if (IsComposite(configuration) && configuration.SourceBasedCardColors) {
+
+				BoardColorMapping[] sourceColors = BoardColorMapping.Normalize(configuration.SourceColors);
+
+				foreach (string sourceBoardId in NormalizeFieldNames(configuration.SourceBoardIds)) {
+
+					string color = string.Empty;
+
+					foreach (BoardColorMapping mapping in sourceColors) {
+
+						if (string.Equals(mapping.Key, sourceBoardId, StringComparison.OrdinalIgnoreCase)) {
+							color = mapping.Color;
+						}
+
+					}
+
+					if (color.Length == 0 && all != null) {
+
+						foreach (ConnectorConfiguration source in all) {
+
+							if (string.Equals(source.BoardId, sourceBoardId, StringComparison.OrdinalIgnoreCase)) {
+								color = BoardColors.Normalize(source.Color);
+							}
+
+						}
+
+					}
+
+					if (color.Length == 0) {
+						color = BoardColors.GetStableColor(sourceBoardId);
+					}
+
+					// the area of every card of a multi-source board starts with the id of its source board
+					rules.Add(new BoardColorRule("ConcernArea", BoardColorRuleOperators.StartsWith, "/" + sourceBoardId, color));
+				}
+
+				return rules.ToArray();
+			}
+
+			foreach (BoardColorMapping mapping in BoardColorMapping.Normalize(configuration.WorkItemClassColors)) {
+				rules.Add(new BoardColorRule("Class", BoardColorRuleOperators.Equal, mapping.Key, mapping.Color));
+			}
+
+			return rules.ToArray();
+		}
+
+		/// <summary>
+		/// Returns the ordered field layout: the configured entries followed by one entry per promoted field without
+		/// entry (legacy configurations / newly promoted fields: shown in the details, but not on the card), completed
+		/// with the (fixed) standard fields.
+		/// </summary>
+		internal static BoardFieldLayoutEntry[] GetEffectiveFieldLayout(ConnectorConfiguration configuration) {
+
+			List<BoardFieldLayoutEntry> result = new List<BoardFieldLayoutEntry>(BoardFieldLayoutEntry.Normalize(configuration.FieldLayout));
+			HashSet<string> known = new HashSet<string>(result.Select((entry) => entry.FieldName), StringComparer.OrdinalIgnoreCase);
+
+			foreach (string fieldName in NormalizeFieldNames(configuration.PromotedFieldNames)) {
+
+				if (known.Add(fieldName)) {
+					result.Add(new BoardFieldLayoutEntry(fieldName));
+				}
+
+			}
+
+			return BoardStandardFields.Complete(result.ToArray());
 		}
 
 		/// <summary>

@@ -1,6 +1,6 @@
-import { WorkItem, getRootState, getSubStateLabel } from "./model";
+import { BoardFieldDefinition, StandardFields, WorkItem, getRootState, getSubStateLabel } from "./model";
 import { getCardColor, getClassLabel, getContrastTextColor, getTagColor } from "./catalog";
-import { ViewState, formatDimensionValue, getDimensionValue, getDistinctValues, getHiddenColumnKey, getStateColorKey, moveColumn, toggle } from "./viewState";
+import { EmptyFieldLabel, ViewState, formatDimensionValue, formatFieldValue, getDimensionValue, getDistinctValues, getHiddenColumnKey, getStateColorKey, moveColumn, readCardField, toggle } from "./viewState";
 import { ContextMenuItem, showContextMenu } from "./contextMenu";
 import {
   Assignment,
@@ -47,6 +47,22 @@ export interface BoardCallbacks {
   onCreateCard?: (assignments: Assignment[], zoneCards: WorkItem[], atTop: boolean) => void;
   /** Adds a new column (button right of the last column); undefined = not offered. */
   onAddColumn?: () => void;
+  /** The additional fields which are shown on the cards (default: none). */
+  cardFields?: BoardFieldDefinition[];
+  /**
+   * The standard fields (reserved layout names like '$State') which are shown on the cards, in display order
+   * (undefined = state, area, assignee and tags).
+   */
+  cardStandardFields?: string[];
+  /** An additional field was edited inline on a card; undefined = no inline editing (read-only board). */
+  onFieldChanged?: (card: WorkItem, field: BoardFieldDefinition, value: string) => void;
+  /**
+   * The values offered by the inline editor of a standard field (e.g. '$AssignedTo');
+   * null = the standard field is not editable inline. Undefined = no inline editing (read-only board).
+   */
+  getStandardFieldOptions?: (card: WorkItem, standardField: string) => string[] | null;
+  /** A standard field was edited inline on a card (value of the universal field, e.g. the new assignee). */
+  onStandardFieldChanged?: (card: WorkItem, standardField: string, value: string) => void;
 }
 
 /**
@@ -286,8 +302,292 @@ export function createCardIdentity(card: WorkItem, className: string): HTMLEleme
   return identity;
 }
 
+/**
+ * Appends one standard field (reserved layout name) to a card.
+ */
+function appendStandardField(
+  element: HTMLElement, card: WorkItem, standardField: string, callbacks: BoardCallbacks, showEmptyFields: boolean
+): void {
+  switch (standardField) {
+    case StandardFields.state: {
+      const meta = createElement("div", "card-meta");
+      const rootState = getRootState(card.progressState);
+      meta.appendChild(createElement("span", "state-badge state-" + rootState.toLowerCase(), getSubStateLabel(card.progressState)));
+      element.appendChild(meta);
+      return;
+    }
+    case StandardFields.workItemType: {
+      // the type is already part of the identity line - shown only there
+      return;
+    }
+    case StandardFields.area:
+      element.appendChild(createElement("div", "card-area", card.concernArea || "/"));
+      return;
+    case StandardFields.assignedTo: {
+      // empty: hidden - the '...' at the bottom of the card reveals it temporarily (e.g. to assign the card inline)
+      if (!card.assignedTo && !showEmptyFields) {
+        return;
+      }
+      const assignee = createElement("div", "card-assignee", card.assignedTo || EmptyFieldLabel);
+      if (!card.assignedTo) {
+        assignee.classList.add("card-field-empty");
+      }
+      makeStandardFieldEditable(assignee, card, standardField, card.assignedTo || "", "Assigned to", true, callbacks);
+      element.appendChild(assignee);
+      return;
+    }
+    case StandardFields.origin:
+      if (card.origin) {
+        element.appendChild(createElement("div", "card-origin", card.origin));
+      }
+      return;
+    case StandardFields.tags:
+      if (card.tags && card.tags.length > 0) {
+        const tags = createElement("div", "card-tags");
+        for (const tag of card.tags) {
+          tags.appendChild(createTagElement(tag, callbacks.onTagClicked));
+        }
+        element.appendChild(tags);
+      }
+      return;
+  }
+}
+
+/** Inline editing on the card: allowed values, booleans and simple text / number fields. */
+function isInlineEditable(field: BoardFieldDefinition): boolean {
+  if (field.allowedValues && field.allowedValues.length > 0) {
+    return true;
+  }
+  const type = (field.fieldType || "").toLowerCase();
+  return type === "string" || type === "integer" || type === "double" || type === "boolean";
+}
+
+/**
+ * Makes a standard field on a card editable (click opens a menu of the known values), if the board offers
+ * values for it. 'allowEmpty' adds an entry which clears the field (e.g. unassign).
+ */
+function makeStandardFieldEditable(
+  valueElement: HTMLElement, card: WorkItem, standardField: string, currentText: string, label: string,
+  allowEmpty: boolean, callbacks: BoardCallbacks
+): void {
+  const getOptions = callbacks.getStandardFieldOptions;
+  const onChanged = callbacks.onStandardFieldChanged;
+  if (getOptions === undefined || onChanged === undefined) {
+    return;
+  }
+  const options = getOptions(card, standardField);
+  if (options === null) {
+    return;
+  }
+  attachValueMenu(valueElement, label, currentText, options, allowEmpty, true, (value) => onChanged(card, standardField, value));
+}
+
+/**
+ * Makes a value on a card clickable: the click opens a menu with the given values (current value checked),
+ * optionally an entry clearing the value and an entry for entering another value. The click does not open the card.
+ */
+function attachValueMenu(
+  valueElement: HTMLElement, label: string, currentText: string, values: string[], allowEmpty: boolean, allowOther: boolean,
+  onSelected: (value: string) => void
+): void {
+  valueElement.classList.add("card-inline-editable");
+  valueElement.title = "Change '" + label + "'";
+  valueElement.addEventListener("mousedown", (event) => event.stopPropagation());
+  valueElement.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const select = (value: string): void => {
+      if (value !== currentText) {
+        onSelected(value);
+      }
+    };
+    const rect = valueElement.getBoundingClientRect();
+    showContextMenu(rect.left, rect.bottom, () => {
+      const items: ContextMenuItem[] = [];
+      if (allowEmpty) {
+        items.push({ label: EmptyFieldLabel, checked: currentText.length === 0, onClick: () => select("") });
+      }
+      const offered = values.slice();
+      if (currentText.length > 0 && offered.indexOf(currentText) < 0) {
+        offered.unshift(currentText);
+      }
+      for (const value of offered) {
+        items.push({ label: value, checked: value === currentText, onClick: () => select(value) });
+      }
+      if (allowOther) {
+        items.push({
+          label: "Other...",
+          onClick: () => {
+            const entered = window.prompt(label, currentText);
+            if (entered !== null) {
+              select(entered.trim());
+            }
+          }
+        });
+      }
+      return items;
+    });
+  });
+}
+
+/**
+ * Makes a free text / number value on a card editable: the click replaces it with an input
+ * (Enter / leaving commits, Escape cancels). The card is not draggable while editing, otherwise the mouse
+ * could not place the cursor or select text within the input.
+ */
+function attachTextEditor(
+  cardElement: HTMLElement, valueElement: HTMLElement, label: string, currentText: string, inputType: string,
+  draggable: boolean, onCommit: (value: string) => void
+): void {
+  valueElement.classList.add("card-inline-editable");
+  valueElement.title = "Edit '" + label + "'";
+  valueElement.addEventListener("mousedown", (event) => event.stopPropagation());
+  valueElement.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (cardElement.classList.contains("editing")) {
+      return;
+    }
+
+    const input = document.createElement("input");
+    input.className = "card-field-input";
+    input.type = inputType;
+    if (inputType === "number") {
+      input.step = "any";
+    }
+    input.value = currentText;
+    input.setAttribute("aria-label", label);
+
+    let finished = false;
+    const finish = (commit: boolean): void => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      cardElement.classList.remove("editing");
+      cardElement.draggable = draggable;
+      if (input.parentElement !== null) {
+        input.parentElement.replaceChild(valueElement, input);
+      }
+      const newText = input.value.trim();
+      if (commit && newText !== currentText) {
+        onCommit(newText);
+      }
+    };
+
+    input.addEventListener("click", (clickEvent) => clickEvent.stopPropagation());
+    input.addEventListener("mousedown", (mouseEvent) => mouseEvent.stopPropagation());
+    input.addEventListener("contextmenu", (menuEvent) => menuEvent.stopPropagation());
+    input.addEventListener("keydown", (keyEvent) => {
+      keyEvent.stopPropagation();
+      if (keyEvent.key === "Enter") {
+        keyEvent.preventDefault();
+        finish(true);
+      } else if (keyEvent.key === "Escape") {
+        keyEvent.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", () => finish(true));
+
+    cardElement.classList.add("editing");
+    cardElement.draggable = false;
+    valueElement.parentElement?.replaceChild(input, valueElement);
+    input.focus();
+    input.select();
+  });
+}
+
+/**
+ * Creates the (inline editable) value of an additional field on a card: allowed values and booleans open a menu,
+ * text and numbers switch into an input.
+ */
+function createInlineFieldValue(
+  cardElement: HTMLElement, card: WorkItem, field: BoardFieldDefinition, value: unknown, text: string, callbacks: BoardCallbacks
+): HTMLElement {
+  const valueElement = createElement("span", "card-field-value", text);
+  const onFieldChanged = callbacks.onFieldChanged;
+  if (onFieldChanged === undefined || !field.isWritable || !isInlineEditable(field)) {
+    return valueElement;
+  }
+
+  let currentText = "";
+  if (value !== null && value !== undefined) {
+    currentText = String(value);
+  }
+  const label = field.label || field.fieldName;
+  const commit = (newValue: string): void => onFieldChanged(card, field, newValue);
+  const type = (field.fieldType || "").toLowerCase();
+
+  if (field.allowedValues && field.allowedValues.length > 0) {
+    attachValueMenu(valueElement, label, currentText, field.allowedValues, true, false, commit);
+  } else if (type === "boolean") {
+    attachValueMenu(valueElement, label, currentText, ["true", "false"], false, false, commit);
+  } else {
+    let inputType = "text";
+    if (type === "integer" || type === "double") {
+      inputType = "number";
+    }
+    attachTextEditor(cardElement, valueElement, label, currentText, inputType, callbacks.onCardDropped !== null, commit);
+  }
+  return valueElement;
+}
+
+/**
+ * Cards whose empty on-card fields are currently revealed (temporary UI state, survives re-renders of the board).
+ */
+const expandedCardKeys = new Set<string>();
+
+/**
+ * The key of a card within the expansion state.
+ */
+function getCardExpansionKey(card: WorkItem): string {
+  return (card.origin || "") + "|" + (card.originRelatedId || "");
+}
+
+/**
+ * Appends the '...' toggle at the bottom edge of a card which temporarily reveals the empty on-card fields
+ * (e.g. to fill them inline). Only rendered if the card has empty on-card fields.
+ */
+function appendEmptyFieldsToggle(element: HTMLElement, card: WorkItem, standardFields: string[], callbacks: BoardCallbacks): void {
+  const cardFields = callbacks.cardFields || [];
+  let emptyFieldCount = 0;
+  // the only standard field which is hidden while empty (the others always show a value)
+  if (standardFields.indexOf(StandardFields.assignedTo) >= 0 && !card.assignedTo) {
+    emptyFieldCount++;
+  }
+  for (const field of cardFields) {
+    const text = formatFieldValue(readCardField(card, field.fieldName));
+    if (text === EmptyFieldLabel || text.length === 0) {
+      emptyFieldCount++;
+    }
+  }
+  if (emptyFieldCount === 0) {
+    return;
+  }
+
+  const cardKey = getCardExpansionKey(card);
+  const toggle = createElement("button", "card-more-fields");
+  toggle.setAttribute("type", "button");
+  if (expandedCardKeys.has(cardKey)) {
+    toggle.textContent = "\u25B4";
+    toggle.title = "Hide the empty fields";
+  } else {
+    toggle.textContent = "\u2026";
+    toggle.title = "Show the empty fields (" + String(emptyFieldCount) + ")";
+  }
+  toggle.addEventListener("mousedown", (event) => event.stopPropagation());
+  toggle.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (expandedCardKeys.has(cardKey)) {
+      expandedCardKeys.delete(cardKey);
+    } else {
+      expandedCardKeys.add(cardKey);
+    }
+    element.replaceWith(createCard(card, callbacks));
+  });
+  element.appendChild(toggle);
+}
+
 function createCard(card: WorkItem, callbacks: BoardCallbacks): HTMLElement {
-  const rootState = getRootState(card.progressState);
   const element = createElement("article", "card");
   element.style.borderLeftColor = getCardColor(card);
   element.title = "Priority: " + String(card.manualReorderedPriority);
@@ -309,23 +609,51 @@ function createCard(card: WorkItem, callbacks: BoardCallbacks): HTMLElement {
     });
   }
 
-  const meta = createElement("div", "card-meta");
-  meta.appendChild(createElement("span", "state-badge state-" + rootState.toLowerCase(), getSubStateLabel(card.progressState)));
-  element.appendChild(meta);
+  const standardFields = callbacks.cardStandardFields || [
+    StandardFields.state, StandardFields.workItemType, StandardFields.area, StandardFields.assignedTo, StandardFields.tags
+  ];
 
-  element.appendChild(createElement("div", "card-area", card.concernArea || "/"));
-
-  if (card.assignedTo) {
-    element.appendChild(createElement("div", "card-assignee", card.assignedTo));
-  }
-
-  if (card.tags && card.tags.length > 0) {
-    const tags = createElement("div", "card-tags");
-    for (const tag of card.tags) {
-      tags.appendChild(createTagElement(tag, callbacks.onTagClicked));
+  // the work item type is part of the identity line: removed there if it is not shown on the card
+  if (standardFields.indexOf(StandardFields.workItemType) < 0) {
+    for (const classElement of Array.from(element.querySelectorAll(".card-class"))) {
+      classElement.remove();
     }
-    element.appendChild(tags);
   }
+
+  const showEmptyFields = expandedCardKeys.has(getCardExpansionKey(card));
+  for (const standardField of standardFields) {
+    appendStandardField(element, card, standardField, callbacks, showEmptyFields);
+  }
+
+  const cardFields = callbacks.cardFields || [];
+  if (cardFields.length > 0) {
+    const fieldList = createElement("div", "card-fields");
+    for (const field of cardFields) {
+      const value = readCardField(card, field.fieldName);
+      let text = formatFieldValue(value);
+      const isEmpty = text === EmptyFieldLabel || text.length === 0;
+
+      // empty fields are hidden - the '...' at the bottom of the card reveals them temporarily (e.g. to fill them inline)
+      if (isEmpty && !showEmptyFields) {
+        continue;
+      }
+      const line = createElement("div", "card-field");
+      if (isEmpty) {
+        line.classList.add("card-field-empty");
+        text = EmptyFieldLabel;
+      }
+      line.appendChild(createElement("span", "card-field-label", (field.label || field.fieldName) + ": "));
+      line.appendChild(createInlineFieldValue(element, card, field, value, text, callbacks));
+      line.title = field.fieldName;
+      fieldList.appendChild(line);
+    }
+    if (fieldList.childElementCount > 0) {
+      element.appendChild(fieldList);
+    }
+  }
+
+  // toggle for the empty on-card fields (like Azure DevOps: '...' at the bottom edge of the card)
+  appendEmptyFieldsToggle(element, card, standardFields, callbacks);
 
   element.tabIndex = 0;
   element.addEventListener("click", () => callbacks.onCardOpened(card));
