@@ -503,6 +503,13 @@ namespace Collaboration.WorkTracking.Connectors.Trello {
       return _Origin;
     }
 
+    /// <summary>
+    /// Validates the generic preconditions of a write (nothing is written).
+    /// </summary>
+    public WorkItemValidationResult Validate(WorkItem item, bool isNew) {
+      return WorkItemValidation.ValidateBasics(this, item, isNew);
+    }
+
     public RepositoryCapabilities GetCapabilities() {
       return new RepositoryCapabilities {
         CanReadContent = true,

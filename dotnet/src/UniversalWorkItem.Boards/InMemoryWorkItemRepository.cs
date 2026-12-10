@@ -405,7 +405,16 @@ namespace Collaboration.WorkTracking.Boards {
     #endregion
 
     /// <summary>
-    /// Process-independent seed (string.GetHashCode is randomized per process), so demo data stays stable.
+    /// Validates the generic preconditions of a write (nothing is written).
+    /// </summary>
+    public WorkItemValidationResult Validate(WorkItem item, bool isNew) {
+
+      return WorkItemValidation.ValidateBasics(this, item, isNew);
+
+    }
+
+    /// <summary>
+    /// Process-independent seed
     /// </summary>
     private static int GetStableSeed(string text) {
 

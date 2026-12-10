@@ -63,8 +63,9 @@ namespace Collaboration.WorkTracking.Boards {
 
     private readonly ConnectorConfigurationStore _Store;
     private readonly BoardRegistry _Registry;
+    private readonly BoardMetadataStore _MetadataStore;
 
-    public ConnectorConfigurationService(ConnectorConfigurationStore store, BoardRegistry registry) {
+    public ConnectorConfigurationService(ConnectorConfigurationStore store, BoardRegistry registry, BoardMetadataStore metadataStore) {
 
       if (store == null) {
         throw new ArgumentNullException(nameof(store));
@@ -74,15 +75,20 @@ namespace Collaboration.WorkTracking.Boards {
         throw new ArgumentNullException(nameof(registry));
       }
 
+      if (metadataStore == null) {
+        throw new ArgumentNullException(nameof(metadataStore));
+      }
+
       _Store = store;
       _Registry = registry;
+      _MetadataStore = metadataStore;
     }
 
     /// <summary>
     /// Registers all stored connector boards. Boards whose connector cannot be created are skipped
     /// (the returned messages describe the problems).
     /// </summary>
-    public static string[] RegisterStoredBoards(ConnectorConfigurationStore store, BoardRegistry registry) {
+    public static string[] RegisterStoredBoards(ConnectorConfigurationStore store, BoardRegistry registry, BoardMetadataStore metadataStore) {
 
       List<string> problems = new List<string>();
       ConnectorConfiguration[] all = store.LoadAll();
@@ -93,7 +99,7 @@ namespace Collaboration.WorkTracking.Boards {
       foreach (ConnectorConfiguration configuration in ordered) {
 
         try {
-          RegisterBoard(registry, configuration, all);
+          RegisterBoard(registry, metadataStore, configuration, all);
         }
         catch (ArgumentException ex) {
           problems.Add("Board '" + configuration.BoardId + "': " + ex.Message);
@@ -154,6 +160,11 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.SourceBoardIds = NormalizeFieldNames(configuration.SourceBoardIds);
 				dto.DefaultSourceBoardId = Trim(configuration.DefaultSourceBoardId);
 				dto.AllowCrossSourceMoves = configuration.AllowCrossSourceMoves;
+				dto.IsHiddenInNavigation = configuration.IsHiddenInNavigation;
+
+				if (configuration.RoutingDefinition != null) {
+					dto.RoutingDefinition = configuration.RoutingDefinition.Clone();
+				}
 
 				result.Add(dto);
 			}
@@ -169,7 +180,7 @@ namespace Collaboration.WorkTracking.Boards {
 			try {
 
 				ConnectorConfiguration effective = this.Merge(configuration);
-				IWorkItemRepository repository = CreateRepository(effective, _Store.LoadAll());
+				IWorkItemRepository repository = CreateRepository(effective, _Store.LoadAll(), _MetadataStore);
 
 				try {
 					TestRepository(repository);
@@ -222,14 +233,14 @@ namespace Collaboration.WorkTracking.Boards {
 			).ToList();
 			all.Add(effective);
 
-			RegisterBoard(_Registry, effective, all.ToArray());
+			RegisterBoard(_Registry, _MetadataStore, effective, all.ToArray());
 			_Store.Save(effective);
 
 			// multi-source boards which combine this board are rebuilt (they hold own instances of the source connectors)
 			foreach (ConnectorConfiguration composite in all) {
 
 				if (IsComposite(composite) && ReferencesSource(composite, effective.BoardId)) {
-					RegisterBoard(_Registry, composite, all.ToArray());
+					RegisterBoard(_Registry, _MetadataStore, composite, all.ToArray());
 				}
 
 			}
@@ -338,6 +349,10 @@ namespace Collaboration.WorkTracking.Boards {
 				result.DefaultSourceBoardId = Trim(dto.DefaultSourceBoardId);
 				result.AllowCrossSourceMoves = dto.AllowCrossSourceMoves;
 
+				if (dto.RoutingDefinition != null) {
+					result.SourceBoardIds = dto.RoutingDefinition.GetSourceBoardIds();
+				}
+
 				if (result.SourceBoardIds.Length == 0) {
 					throw new ArgumentException("At least one source board must be selected.");
 				}
@@ -424,8 +439,28 @@ namespace Collaboration.WorkTracking.Boards {
 			result.TagSemantics = BoardTagSemantics.Normalize(dto.TagSemantics);
 			result.IconName = Trim(dto.IconName);
 			result.Color = Trim(dto.Color);
+			result.IsHiddenInNavigation = dto.IsHiddenInNavigation;
 
-			// validates the overlay (throws an ArgumentException with a readable message)
+			if (connectorType == ConnectorTypes.Composite && dto.RoutingDefinition != null) {
+
+				RoutingFieldDefinition routingDefinition = dto.RoutingDefinition.Clone();
+
+				// the routing table determines the source connections
+				result.SourceBoardIds = routingDefinition.GetSourceBoardIds();
+				result.RoutingDefinition = routingDefinition;
+
+				this.ValidateSources(result);
+				RoutingTableValidator.Validate(routingDefinition, result.SourceBoardIds).ThrowIfInvalid();
+
+				ConnectorConfiguration previous = this.FindStored(boardId);
+
+				if (previous != null && previous.RoutingDefinition != null) {
+					routingDefinition.ConfigurationVersion = previous.RoutingDefinition.ConfigurationVersion + 1;
+				}
+
+			}
+
+			// validates the overlay
 			BoardFieldSchema.Parse(result.FieldSchemaJson);
 
 			return result;
@@ -437,7 +472,7 @@ namespace Collaboration.WorkTracking.Boards {
 		public string DiscoverFieldSchema(ConnectorConfigurationDto configuration) {
 
 			ConnectorConfiguration effective = this.Merge(configuration);
-			IWorkItemRepository repository = CreateRepository(effective, _Store.LoadAll());
+			IWorkItemRepository repository = CreateRepository(effective, _Store.LoadAll(), _MetadataStore);
 
 			try {
 				return BoardFieldSchema.CreateTemplateJson(DiscoverFields(repository));
@@ -461,7 +496,7 @@ namespace Collaboration.WorkTracking.Boards {
 
 			ConnectorConfiguration effective = this.Merge(configuration);
 			ConnectorConfiguration[] all = _Store.LoadAll();
-			IWorkItemRepository repository = CreateRepository(effective, all);
+			IWorkItemRepository repository = CreateRepository(effective, all, _MetadataStore);
 
 			try {
 
@@ -531,15 +566,24 @@ namespace Collaboration.WorkTracking.Boards {
 				return DiscoverFields(scopeRepository.Inner);
 			}
 
-			AreaRoutingWorkItemRepository routingRepository = repository as AreaRoutingWorkItemRepository;
+			IWorkItemRepository[] sourceRepositories = null;
+			AreaRoutingWorkItemRepository areaRoutingRepository = repository as AreaRoutingWorkItemRepository;
+			RoutingWorkItemRepository genericRoutingRepository = repository as RoutingWorkItemRepository;
 
-			if (routingRepository != null) {
+			if (areaRoutingRepository != null) {
+				sourceRepositories = areaRoutingRepository.GetSourceRepositories();
+			}
+			else if (genericRoutingRepository != null) {
+				sourceRepositories = genericRoutingRepository.GetSourceRepositories();
+			}
+
+			if (sourceRepositories != null) {
 
 				// multi-source board: the union of the fields of all sources (first definition wins)
 				List<BoardFieldDefinition> union = new List<BoardFieldDefinition>();
 				HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-				foreach (IWorkItemRepository sourceRepository in routingRepository.GetSourceRepositories()) {
+				foreach (IWorkItemRepository sourceRepository in sourceRepositories) {
 
 					foreach (BoardFieldDefinition field in DiscoverFields(sourceRepository)) {
 
@@ -704,9 +748,9 @@ namespace Collaboration.WorkTracking.Boards {
 			return null;
 		}
 
-		private static void RegisterBoard(BoardRegistry registry, ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
+		private static void RegisterBoard(BoardRegistry registry, BoardMetadataStore metadataStore, ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
 
-			IWorkItemRepository repository = CreateRepository(configuration, all);
+			IWorkItemRepository repository = CreateRepository(configuration, all, metadataStore);
 			BoardFieldSchema overlay = BoardFieldSchema.Parse(configuration.FieldSchemaJson);
 			BoardFieldSchemaProvider fieldSchemaProvider = new BoardFieldSchemaProvider(
 				() => DiscoverFields(repository), overlay, NormalizeFieldNames(configuration.PromotedFieldNames),
@@ -724,6 +768,13 @@ namespace Collaboration.WorkTracking.Boards {
 				configuration.BoardId, configuration.Title, configuration.IsReadOnly, boardRepository, fieldSchemaProvider, CreateCatalogProvider(repository),
 				Trim(configuration.IconName), Trim(configuration.Color)
 			);
+
+			BoardRegistration registration;
+
+			if (registry.TryGetBoard(configuration.BoardId, out registration)) {
+				registration.IsHiddenInNavigation = configuration.IsHiddenInNavigation;
+			}
+
 		}
 
 		/// <summary>
@@ -772,10 +823,14 @@ namespace Collaboration.WorkTracking.Boards {
 		/// Creates the repository for the given configuration; multi-source boards are composed of new instances of the
 		/// referenced (single-source) connector boards (including their board scope).
 		/// </summary>
-		private static IWorkItemRepository CreateRepository(ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
+		private static IWorkItemRepository CreateRepository(ConnectorConfiguration configuration, ConnectorConfiguration[] all, BoardMetadataStore metadataStore) {
 
 			if (!IsComposite(configuration)) {
 				return CreateRepository(configuration);
+			}
+
+			if (configuration.RoutingDefinition != null) {
+				return CreateRoutingRepository(configuration, all, metadataStore);
 			}
 
 			AreaRoutingWorkItemRepository routing = new AreaRoutingWorkItemRepository(configuration.BoardId);
@@ -833,6 +888,61 @@ namespace Collaboration.WorkTracking.Boards {
 			}
 
 			return routing;
+		}
+
+		/// <summary>
+		/// Creates the generic routing decorator (doc/epics/epic-origin-routing.md) over new instances of the source
+		/// connections referenced by the routing table (including their board scope).
+		/// </summary>
+		private static IWorkItemRepository CreateRoutingRepository(ConnectorConfiguration configuration, ConnectorConfiguration[] all, BoardMetadataStore metadataStore) {
+
+			if (metadataStore == null) {
+				throw new InvalidOperationException("The routing of a multi-source board requires the board metadata store.");
+			}
+
+			List<RoutingSource> sources = new List<RoutingSource>();
+			bool completed = false;
+
+			try {
+
+				foreach (string sourceBoardId in configuration.RoutingDefinition.GetSourceBoardIds()) {
+
+					ConnectorConfiguration source = FindSource(all, sourceBoardId, configuration.BoardId);
+					IWorkItemRepository sourceRepository = CreateRepository(source);
+
+					if (BoardScopeWorkItemRepository.IsRequired(source.HiddenWorkItemClasses, source.TagSemantics)) {
+						sourceRepository = new BoardScopeWorkItemRepository(sourceRepository, source.HiddenWorkItemClasses, source.TagSemantics);
+					}
+
+					sources.Add(new RoutingSource(source.BoardId, sourceRepository));
+				}
+
+				RoutingWorkItemRepository routing = new RoutingWorkItemRepository(
+					configuration.BoardId, configuration.RoutingDefinition, metadataStore, sources.ToArray()
+				);
+
+				completed = true;
+
+				return routing;
+			}
+			finally {
+
+				if (!completed) {
+
+					foreach (RoutingSource source in sources) {
+
+						IDisposable disposable = source.Repository as IDisposable;
+
+						if (disposable != null) {
+							disposable.Dispose();
+						}
+
+					}
+
+				}
+
+			}
+
 		}
 
 		/// <summary>

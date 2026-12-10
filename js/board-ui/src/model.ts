@@ -44,6 +44,10 @@ export interface BoardDescriptor {
   iconName: string | null;
   /** The background color behind the white board icon (empty = derived from the board id). */
   color: string | null;
+  /** The board is not offered within the board navigation (but stays addressable by id). */
+  isHiddenInNavigation: boolean;
+  /** The name of the virtual routing field (routing table boards, empty = legacy routing). */
+  routingFieldName: string | null;
 }
 
 /**

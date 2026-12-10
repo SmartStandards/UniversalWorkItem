@@ -378,7 +378,7 @@ export function createRichTextEditor(content: string, mimeType: string | null | 
       toolbar.appendChild(createToolbarButton("`", "Code", () => wrapSelection(textArea, "`", "`")));
       toolbar.appendChild(createToolbarButton("\uD83D\uDD17", "Link", () => wrapSelection(textArea, "[", "](https://)")));
     }
-    toolbar.appendChild(createToolbarButton("\uD83D\uDC41", "Toggle preview / source", () => showPreview(preview.hidden)));
+    toolbar.appendChild(createToolbarButton("\uD83D\uDC41", "Toggle preview / source", () => showPreview(preview.hidden !== false)));
     // double click into the preview switches to editing
     preview.addEventListener("dblclick", () => {
       if (!readOnly) {

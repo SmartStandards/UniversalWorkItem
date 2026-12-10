@@ -159,6 +159,20 @@ namespace Collaboration.WorkTracking.Boards {
     private readonly IBoardCatalogProvider _CatalogProvider;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
+    private bool _IsHiddenInNavigation = false;
+
+    /// <summary>
+    /// True, if the board is not listed within the board navigation (e.g. a source connection which is only used by
+    /// a multi-source board). The board stays addressable by its id.
+    /// </summary>
+    public bool IsHiddenInNavigation {
+      get {
+        return _IsHiddenInNavigation;
+      }
+      set {
+        _IsHiddenInNavigation = value;
+      }
+    }
 
     /// <summary>
     /// The name of the icon of the board within the board navigation (empty = UI default).

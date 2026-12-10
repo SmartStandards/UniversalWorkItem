@@ -2,6 +2,8 @@ import {
   BoardTagSemantic,
   ConnectorConfiguration,
   ConnectorType,
+  RoutingDefinition,
+  RoutingRow,
   TagSemanticKinds,
   deleteConnectorConfiguration,
   discoverFieldSchema,
@@ -30,6 +32,13 @@ const connectorTypeInfos: ConnectorTypeInfo[] = [
   { type: "FileSystem", label: "File system (JSON files)", systemName: "the file system" },
   { type: "Composite", label: "Multi-source board (combines boards)", systemName: "the source boards" }
 ];
+
+/**
+ * Tabs of the board configuration editor ('Routing' only for multi-source boards, 'Connection' only for the others).
+ */
+type ConfigTab = "General" | "Routing" | "Connection" | "Schema" | "Misc";
+
+const configTabOrder: ConfigTab[] = ["General", "Routing", "Connection", "Schema", "Misc"];
 
 function getConnectorTypeInfo(type: string): ConnectorTypeInfo {
   for (const info of connectorTypeInfos) {
@@ -70,7 +79,28 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     color: "",
     sourceBoardIds: [],
     defaultSourceBoardId: "",
-    allowCrossSourceMoves: false
+    allowCrossSourceMoves: false,
+    routingDefinition: null,
+    isHiddenInNavigation: false
+  };
+}
+
+/**
+ * Creates the routing table equivalent of the legacy area routing: one row per source (key = source board id).
+ */
+function createRoutingDefinitionFromSources(sourceBoardIds: string[]): RoutingDefinition {
+  const rows: RoutingRow[] = sourceBoardIds.map((boardId) => ({
+    routingKey: boardId,
+    sourceBoardId: boardId,
+    bindingFilter: "",
+    displayOverride: ""
+  }));
+  return {
+    fieldName: "BoardColumn",
+    mode: "Advanced",
+    rows: rows,
+    wildcardRow: { isEnabled: false, sourceBoardId: "", bindingFilter: "" },
+    configurationVersion: 1
   };
 }
 
@@ -186,6 +216,12 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       status.classList.toggle("success", !isError && text.length > 0);
     };
 
+    // the selected tab survives re-rendering (e.g. after saving or changing the connector type)
+    let activeTab: ConfigTab = "General";
+    let selectTab: (tab: ConfigTab) => void = (tab: ConfigTab): void => {
+      activeTab = tab;
+    };
+
     const renderEditor = (configuration: ConnectorConfiguration): void => {
       const isNew = configuration.boardId === "";
       const info = getConnectorTypeInfo(configuration.connectorType);
@@ -268,7 +304,20 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
 
       let tokenPlaceholder = "";
       let requiredInputs: HTMLInputElement[] = [];
-      const rows: HTMLElement[] = [];
+
+      // the editor is structured in tabs; 'rows' always points to the element list of the tab which is filled currently
+      const tabRows = new Map<ConfigTab, HTMLElement[]>();
+      let rows: HTMLElement[] = [];
+      const useTab = (tab: ConfigTab): void => {
+
+        let tabList = tabRows.get(tab);
+        if (tabList === undefined) {
+          tabList = [];
+          tabRows.set(tab, tabList);
+        }
+        rows = tabList;
+
+      };
 
       // multi-source board: the combined single-source boards
       const selectedSources: string[] = (configuration.sourceBoardIds || []).slice();
@@ -320,8 +369,185 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       renderSourceList();
       renderDefaultSourceOptions(configuration.defaultSourceBoardId || "");
 
+      // multi-source board: the configurable routing table (null = legacy area-root routing)
+      let routing: RoutingDefinition | null = null;
+      if (configuration.routingDefinition) {
+        routing = JSON.parse(JSON.stringify(configuration.routingDefinition)) as RoutingDefinition;
+      }
+      const routingContainer = createElement("div", "config-routing editor-row-wide");
+      const routingEnabled = createCheckbox(
+        routing !== null,
+        "use a routing table (routing keys become the values of a virtual board field, e.g. columns)"
+      );
+      const createSourceSelect = (selected: string, onChange: (value: string) => void): HTMLSelectElement => {
+        const select = createElement<HTMLSelectElement>("select", "editor-input");
+        const candidates = allConfigurations.filter(
+          (candidate) => candidate.connectorType !== "Composite" && candidate.boardId !== configuration.boardId
+        );
+        const emptyOption = document.createElement("option");
+        emptyOption.value = "";
+        emptyOption.textContent = "(source board)";
+        select.appendChild(emptyOption);
+        for (const candidate of candidates) {
+          const option = document.createElement("option");
+          option.value = candidate.boardId;
+          option.textContent = candidate.title + " (" + candidate.boardId + ")";
+          select.appendChild(option);
+        }
+        if (selected && !candidates.some((candidate) => candidate.boardId === selected)) {
+          const unknownOption = document.createElement("option");
+          unknownOption.value = selected;
+          unknownOption.textContent = selected + " (unknown)";
+          select.appendChild(unknownOption);
+        }
+        select.value = selected || "";
+        select.addEventListener("change", () => onChange(select.value));
+        return select;
+      };
+      const renderRouting = (): void => {
+        routingContainer.replaceChildren();
+        if (routing === null) {
+          return;
+        }
+        const definition: RoutingDefinition = routing;
+        if (!definition.rows) {
+          definition.rows = [];
+        }
+        if (!definition.wildcardRow) {
+          definition.wildcardRow = { isEnabled: false, sourceBoardId: "", bindingFilter: "" };
+        }
+        const rowsOfTable: RoutingRow[] = definition.rows;
+        const wildcard = definition.wildcardRow;
+
+        const fieldNameInput = createTextInput(definition.fieldName || "");
+        fieldNameInput.placeholder = "default: BoardColumn";
+        fieldNameInput.addEventListener("input", () => {
+          definition.fieldName = fieldNameInput.value.trim();
+        });
+        routingContainer.appendChild(createRow(
+          "Routing field",
+          fieldNameInput,
+          "The name of the virtual field (use it as Columns / Group by). It does not have to exist in the sources.",
+          true
+        ));
+
+        const table = createElement("div", "config-routing-table");
+        const header = createElement("div", "config-routing-line config-routing-header");
+        header.appendChild(createElement("span", "", "Routing key"));
+        header.appendChild(createElement("span", "", "Source board"));
+        header.appendChild(createElement("span", "", "Binding filter"));
+        header.appendChild(createElement("span", "", "Display override"));
+        header.appendChild(createElement("span", "", ""));
+        table.appendChild(header);
+
+        rowsOfTable.forEach((row, index) => {
+          const line = createElement("div", "config-routing-line");
+          const keyInput = createTextInput(row.routingKey);
+          keyInput.placeholder = "e.g. Customer A";
+          keyInput.addEventListener("input", () => {
+            row.routingKey = keyInput.value;
+          });
+          const sourceSelect = createSourceSelect(row.sourceBoardId, (value) => {
+            row.sourceBoardId = value;
+          });
+          const filterInput = createTextInput(row.bindingFilter);
+          filterInput.placeholder = "e.g. TAG=customer-a (empty = all cards)";
+          filterInput.addEventListener("input", () => {
+            row.bindingFilter = filterInput.value;
+          });
+          const overrideInput = createTextInput(row.displayOverride);
+          overrideInput.placeholder = "e.g. TAG-=customer-a";
+          overrideInput.addEventListener("input", () => {
+            row.displayOverride = overrideInput.value;
+          });
+          line.appendChild(keyInput);
+          line.appendChild(sourceSelect);
+          line.appendChild(filterInput);
+          line.appendChild(overrideInput);
+          line.appendChild(createButton("\u2716", "button button-secondary", () => {
+            rowsOfTable.splice(index, 1);
+            renderRouting();
+          }));
+          table.appendChild(line);
+        });
+
+        const wildcardLine = createElement("div", "config-routing-line config-routing-wildcard");
+        const wildcardEnabled = createCheckbox(wildcard.isEnabled === true, "* (all other cards)");
+        wildcardEnabled.input.addEventListener("change", () => {
+          wildcard.isEnabled = wildcardEnabled.input.checked;
+        });
+        const wildcardSource = createSourceSelect(wildcard.sourceBoardId, (value) => {
+          wildcard.sourceBoardId = value;
+        });
+        const wildcardFilter = createTextInput(wildcard.bindingFilter);
+        wildcardFilter.placeholder = "e.g. TAG=Concern:* (empty = key kept on the board)";
+        wildcardFilter.addEventListener("input", () => {
+          wildcard.bindingFilter = wildcardFilter.value;
+        });
+        wildcardLine.appendChild(wildcardEnabled.row);
+        wildcardLine.appendChild(wildcardSource);
+        wildcardLine.appendChild(wildcardFilter);
+        wildcardLine.appendChild(createElement("span", "", ""));
+        wildcardLine.appendChild(createElement("span", "", ""));
+        table.appendChild(wildcardLine);
+
+        routingContainer.appendChild(table);
+        const routingActions = createElement("div", "config-actions");
+        routingActions.appendChild(createButton("+ Add routing row", "button button-secondary", () => {
+          let sourceBoardId = "";
+          if (selectedSources.length > 0) {
+            sourceBoardId = selectedSources[0];
+          }
+          rowsOfTable.push({ routingKey: "", sourceBoardId: sourceBoardId, bindingFilter: "", displayOverride: "" });
+          renderRouting();
+        }));
+        routingContainer.appendChild(routingActions);
+      };
+      routingEnabled.input.addEventListener("change", () => {
+        if (routingEnabled.input.checked) {
+          routing = createRoutingDefinitionFromSources(selectedSources);
+        } else {
+          routing = null;
+        }
+        renderRouting();
+      });
+      renderRouting();
+
+      const collectRouting = (): RoutingDefinition | null => {
+        if (info.type !== "Composite" || routing === null) {
+          return null;
+        }
+        const rowsOfTable = (routing.rows || [])
+          .filter((row) => row.routingKey.trim().length > 0 || row.sourceBoardId.length > 0)
+          .map((row) => ({
+            routingKey: row.routingKey.trim(),
+            sourceBoardId: row.sourceBoardId,
+            bindingFilter: row.bindingFilter.trim(),
+            displayOverride: row.displayOverride.trim()
+          }));
+        return {
+          fieldName: (routing.fieldName || "").trim(),
+          mode: "Advanced",
+          rows: rowsOfTable,
+          wildcardRow: routing.wildcardRow,
+          configurationVersion: routing.configurationVersion || 1
+        };
+      };
+
+      const hiddenInNavigation = createCheckbox(
+        configuration.isHiddenInNavigation === true,
+        "hide this board in the board navigation (e.g. when it is only used as source of a multi-source board)"
+      );
+
+      useTab("General");
       rows.push(createElement("div", "config-section-title editor-row-wide", isNew ? "New " + info.label + " board" : "Board '" + configuration.boardId + "'"));
       rows.push(createRow("Connector type", typeSelect, undefined, true));
+
+      if (info.type === "Composite") {
+        useTab("Routing");
+      } else {
+        useTab("Connection");
+      }
 
       switch (info.type) {
         case "AzureDevOps":
@@ -374,6 +600,15 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
           rows.push(sourceList);
           rows.push(createRow("Target for new cards", defaultSourceSelect, undefined, true));
           rows.push(crossMoves.row);
+          rows.push(createElement("div", "config-section-title editor-row-wide", "Routing table"));
+          rows.push(createElement(
+            "span", "config-hint editor-row-wide",
+            "Optional. Every row maps a routing key to a source board and an optional binding filter (e.g. TAG=customer-a); " +
+            "new cards and moves write the binding values into the source. The wildcard row catches all other cards of one " +
+            "source (TAG=Concern:* keeps the key in the source, without filter the key is kept on the board)."
+          ));
+          rows.push(routingEnabled.row);
+          rows.push(routingContainer);
           break;
         default:
           titleInput.placeholder = "default: GitHub: owner/repository";
@@ -390,8 +625,10 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
 
       const tokenInput = createSecretInput(configuration.hasAccessToken, tokenPlaceholder);
 
+      useTab("General");
       rows.push(createRow("Title", titleInput, undefined, true));
 
+      useTab("Connection");
       if (info.type === "GitHubIssues") {
         rows.push(createRow(
           "Personal access token",
@@ -419,8 +656,11 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       if (info.type === "Composite") {
         readOnly.input.nextSibling!.textContent = " read-only board (no changes are written to the source boards)";
       }
+      useTab("General");
       rows.push(readOnly.row);
+      rows.push(hiddenInNavigation.row);
 
+      useTab("Connection");
       if (configuration.hasAccessToken && info.type === "GitHubIssues") {
         rows.push(removeToken.row);
       }
@@ -461,6 +701,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         schemaHint = "Optional. Declares the additional fields of the cards which can be chosen as Columns, Sub-columns and Group by " +
           "(fieldName, label, type, allowedValues, writable).";
       }
+      useTab("Schema");
       rows.push(createElement("div", "config-section-title editor-row-wide", "Field schema"));
       rows.push(createRow("Field schema (JSON)", schemaInput, schemaHint, true));
 
@@ -473,6 +714,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
           schemaInput.value = JSON.stringify(JSON.parse(text), null, 2);
           return true;
         } catch (error) {
+          selectTab("Schema");
           setStatus("The field schema is no valid JSON: " + (error instanceof Error ? error.message : String(error)), true);
           schemaInput.focus();
           return false;
@@ -608,7 +850,8 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         }
       };
 
-      rows.push(createElement("div", "config-section-title editor-row-wide", "Board properties"));
+      useTab("General");
+      rows.push(createElement("div", "config-section-title editor-row-wide", "Appearance"));
 
       // board properties: icon and color (board navigation)
       let selectedIcon = configuration.iconName || DefaultBoardIconName;
@@ -656,6 +899,9 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       appearance.appendChild(colorList);
       rows.push(appearance);
       renderAppearance();
+
+      useTab("Misc");
+      rows.push(createElement("div", "config-section-title editor-row-wide", "Hidden work item types"));
       rows.push(createElement(
         "span", "config-hint editor-row-wide",
         "Ticked work item types are never shown on this board (mandatory default filter)."
@@ -763,6 +1009,8 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         sourceBoardIds: selectedSources.slice(),
         defaultSourceBoardId: info.type === "Composite" ? defaultSourceSelect.value : "",
         allowCrossSourceMoves: crossMoves.input.checked,
+        routingDefinition: collectRouting(),
+        isHiddenInNavigation: hiddenInNavigation.input.checked,
         tagSemantics: tagSemantics
           .filter((entry) => entry.tag.trim().length > 0)
           .map((entry) => ({ tag: entry.tag.trim(), semantic: entry.semantic, value: entry.value.trim() }))
@@ -770,11 +1018,42 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
 
       const validate = (): boolean => {
         for (const input of requiredInputs) {
-          if (!input.reportValidity()) {
+          if (!input.checkValidity()) {
+
+            // a hidden tab cannot show the validation bubble - switch to the tab of the invalid input first
+            const panel = input.closest(".config-tab-panel");
+            if (panel !== null) {
+              selectTab(panel.getAttribute("data-tab") as ConfigTab);
+            }
+            input.reportValidity();
             return false;
+
           }
         }
-        if (info.type === "Composite" && selectedSources.length === 0) {
+        const routingToValidate = collectRouting();
+        if (routingToValidate !== null) {
+          const routingRows = routingToValidate.rows || [];
+          for (const row of routingRows) {
+            if (row.routingKey.length === 0 || row.sourceBoardId.length === 0) {
+              selectTab("Routing");
+              setStatus("Every routing row needs a routing key and a source board.", true);
+              return false;
+            }
+          }
+          const wildcardRow = routingToValidate.wildcardRow;
+          const wildcardActive = wildcardRow !== null && wildcardRow.isEnabled;
+          if (wildcardActive && wildcardRow!.sourceBoardId.length === 0) {
+            selectTab("Routing");
+            setStatus("The active wildcard row needs a source board.", true);
+            return false;
+          }
+          if (routingRows.length === 0 && !wildcardActive) {
+            selectTab("Routing");
+            setStatus("The routing table needs at least one row or an active wildcard row.", true);
+            return false;
+          }
+        } else if (info.type === "Composite" && selectedSources.length === 0) {
+          selectTab("Routing");
           setStatus("Select at least one source board.", true);
           return false;
         }
@@ -836,8 +1115,46 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         }));
       }
 
-      rows.push(actions);
-      editor.replaceChildren(...rows);
+      // tab bar + one panel per non-empty tab; the actions stay visible below all tabs
+      const tabBar = createElement("div", "config-tabs editor-row-wide");
+      const tabButtons = new Map<ConfigTab, HTMLButtonElement>();
+      const tabPanels = new Map<ConfigTab, HTMLElement>();
+
+      for (const tab of configTabOrder) {
+        const tabList = tabRows.get(tab);
+        if (tabList === undefined || tabList.length === 0) {
+          continue;
+        }
+
+        const panel = createElement("div", "config-tab-panel editor-row-wide");
+        panel.setAttribute("data-tab", tab);
+        panel.replaceChildren(...tabList);
+        tabPanels.set(tab, panel);
+
+        const tabButton = createButton(tab, "config-tab", () => selectTab(tab));
+        tabButtons.set(tab, tabButton);
+        tabBar.appendChild(tabButton);
+      }
+
+      selectTab = (tab: ConfigTab): void => {
+
+        let effectiveTab: ConfigTab = tab;
+        if (!tabPanels.has(effectiveTab)) {
+          effectiveTab = "General";
+        }
+        activeTab = effectiveTab;
+
+        tabPanels.forEach((panel, key) => {
+          panel.hidden = key !== effectiveTab;
+        });
+        tabButtons.forEach((button, key) => {
+          button.classList.toggle("active", key === effectiveTab);
+        });
+
+      };
+
+      editor.replaceChildren(tabBar, ...Array.from(tabPanels.values()), actions);
+      selectTab(activeTab);
     };
 
     const reloadList = async (selectBoardId: string | null): Promise<void> => {

@@ -42,6 +42,7 @@ namespace Collaboration.WorkTracking.Boards {
         descriptor.IsReadOnly = board.IsReadOnly;
         descriptor.IconName = board.IconName;
         descriptor.Color = board.Color;
+        descriptor.IsHiddenInNavigation = board.IsHiddenInNavigation;
 
         IBoardSourceInfo sourceInfo = board.Repository as IBoardSourceInfo;
 
@@ -55,10 +56,22 @@ namespace Collaboration.WorkTracking.Boards {
           descriptor.FullTextFieldNames = board.FieldSchemaProvider.GetFullTextFieldNames();
         }
 
-        // the virtual routing field is backed by the board metadata store (never by the connected system)
-        BoardFieldDefinition routingField = BoardRoutingField.CreateDefinition(_MetadataStore, board.BoardId);
+        RoutingWorkItemRepository routingRepository = FindRoutingRepository(board.Repository);
+        BoardFieldDefinition routingField;
+
+        if (routingRepository != null) {
+          routingField = CreateRoutingFieldDefinition(routingRepository);
+        }
+        else {
+          // the virtual routing field is backed by the board metadata store (never by the connected system)
+          routingField = BoardRoutingField.CreateDefinition(_MetadataStore, board.BoardId);
+        }
+
         routingField.IsWritable = !board.IsReadOnly;
-        descriptor.Fields = descriptor.Fields.Append(routingField).ToArray();
+        descriptor.RoutingFieldName = routingField.FieldName;
+        descriptor.Fields = descriptor.Fields.Where(
+          (field) => !string.Equals(field.FieldName, routingField.FieldName, StringComparison.OrdinalIgnoreCase)
+        ).Append(routingField).ToArray();
 
         result.Add(descriptor);
       }
@@ -94,6 +107,36 @@ namespace Collaboration.WorkTracking.Boards {
       this.EnsureBoardExists(boardId);
 
       return _MetadataStore.RenameRoutingKey(boardId, oldRoutingKey, newRoutingKey);
+    }
+
+    /// <summary>
+    /// Returns the generic routing decorator of the board (also behind a board scope), or null.
+    /// </summary>
+    internal static RoutingWorkItemRepository FindRoutingRepository(IWorkItemRepository repository) {
+
+      BoardScopeWorkItemRepository scopeRepository = repository as BoardScopeWorkItemRepository;
+
+      if (scopeRepository != null) {
+        return FindRoutingRepository(scopeRepository.Inner);
+      }
+
+      return repository as RoutingWorkItemRepository;
+    }
+
+    /// <summary>
+    /// Creates the field definition of the configured routing field (keys of the explicit rows and of the wildcard row).
+    /// </summary>
+    private static BoardFieldDefinition CreateRoutingFieldDefinition(RoutingWorkItemRepository routingRepository) {
+
+      BoardFieldDefinition definition = new BoardFieldDefinition();
+      definition.FieldName = routingRepository.RoutingFieldName;
+      definition.Label = routingRepository.RoutingFieldName;
+      definition.FieldType = BoardFieldTypes.String;
+      definition.IsGroupable = true;
+      definition.IsPromoted = true;
+      definition.AllowedValues = routingRepository.GetRoutingKeys();
+
+      return definition;
     }
 
     private void EnsureBoardExists(string boardId) {

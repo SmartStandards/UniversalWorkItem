@@ -265,6 +265,13 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
     }
 
     /// <summary>
+    /// Validates the generic preconditions of a write (nothing is written).
+    /// </summary>
+    public WorkItemValidationResult Validate(WorkItem item, bool isNew) {
+      return WorkItemValidation.ValidateBasics(this, item, isNew);
+    }
+
+    /// <summary>
     /// Returns supported capabilities.
     /// </summary>
     public RepositoryCapabilities GetCapabilities() {

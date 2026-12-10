@@ -71,6 +71,21 @@ function saveRailWide(wide: boolean): void {
 const CardLimitOptions: readonly number[] = [100, 500, 1000, 2000, 5000, 10000, 20000];
 
 /**
+ * The routing field of the current board: the configured routing field of a routing table, otherwise the
+ * virtual 'Board.RoutingKey' field (both are stored by the board itself, not by the connected systems).
+ */
+let currentRoutingFieldName: string = BoardRoutingFieldName;
+
+function getRoutingFieldName(board: BoardDescriptor | undefined): string {
+
+  if (board !== undefined && board.routingFieldName) {
+    return board.routingFieldName;
+  }
+
+  return BoardRoutingFieldName;
+}
+
+/**
  * Fills a dimension selector with the built-in dimensions plus the groupable additional fields of the board.
  */
 function populateDimensionSelect(select: HTMLSelectElement, labels: Partial<Record<BuiltInDimension, string>>): void {
@@ -78,8 +93,8 @@ function populateDimensionSelect(select: HTMLSelectElement, labels: Partial<Reco
 
   // routing fields (stored by the board itself) are superordinate to all other dimensions - always on top
   const allFields = getGroupableFields();
-  const routingFields = allFields.filter((field) => field.fieldName === BoardRoutingFieldName);
-  const fields = allFields.filter((field) => field.fieldName !== BoardRoutingFieldName);
+  const routingFields = allFields.filter((field) => field.fieldName === currentRoutingFieldName);
+  const fields = allFields.filter((field) => field.fieldName !== currentRoutingFieldName);
   for (const field of routingFields) {
     select.appendChild(createFieldOption(field));
   }
@@ -602,11 +617,18 @@ class BoardApp {
   }
 
   /**
+   * The boards offered within the navigation: hidden boards are skipped unless they are currently opened.
+   */
+  private get navigationBoards(): BoardDescriptor[] {
+    return this.boards.filter((board) => board.isHiddenInNavigation !== true || board.boardId === this.currentBoardId);
+  }
+
+  /**
    * Renders the board rail (left edge, wider screens): one colored icon per board, plus the name when pinned wide.
    */
   private renderBoardRail(): void {
     this.boardRailList.replaceChildren();
-    for (const board of this.boards) {
+    for (const board of this.navigationBoards) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = board.boardId === this.currentBoardId ? "board-rail-item active" : "board-rail-item";
@@ -648,7 +670,7 @@ class BoardApp {
       this.mobileBoardButton.appendChild(currentName);
     }
 
-    for (const board of this.boards) {
+    for (const board of this.navigationBoards) {
       const item = document.createElement("button");
       item.type = "button";
       item.className = board.boardId === this.currentBoardId ? "mobile-board-item active" : "mobile-board-item";
@@ -776,9 +798,10 @@ class BoardApp {
     const view = this.currentView;
 
     // the field dimensions depend on the board
+    currentRoutingFieldName = getRoutingFieldName(board);
     setFieldDefinitions(board === undefined ? [] : board.fields);
     // the board column field is stored by the board itself - the connected systems cannot filter it
-    const filterableFields = (board === undefined ? [] : (board.fields || [])).filter((field) => field.fieldName !== BoardRoutingFieldName);
+    const filterableFields = (board === undefined ? [] : (board.fields || [])).filter((field) => field.fieldName !== currentRoutingFieldName);
     this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)));
     if (this.filteredBoardId !== this.currentBoardId) {
       this.filteredBoardId = this.currentBoardId;
@@ -885,7 +908,7 @@ class BoardApp {
     if (isReadOnly) {
       return false;
     }
-    return this.currentView.columns === toFieldDimension(BoardRoutingFieldName);
+    return this.currentView.columns === toFieldDimension(getRoutingFieldName(this.currentBoard));
   }
 
   private addRoutingColumn(): void {
@@ -995,7 +1018,7 @@ class BoardApp {
    * rename a column, remove an empty column (adding is done by the '+' button right of the last column).
    */
   private getRoutingColumnMenuItems(node: ColumnNode): ContextMenuItem[] {
-    if (node.dimension !== toFieldDimension(BoardRoutingFieldName)) {
+    if (node.dimension !== toFieldDimension(getRoutingFieldName(this.currentBoard))) {
       return [];
     }
     const boardId = this.currentBoardId;

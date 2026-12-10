@@ -1133,6 +1133,45 @@ textarea.editor-input {
 	font-size: 14px;
 }
 
+.config-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px;
+	border-bottom: 1px solid var(--border);
+}
+
+.config-tab {
+	padding: 7px 14px;
+	font: inherit;
+	font-weight: 600;
+	color: var(--muted);
+	background: transparent;
+	border: none;
+	border-bottom: 2px solid transparent;
+	margin-bottom: -1px;
+	cursor: pointer;
+}
+
+.config-tab:hover {
+	color: var(--text);
+}
+
+.config-tab.active {
+	color: var(--accent);
+	border-bottom-color: var(--accent);
+}
+
+.config-tab-panel {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 12px 14px;
+	align-content: start;
+}
+
+.config-tab-panel[hidden] {
+	display: none;
+}
+
 .config-hint {
 	font-size: 11px;
 	color: var(--muted);
@@ -1168,6 +1207,38 @@ textarea.editor-input {
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
+}
+
+/* routing table (multi-source board configuration) */
+
+.config-routing {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	grid-column: 1 / -1;
+}
+
+.config-routing-table {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.config-routing-line {
+	display: grid;
+	grid-template-columns: minmax(120px, 1fr) minmax(140px, 1fr) minmax(160px, 1.4fr) minmax(140px, 1fr) auto;
+	gap: 6px;
+	align-items: center;
+}
+
+.config-routing-header {
+	font-size: 0.85em;
+	opacity: 0.75;
+}
+
+.config-routing-wildcard {
+	border-top: 1px dashed var(--border);
+	padding-top: 6px;
 }
 
 /* promoted fields (connector configuration) */

@@ -39,6 +39,10 @@ namespace Collaboration.WorkTracking.Connectors.ExchangeOnlineTasks {
       throw new NotImplementedException();
     }
 
+    public WorkItemValidationResult Validate(WorkItem item, bool isNew) {
+      throw new NotImplementedException();
+    }
+
     public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
       throw new NotImplementedException();
     }

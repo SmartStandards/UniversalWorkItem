@@ -154,6 +154,8 @@ namespace Collaboration.WorkTracking.Boards {
         copy.SourceBoardIds = configuration.SourceBoardIds;
         copy.DefaultSourceBoardId = configuration.DefaultSourceBoardId;
         copy.AllowCrossSourceMoves = configuration.AllowCrossSourceMoves;
+        copy.RoutingDefinition = configuration.RoutingDefinition;
+        copy.IsHiddenInNavigation = configuration.IsHiddenInNavigation;
         copy.AccessToken = this.Protect(configuration.AccessToken);
 
         protectedCopies.Add(copy);

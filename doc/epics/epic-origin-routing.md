@@ -256,9 +256,16 @@ Consequences:
 - Storage is exchangeable via the strategy `IBoardMetadataStorage`: `InMemoryBoardMetadataStorage` and `FileSystemBoardMetadataStorage` (one JSON file per board, atomic replace) exist; EF Core / the FUSE board DataStore of D7 follows in the next iteration (DR11).
 - The metadata is **board-scoped only**; there is no user scope (DR11).
 - Implemented so far: routing assignments, placeholder entries, dynamic key set, rename (incl. casing-only and merge), identity transfer on moves between sources (`MoveCardIdentity`, drops the snapshot of the old identity) and override snapshots keyed by card identity + `ModifiedTimestamp` (`GetOverrideSnapshot` returns null for any other revision -> reload or hard gate P5).
-- Both hosts register a singleton `BoardMetadataStore` with file system storage; directory via `BoardMetadata:Directory` (defaults: `<app dir>\BoardMetadata` for the ASP.NET Core host, `%LOCALAPPDATA%\UWIboard\BoardMetadata` for the desktop host). Not yet consumed by the routing decorator.
+(defaults: `<app dir>\BoardMetadata` for the ASP.NET Core host, `%LOCALAPPDATA%\UWIboard\BoardMetadata` for the desktop host). Consumed by `RoutingWorkItemRepository` (assignment store, override snapshots, identity transfer on moves).
 
-## 7. Bottom-Up Artifacts (planned)
+## 7. Bottom-Up Artifacts (implemented)
+
+Integration status:
+
+- A Composite connector configuration with a `RoutingDefinition` is served by `RoutingWorkItemRepository`; the source boards are derived from the routing table. Without `RoutingDefinition` the legacy `AreaRoutingWorkItemRepository` (ConcernArea root routing) stays active - there is no automatic migration; the configuration dialog creates the equivalent of `CreateFromSources` when the routing table is switched on.
+- `ConnectorConfiguration.IsHiddenInNavigation` hides a board in the navigation (rail / mobile picker) while it stays addressable by id (e.g. as source board).
+- `BoardDescriptor.RoutingFieldName` publishes the configured routing field; its allowed values are the routing keys (explicit rows + dynamic key set). The legacy `Board.RoutingKey` bridge of the facade is bypassed for these boards.
+- Tests: `RoutingWorkItemRepositoryTests` (explicit rows, wildcard with assignment store, mandatory binding values, validation, table validator, `CreateFromSources`).
 
 | Artifact | Purpose |
 | --- | --- |

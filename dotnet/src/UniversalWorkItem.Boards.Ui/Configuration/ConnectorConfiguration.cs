@@ -48,6 +48,33 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _SourceBoardIds = new string[0];
     private string _DefaultSourceBoardId = string.Empty;
     private bool _AllowCrossSourceMoves = false;
+    private RoutingFieldDefinition _RoutingDefinition = null;
+    private bool _IsHiddenInNavigation = false;
+
+    /// <summary>
+    /// Composite: the routing table of the generic origin routing (see doc/epics/epic-origin-routing.md).
+    /// Null = legacy area routing (root segment of 'ConcernArea', D14).
+    /// </summary>
+    public RoutingFieldDefinition RoutingDefinition {
+      get {
+        return _RoutingDefinition;
+      }
+      set {
+        _RoutingDefinition = value;
+      }
+    }
+
+    /// <summary>
+    /// True = the board is not offered within the board navigation (e.g. a pure source connection of a multi-source board).
+    /// </summary>
+    public bool IsHiddenInNavigation {
+      get {
+        return _IsHiddenInNavigation;
+      }
+      set {
+        _IsHiddenInNavigation = value;
+      }
+    }
 
     /// <summary>
     /// Composite: the ids of the (single-source) connector boards which are combined by this board. The credentials
@@ -390,6 +417,29 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _SourceBoardIds = new string[0];
     private string _DefaultSourceBoardId = string.Empty;
     private bool _AllowCrossSourceMoves = false;
+    private RoutingFieldDefinition _RoutingDefinition = null;
+    private bool _IsHiddenInNavigation = false;
+
+    /// <summary>
+    /// Composite: the routing table (null = legacy area routing).
+    /// </summary>
+    public RoutingFieldDefinition RoutingDefinition {
+      get {
+        return _RoutingDefinition;
+      }
+      set {
+        _RoutingDefinition = value;
+      }
+    }
+
+    public bool IsHiddenInNavigation {
+      get {
+        return _IsHiddenInNavigation;
+      }
+      set {
+        _IsHiddenInNavigation = value;
+      }
+    }
 
     public string[] SourceBoardIds {
       get {

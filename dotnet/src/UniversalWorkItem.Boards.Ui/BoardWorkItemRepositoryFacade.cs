@@ -131,6 +131,15 @@ namespace Collaboration.WorkTracking.Boards {
       return this.CurrentRepository.GetCapabilities();
     }
 
+    public WorkItemValidationResult Validate(WorkItem item, bool isNew) {
+
+      bool hasRoutingKey;
+      string routingKey;
+      WorkItem providerEntity = ExtractRoutingKey(item, out hasRoutingKey, out routingKey);
+
+      return this.CurrentRepository.Validate(providerEntity, isNew);
+    }
+
     public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
       return this.EnrichEntities(this.CurrentRepository.GetEntities(NormalizeFilter(EnsureNoRoutingFieldFilter(filter)), sortedBy, limit, skip));
     }
@@ -483,6 +492,11 @@ namespace Collaboration.WorkTracking.Boards {
     private Dictionary<WorkItemIdentity, string> LoadRoutingKeys() {
 
       Dictionary<WorkItemIdentity, string> routingKeys = new Dictionary<WorkItemIdentity, string>();
+
+      // boards with a configured routing table maintain their routing field themselves (same metadata store)
+      if (BoardManagementService.FindRoutingRepository(this.CurrentRepository) != null) {
+        return routingKeys;
+      }
 
       foreach (BoardRoutingAssignment assignment in _MetadataStore.GetAssignments(this.CurrentBoard.BoardId)) {
         routingKeys[new WorkItemIdentity(assignment.Origin, assignment.OriginRelatedId)] = assignment.RoutingKey;

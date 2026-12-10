@@ -914,6 +914,70 @@ namespace Collaboration.WorkTracking.Boards {
     #region " Meta " 
 
     /// <summary>
+    /// Validates the write as a dry run: resolves the target source by the area (new cards) or the key (existing
+    /// cards) and forwards the validation with the source-related area.
+    /// </summary>
+    public WorkItemValidationResult Validate(WorkItem item, bool isNew) {
+
+      if (item == null) {
+        return new WorkItemValidationResult().AddError(string.Empty, "There is no work item to validate.");
+      }
+
+      RoutedSource source = null;
+      string sourceArea = "/";
+
+      try {
+
+        if (isNew) {
+          source = this.ResolveSourceByBoardArea(item.ConcernArea, out sourceArea);
+        }
+        else {
+
+          source = this.TryResolveSourceByKey(item);
+
+          if (source != null) {
+
+            string targetSourceArea;
+            RoutedSource targetSource = this.ResolveSourceByBoardArea(item.ConcernArea, out targetSourceArea);
+
+            if (!ReferenceEquals(targetSource, source) && !this.IsOriginTransitionAllowed(source.Origin, targetSource.Origin)) {
+              return new WorkItemValidationResult().AddError(
+                _ConcernAreaFieldName, $"Moving cards from '{source.Origin}' to '{targetSource.Origin}' is not enabled."
+              );
+            }
+
+            sourceArea = targetSourceArea;
+
+            if (!ReferenceEquals(targetSource, source)) {
+
+              // a move creates the card within the target source
+              WorkItem movedEntity = CopyEntity(item);
+              movedEntity.ConcernArea = targetSourceArea;
+              movedEntity.Origin = targetSource.Origin;
+
+              return targetSource.Repository.Validate(movedEntity, true);
+            }
+
+          }
+
+        }
+
+      }
+      catch (InvalidOperationException ex) {
+        return new WorkItemValidationResult().AddError(_ConcernAreaFieldName, ex.Message);
+      }
+
+      if (source == null) {
+        return new WorkItemValidationResult().AddError(_OriginRelatedIdFieldName, "The card does not exist in any source.");
+      }
+
+      WorkItem sourceEntity = CopyEntity(item);
+      sourceEntity.ConcernArea = sourceArea;
+
+      return source.Repository.Validate(sourceEntity, isNew);
+    }
+
+    /// <summary>
     /// Returns the capabilities shared by ALL sources (AND), except 'RequiresExternalKeys' (OR).
     /// </summary>
     public RepositoryCapabilities GetCapabilities() {

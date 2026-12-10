@@ -55,6 +55,40 @@ export interface ConnectorConfiguration {
   defaultSourceBoardId: string;
   /** Composite: cards may be moved between the sources (copy + delete). */
   allowCrossSourceMoves: boolean;
+  /** Composite: the configurable origin routing (null = legacy area-root routing). */
+  routingDefinition: RoutingDefinition | null;
+  /** The board is not offered within the board navigation (but stays addressable, e.g. as source board). */
+  isHiddenInNavigation: boolean;
+}
+
+/**
+ * One explicit row of a routing table (see doc/epics/epic-origin-routing.md).
+ */
+export interface RoutingRow {
+  routingKey: string;
+  sourceBoardId: string;
+  bindingFilter: string;
+  displayOverride: string;
+}
+
+/**
+ * The wildcard row of a routing table (catches all otherwise unmatched cards of one source).
+ */
+export interface RoutingWildcardRow {
+  isEnabled: boolean;
+  sourceBoardId: string;
+  bindingFilter: string;
+}
+
+/**
+ * The routing field of a board together with its routing table.
+ */
+export interface RoutingDefinition {
+  fieldName: string;
+  mode: string;
+  rows: RoutingRow[] | null;
+  wildcardRow: RoutingWildcardRow | null;
+  configurationVersion: number;
 }
 
 /** Well-known tag meanings (see BoardTagSemantics on the server). */

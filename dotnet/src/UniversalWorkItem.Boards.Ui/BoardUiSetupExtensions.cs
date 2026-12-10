@@ -179,11 +179,12 @@ namespace Collaboration.WorkTracking.Boards {
 
       ConnectorConfigurationStore store = serviceProvider.GetRequiredService<ConnectorConfigurationStore>();
       BoardRegistry registry = serviceProvider.GetRequiredService<BoardRegistry>();
+      BoardMetadataStore metadataStore = serviceProvider.GetRequiredService<BoardMetadataStore>();
 
       // first start: a ready-to-use board based on the file system connector
       DefaultBoardSetup.EnsureDefaultConfiguration(store);
 
-      foreach (string problem in ConnectorConfigurationService.RegisterStoredBoards(store, registry)) {
+      foreach (string problem in ConnectorConfigurationService.RegisterStoredBoards(store, registry, metadataStore)) {
         Console.Error.WriteLine("Connector configuration skipped: " + problem);
       }
 

@@ -43,6 +43,32 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _FullTextFieldNames = (string[])BoardFieldSchemaProvider.DefaultFullTextFieldNames.Clone();
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
+    private bool _IsHiddenInNavigation = false;
+    private string _RoutingFieldName = string.Empty;
+
+    /// <summary>
+    /// True, if the board is not listed within the board navigation (it stays addressable by its id).
+    /// </summary>
+    public bool IsHiddenInNavigation {
+      get {
+        return _IsHiddenInNavigation;
+      }
+      set {
+        _IsHiddenInNavigation = value;
+      }
+    }
+
+    /// <summary>
+    /// The name of the virtual routing field of the board (see doc/epics/epic-origin-routing.md).
+    /// </summary>
+    public string RoutingFieldName {
+      get {
+        return _RoutingFieldName;
+      }
+      set {
+        _RoutingFieldName = value;
+      }
+    }
 
     /// <summary>
     /// The name of the icon of the board within the board navigation (empty = UI default).

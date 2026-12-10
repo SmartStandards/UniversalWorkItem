@@ -950,6 +950,32 @@ namespace Collaboration.WorkTracking.Boards {
 
     #region " Meta "
 
+    /// <summary>
+    /// Validates the write as a dry run: the item is translated like on a real write (tag semantics) and the
+    /// validation is forwarded to the provider. Cards of hidden work item types cannot be written via this board.
+    /// </summary>
+    public WorkItemValidationResult Validate(WorkItem item, bool isNew) {
+
+      if (item == null) {
+        return new WorkItemValidationResult().AddError(string.Empty, "There is no work item to validate.");
+      }
+
+      WorkItem current = null;
+
+      if (!isNew) {
+        current = this.LoadProviderEntity(item);
+      }
+
+      WorkItem providerEntity = this.ToProviderEntity(item, current);
+      WorkItemValidationResult result = _Inner.Validate(providerEntity, isNew);
+
+      if (this.IsHidden(providerEntity)) {
+        result.AddError(nameof(WorkItem.Class), "Cards of the type '" + providerEntity.Class + "' are hidden on this board.");
+      }
+
+      return result;
+    }
+
     public RepositoryCapabilities GetCapabilities() {
 
       return _Inner.GetCapabilities();
