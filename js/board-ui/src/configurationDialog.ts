@@ -1,6 +1,5 @@
 import {
   BoardFieldLayoutEntry,
-  BoardTagSemantic,
   ConnectorConfiguration,
   ConnectorType,
   RoutingDefinition,
@@ -11,6 +10,7 @@ import {
   createFieldLayoutEntry,
   deleteConnectorConfiguration,
   discoverFieldSchema,
+  getBoardCatalog,
   getConnectorConfigurations,
   getFieldDefinitions,
   getTeams,
@@ -21,7 +21,7 @@ import {
 } from "./boardApi";
 import { BoardFieldDefinition, StandardFieldLabels, completeFieldLayout, isStandardFieldName } from "./model";
 import { BoardColors, BoardIcons, DefaultBoardIconName, createBoardIconSvg, getBoardColor } from "./boardIcons";
-import { getStableColor } from "./catalog";
+import { DefaultTagColor, getStableColor } from "./catalog";
 
 /**
  * UI metadata of the supported connector types.
@@ -43,9 +43,9 @@ const connectorTypeInfos: ConnectorTypeInfo[] = [
 /**
  * Tabs of the board configuration editor ('Routing' only for multi-source boards, 'Connection' only for the others).
  */
-type ConfigTab = "General" | "Routing" | "Connection" | "Schema" | "Fields" | "Misc";
+type ConfigTab = "General" | "Routing" | "Connection" | "Schema" | "Fields" | "Tags";
 
-const configTabOrder: ConfigTab[] = ["General", "Routing", "Connection", "Schema", "Fields", "Misc"];
+const configTabOrder: ConfigTab[] = ["General", "Routing", "Connection", "Schema", "Fields", "Tags"];
 
 function getConnectorTypeInfo(type: string): ConnectorTypeInfo {
   for (const info of connectorTypeInfos) {
@@ -83,6 +83,7 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     workItemClassColors: [],
     sourceBasedCardColors: false,
     sourceColors: [],
+    tagColors: [],
     teamName: "",
     hiddenWorkItemClasses: [],
     knownWorkItemClasses: [],
@@ -522,7 +523,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       }
       const sourceBasedColors = createCheckbox(
         configuration.sourceBasedCardColors === true,
-        "Quellenbezogene Kartenfarben - the cards are colored by their source board (not by their work item type)"
+        "Source-based card colors - the cards are colored by their source board (not by their work item type)"
       );
       const getSourceColor = (sourceBoardId: string): string => {
         const configured = sourceColors.get(sourceBoardId.toLowerCase());
@@ -816,7 +817,10 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       );
 
       useTab("General");
-      rows.push(createElement("div", "config-section-title editor-row-wide", isNew ? "New " + info.label + " board" : "Board '" + configuration.boardId + "'"));
+      // the board heading; existing boards get a small delete button at its right edge
+      const boardHeading = createElement("div", "config-section-title config-board-heading editor-row-wide");
+      boardHeading.appendChild(createElement("span", "", isNew ? "New " + info.label + " board" : "Board '" + configuration.boardId + "'"));
+      rows.push(boardHeading);
       rows.push(createRow("Connector type", typeSelect, undefined, true));
 
       if (info.type === "Composite") {
@@ -1516,7 +1520,6 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       rows.push(appearance);
       renderAppearance();
 
-      useTab("Misc");
       rows.push(createElement("div", "config-section-title editor-row-wide", "Shown work item types"));
       rows.push(createElement(
         "span", "config-hint editor-row-wide",
@@ -1536,65 +1539,222 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       rows.push(addTypeActions);
       renderShownTypes();
 
-      // board properties: tag semantics
-      const tagSemantics: BoardTagSemantic[] = (configuration.tagSemantics || []).map((entry) => ({
-        tag: entry.tag, semantic: entry.semantic, value: entry.value
-      }));
-      const tagTable = createElement("div", "config-tag-semantics editor-row-wide");
-
-      const renderTagSemantics = (): void => {
-        tagTable.replaceChildren();
-        if (tagSemantics.length === 0) {
-          tagTable.appendChild(createElement("span", "config-hint", "All tags are plain tags."));
+      // board properties: tags (colors and semantic representation) - the known tags of the board / its source boards
+      // are always listed, additional tags can be entered manually; only explicitly configured tags are persisted
+      interface TagRow {
+        tag: string;
+        semantic: string;
+        value: string;
+        color: string;
+        isManual: boolean;
+      }
+      const tagRows: TagRow[] = [];
+      const findTagRow = (tag: string): TagRow | undefined => {
+        const key = tag.trim().toLowerCase();
+        return tagRows.find((row) => row.tag.trim().toLowerCase() === key);
+      };
+      const getOrAddTagRow = (tag: string): TagRow => {
+        let row = findTagRow(tag);
+        if (row === undefined) {
+          row = { tag: tag.trim(), semantic: "Tag", value: "", color: "", isManual: false };
+          tagRows.push(row);
         }
-        tagSemantics.forEach((entry, index) => {
-          const line = createElement("div", "config-inline");
-          const tagInput = createTextInput(entry.tag);
-          tagInput.placeholder = "tag";
-          tagInput.addEventListener("input", () => {
-            entry.tag = tagInput.value;
+        return row;
+      };
+      for (const entry of configuration.tagSemantics || []) {
+        if (entry && entry.tag) {
+          const row = getOrAddTagRow(entry.tag);
+          row.semantic = entry.semantic || "Tag";
+          row.value = entry.value || "";
+        }
+      }
+      for (const mapping of configuration.tagColors || []) {
+        if (mapping && mapping.key && mapping.color) {
+          getOrAddTagRow(mapping.key).color = mapping.color;
+        }
+      }
+      const tagTable = createElement("div", "config-source-table config-tag-table editor-row-wide");
+
+      const renderTags = (): void => {
+        tagTable.replaceChildren();
+        if (tagRows.length === 0) {
+          tagTable.appendChild(createElement("span", "config-hint", "No tags known yet - add a tag manually below."));
+          return;
+        }
+
+        const table = createElement<HTMLTableElement>("table", "config-table");
+        const head = createElement("thead", "");
+        const headRow = createElement("tr", "");
+        for (const caption of ["Tag", "Color", "Semantic Representation", "Value", ""]) {
+          headRow.appendChild(createElement("th", "", caption));
+        }
+        head.appendChild(headRow);
+        table.appendChild(head);
+
+        const tableBody = createElement("tbody", "");
+        const sortedRows = tagRows.slice().sort((a, b) => a.tag.localeCompare(b.tag));
+        for (const row of sortedRows) {
+          const line = createElement("tr", "");
+
+          // tag name (editable only for manually entered tags)
+          const tagCell = createElement("td", "");
+          if (row.isManual) {
+            const tagInput = createTextInput(row.tag);
+            tagInput.placeholder = "tag";
+            tagInput.addEventListener("input", () => {
+              row.tag = tagInput.value;
+            });
+            tagCell.appendChild(tagInput);
+          } else {
+            tagCell.textContent = row.tag;
+          }
+          line.appendChild(tagCell);
+
+          // color (default: gray)
+          const colorCell = createElement("td", "config-table-color");
+          let shownColor = DefaultTagColor;
+          if (row.color.length > 0) {
+            shownColor = row.color;
+          }
+          const colorPicker = createTextInput(shownColor, "color");
+          colorPicker.className = "config-color-input";
+          colorPicker.title = "Color of the tag '" + row.tag + "'";
+          const resetButton = createButton("\u21BA", "button button-secondary config-color-reset", () => {
+            row.color = "";
+            colorPicker.value = DefaultTagColor;
+            resetButton.hidden = true;
           });
+          resetButton.title = "Use the default color (gray)";
+          resetButton.hidden = row.color.length === 0;
+          colorPicker.addEventListener("input", () => {
+            row.color = colorPicker.value;
+            resetButton.hidden = false;
+          });
+          colorCell.appendChild(colorPicker);
+          colorCell.appendChild(resetButton);
+          line.appendChild(colorCell);
+
+          // semantic representation + value (the value is only offered once a representation is chosen)
+          const semanticCell = createElement("td", "");
           const semanticSelect = createElement<HTMLSelectElement>("select", "editor-input");
           for (const kind of TagSemanticKinds) {
             const option = document.createElement("option");
             option.value = kind;
-            option.textContent = kind;
+            if (kind === "Tag") {
+              option.textContent = "(plain tag)";
+            } else {
+              option.textContent = kind;
+            }
             semanticSelect.appendChild(option);
           }
-          semanticSelect.value = entry.semantic || "Tag";
-          semanticSelect.addEventListener("change", () => {
-            entry.semantic = semanticSelect.value;
-          });
-          const valueInput = createTextInput(entry.value);
-          valueInput.placeholder = "value, e.g. /area, Working, Working.Review";
+          semanticSelect.value = row.semantic || "Tag";
+          semanticCell.appendChild(semanticSelect);
+          line.appendChild(semanticCell);
+
+          const valueCell = createElement("td", "");
+          const valueInput = createTextInput(row.value);
+          valueInput.placeholder = "e.g. /area, Working, Working.Review";
           valueInput.addEventListener("input", () => {
-            entry.value = valueInput.value;
+            row.value = valueInput.value;
           });
-          line.appendChild(tagInput);
-          line.appendChild(semanticSelect);
-          line.appendChild(valueInput);
-          line.appendChild(createButton("\u2716", "button button-secondary", () => {
-            tagSemantics.splice(index, 1);
-            renderTagSemantics();
-          }));
-          tagTable.appendChild(line);
-        });
+          valueInput.hidden = semanticSelect.value === "Tag";
+          valueCell.appendChild(valueInput);
+          line.appendChild(valueCell);
+          semanticSelect.addEventListener("change", () => {
+            row.semantic = semanticSelect.value;
+            valueInput.hidden = row.semantic === "Tag";
+          });
+
+          // the settings of a tag can be reset; manually entered tags are removed
+          const removeCell = createElement("td", "config-table-remove");
+          const removeButton = createButton("\u2716", "button button-secondary config-remove-button", () => {
+            row.color = "";
+            row.semantic = "Tag";
+            row.value = "";
+            if (row.isManual || !knownTags.has(row.tag.trim().toLowerCase())) {
+              tagRows.splice(tagRows.indexOf(row), 1);
+            }
+            renderTags();
+          });
+          removeButton.title = "Remove the settings of this tag";
+          removeCell.appendChild(removeButton);
+          line.appendChild(removeCell);
+
+          tableBody.appendChild(line);
+        }
+        table.appendChild(tableBody);
+        tagTable.appendChild(table);
       };
 
-      rows.push(createElement("div", "config-section-title editor-row-wide", "Tag meanings"));
+      // the known tags of the board and of its source boards (loaded asynchronously from the catalogs)
+      const knownTags = new Set<string>();
+      const loadKnownTags = (): void => {
+        const boardIds: string[] = [];
+        if (!isNew) {
+          boardIds.push(configuration.boardId);
+        }
+        if (info.type === "Composite") {
+          for (const sourceBoardId of selectedSources) {
+            boardIds.push(sourceBoardId);
+          }
+        }
+        for (const boardId of boardIds) {
+          getBoardCatalog(boardId).then((catalog) => {
+            if (catalog === null) {
+              return;
+            }
+            let added = false;
+            for (const entry of catalog.tags || []) {
+              if (entry && entry.value) {
+                knownTags.add(entry.value.trim().toLowerCase());
+                if (findTagRow(entry.value) === undefined) {
+                  getOrAddTagRow(entry.value);
+                  added = true;
+                }
+              }
+            }
+            if (added) {
+              renderTags();
+            }
+          }).catch(() => {
+            // the configured tags stay available
+          });
+        }
+      };
+
+      useTab("Tags");
+      rows.push(createElement("div", "config-section-title editor-row-wide", "Tags"));
       rows.push(createElement(
         "span", "config-hint editor-row-wide",
-        "Gives tags a meaning: ConcernArea (value: area path), State (value: root state), SubState (value: e.g. 'Working.Review'), " +
-        "High/LowPriorityIndicator (priority marker)."
+        "The tags of this board and its source boards are always listed. Every tag can get its own color on this board " +
+        "(default: gray) and a semantic representation: ConcernArea (value: area path), State (value: root state), " +
+        "SubState (value: e.g. 'Working.Review'), High/LowPriorityIndicator (priority marker). Only tags with explicit " +
+        "settings are stored in the board configuration."
       ));
       rows.push(tagTable);
-      const tagActions = createElement("div", "config-actions editor-row-wide");
-      tagActions.appendChild(createButton("+ Add tag meaning", "button button-secondary", () => {
-        tagSemantics.push({ tag: "", semantic: "SubState", value: "" });
-        renderTagSemantics();
+      const addTagInput = createTextInput("");
+      addTagInput.placeholder = "new tag";
+      const addTagActions = createElement("div", "config-inline editor-row-wide");
+      addTagActions.appendChild(addTagInput);
+      addTagActions.appendChild(createButton("Add tag", "button button-secondary", () => {
+        const value = addTagInput.value.trim();
+        if (value.length === 0) {
+          return;
+        }
+        const isNewRow = findTagRow(value) === undefined;
+        const row = getOrAddTagRow(value);
+        if (isNewRow) {
+          row.isManual = true;
+        }
+        if (row.color.length === 0) {
+          row.color = DefaultTagColor;
+        }
+        addTagInput.value = "";
+        renderTags();
       }));
-      rows.push(tagActions);
-      renderTagSemantics();
+      rows.push(addTagActions);
+      renderTags();
+      loadKnownTags();
 
       // the color maps are keyed in lower case - the persisted keys keep the known spelling
       const findClassName = (key: string): string => {
@@ -1651,9 +1811,12 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         allowCrossSourceMoves: crossMoves.input.checked,
         routingDefinition: collectRouting(),
         isHiddenInNavigation: hiddenInNavigation.input.checked,
-        tagSemantics: tagSemantics
-          .filter((entry) => entry.tag.trim().length > 0)
-          .map((entry) => ({ tag: entry.tag.trim(), semantic: entry.semantic, value: entry.value.trim() }))
+        tagSemantics: tagRows
+          .filter((row) => row.tag.trim().length > 0 && row.semantic !== "Tag")
+          .map((row) => ({ tag: row.tag.trim(), semantic: row.semantic, value: row.value.trim() })),
+        tagColors: tagRows
+          .filter((row) => row.tag.trim().length > 0 && row.color.length > 0)
+          .map((row) => ({ key: row.tag.trim(), color: row.color }))
       });
 
       // completes the available types from the server (discovery of the connected system / the selected sources);
@@ -1758,10 +1921,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       }
 
       if (!isNew) {
-        useTab("Misc");
-        rows.push(createElement("div", "config-section-title editor-row-wide", "Remove board"));
-        const deleteActions = createElement("div", "config-actions editor-row-wide");
-        deleteActions.appendChild(createButton("Delete", "button button-danger", async () => {
+        const deleteButton = createButton("Delete board", "button button-danger config-delete-button", async () => {
           if (!window.confirm("Remove the board '" + configuration.boardId + "' (" + info.systemName + " is not affected)?")) {
             return;
           }
@@ -1775,8 +1935,9 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           } catch (error) {
             setStatus(error instanceof Error ? error.message : String(error), true);
           }
-        }));
-        rows.push(deleteActions);
+        });
+        deleteButton.title = "Remove this board (" + info.systemName + " is not affected)";
+        boardHeading.appendChild(deleteButton);
       }
 
       // tab bar + one panel per non-empty tab; the actions stay visible below all tabs

@@ -53,9 +53,9 @@ The left border color of a card is configurable in the board configuration, so c
 | # | Requirement |
 | --- | --- |
 | U12 | The work item type table of the configuration shows a color picker per type ("Card color"). Only explicitly chosen colors are persisted (`ConnectorConfiguration.WorkItemClassColors`); a reset button (↺) returns to the stable generated default color. |
-| U13 | Multi-source (`Composite`) boards offer the switch **"Quellenbezogene Kartenfarben"** (`SourceBasedCardColors`): the cards are colored by their source board instead of their work item type. |
+| U13 | Multi-source (`Composite`) boards offer the switch **"Source-based card colors"** (`SourceBasedCardColors`)
 | U14 | While the switch is active, every routing card of a source board shows a color picker (`SourceColors`, keyed by source board id); without a chosen color the board color of the source is used. The per-type color column is hidden, because the type colors do not apply. |
-| U15 | The colors are turned into `BoardColorRule`s on registration (`ConnectorConfigurationService.CreateCardColorRules`): source based colors as `ConcernArea` prefix rules, otherwise per work item type. |
+| U15 | The colors are turned into `BoardColorRule`s on registration (`ConnectorConfigurationService.CreateCardColorRules`): source based colors as `Origin` equality rules (fallback: `ConcernArea` prefix rules if the source origins are unknown), otherwise per work item type. |
 
 ## 5. Field Layout: Promotion and Display Levels (implemented)
 
@@ -82,14 +82,22 @@ Cards no longer show a fixed set of standard fields (state, tags, ...) unconditi
 - `BoardFieldLayoutEntry` (`ShowInColumns`, `ShowInDetails`, `ShowOnCard`, `AutoHide`, order) is persisted as `ConnectorConfiguration.FieldLayout` and delivered as `BoardDescriptor.FieldLayout`; `BoardStandardFields.Complete()` (C#) and `completeFieldLayout()` (TypeScript) insert missing standard entries and enforce the fixed switches.
 - `PromotedFieldNames` contains only custom fields; standard names are never persisted there.
 
-## 6. Further Candidates
+## 6. Tag Management (implemented)
+
+| # | Requirement |
+| --- | --- |
+| U25 | The configuration tab **Tags** (former "Misc") lists all known tags of the board and of its source boards (loaded from the catalogs) plus manually added tags in one table. |
+| U26 | Per tag: a color picker (default gray `#94A3B8`, reset ↺) and the column "Semantic Representation" (combobox) with a value input that appears once a representation other than plain tag is chosen. |
+| U27 | Only tags with explicit settings are persisted: colors as `ConnectorConfiguration.TagColors` (board-scoped), meanings as `TagSemantics`. `BoardCatalogService` applies the board tag colors to the catalog. |
+| U28 | "Shown work item types" lives on the General tab (below Appearance); the Delete button is a small button at the right edge of the board heading. |
+
+## 7. Further Candidates
 
 | Candidate | Notes |
 | --- | --- |
-| Tag colors maintained in the board UI | Already in the backlog ("Configurable card color rules ... and tag colors"). |
 | Card color rules per field values | Extension of section 4 (e.g. color by severity). |
 
-## 7. Decisions
+## 8. Decisions
 
 | # | Decision |
 | --- | --- |

@@ -11,6 +11,11 @@ namespace Collaboration.WorkTracking.Boards {
   public static class BoardCatalogBuilder {
 
     /// <summary>
+    /// The color of tags without a configured color or a color of the connected system.
+    /// </summary>
+    public const string DefaultTagColor = "#94A3B8";
+
+    /// <summary>
     /// Merges the catalog of the connector (may be null) with the values of the given cards.
     /// </summary>
     /// <param name="providerCatalog">The catalog of the connected system (null = none).</param>
@@ -55,9 +60,18 @@ namespace Collaboration.WorkTracking.Boards {
         .OrderBy((entry) => GetDisplayText(entry), StringComparer.OrdinalIgnoreCase)
         .ToArray();
 
-      result.Tags = Merge(source.Tags, items.Where((item) => item.Tags != null).SelectMany((item) => item.Tags), true, StringComparer.OrdinalIgnoreCase)
+      // tags without a color of the connected system are gray (board-scoped colors are applied by the catalog service)
+      result.Tags = Merge(source.Tags, items.Where((item) => item.Tags != null).SelectMany((item) => item.Tags), false, StringComparer.OrdinalIgnoreCase)
         .OrderBy((entry) => entry.Value, StringComparer.OrdinalIgnoreCase)
         .ToArray();
+
+      foreach (BoardCatalogEntry tag in result.Tags) {
+
+        if (tag.Color.Length == 0) {
+          tag.Color = DefaultTagColor;
+        }
+
+      }
 
       result.WorkItemClasses = Merge(source.WorkItemClasses, items.Select((item) => item.Class), true, StringComparer.OrdinalIgnoreCase)
         .ToArray();

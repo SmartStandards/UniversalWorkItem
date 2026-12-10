@@ -55,9 +55,22 @@ namespace Collaboration.WorkTracking.Boards {
     private BoardColorMapping[] _WorkItemClassColors = new BoardColorMapping[0];
     private bool _SourceBasedCardColors = false;
     private BoardColorMapping[] _SourceColors = new BoardColorMapping[0];
+    private BoardColorMapping[] _TagColors = new BoardColorMapping[0];
 
     /// <summary>
-    /// The ordered layout of the promoted fields (where they are shown). New fields are shown in the card details,
+    /// Board-scoped tag colors (key = tag); tags without entry get their stable default color.
+    /// </summary>
+    public BoardColorMapping[] TagColors {
+      get {
+        return _TagColors;
+      }
+      set {
+        _TagColors = value;
+      }
+    }
+
+    /// <summary>
+    /// The ordered layout of the promoted fields
     /// but not on the card.
     /// </summary>
     public BoardFieldLayoutEntry[] FieldLayout {
@@ -492,6 +505,16 @@ namespace Collaboration.WorkTracking.Boards {
     private BoardColorMapping[] _WorkItemClassColors = new BoardColorMapping[0];
     private bool _SourceBasedCardColors = false;
     private BoardColorMapping[] _SourceColors = new BoardColorMapping[0];
+    private BoardColorMapping[] _TagColors = new BoardColorMapping[0];
+
+    public BoardColorMapping[] TagColors {
+      get {
+        return _TagColors;
+      }
+      set {
+        _TagColors = value;
+      }
+    }
 
     public BoardFieldLayoutEntry[] FieldLayout {
       get {

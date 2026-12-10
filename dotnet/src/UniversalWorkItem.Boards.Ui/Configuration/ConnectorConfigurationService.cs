@@ -227,6 +227,7 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.WorkItemClassColors = BoardColorMapping.Normalize(configuration.WorkItemClassColors);
 				dto.SourceBasedCardColors = configuration.SourceBasedCardColors;
 				dto.SourceColors = BoardColorMapping.Normalize(configuration.SourceColors);
+				dto.TagColors = BoardColorMapping.Normalize(configuration.TagColors);
 
 				if (configuration.RoutingDefinition != null) {
 					dto.RoutingDefinition = configuration.RoutingDefinition.Clone();
@@ -537,6 +538,7 @@ namespace Collaboration.WorkTracking.Boards {
 			result.Color = Trim(dto.Color);
 			result.IsHiddenInNavigation = dto.IsHiddenInNavigation;
 			result.WorkItemClassColors = BoardColorMapping.Normalize(dto.WorkItemClassColors);
+			result.TagColors = BoardColorMapping.Normalize(dto.TagColors);
 
 			if (connectorType == ConnectorTypes.Composite) {
 				result.SourceBasedCardColors = dto.SourceBasedCardColors;
@@ -1019,7 +1021,8 @@ namespace Collaboration.WorkTracking.Boards {
 
 			if (registry.TryGetBoard(configuration.BoardId, out registration)) {
 				registration.IsHiddenInNavigation = configuration.IsHiddenInNavigation;
-				registration.ConfiguredCardColorRules = CreateCardColorRules(configuration, all);
+				registration.ConfiguredCardColorRules = CreateCardColorRules(configuration, all, repository as IBoardSourceInfo);
+				registration.ConfiguredTagColors = BoardColorMapping.Normalize(configuration.TagColors);
 				registration.FieldLayout = GetEffectiveFieldLayout(configuration);
 			}
 
@@ -1029,14 +1032,29 @@ namespace Collaboration.WorkTracking.Boards {
 		/// Creates the configured card color rules: multi-source boards with source based colors color the cards by
 		/// their source board (configured color, otherwise the board color of the source); otherwise the configured
 		/// work item type colors apply (types without color keep their stable default color).
+		/// The cards of a source are identified by their 'Origin' (published by the composed repository); without
+		/// source information the legacy area root ('/sourceBoardId') is used.
 		/// </summary>
-		internal static BoardColorRule[] CreateCardColorRules(ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
+		internal static BoardColorRule[] CreateCardColorRules(ConnectorConfiguration configuration, ConnectorConfiguration[] all, IBoardSourceInfo sourceInfo) {
 
 			List<BoardColorRule> rules = new List<BoardColorRule>();
 
 			if (IsComposite(configuration) && configuration.SourceBasedCardColors) {
 
 				BoardColorMapping[] sourceColors = BoardColorMapping.Normalize(configuration.SourceColors);
+				Dictionary<string, string> originsByAreaRoot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+				if (sourceInfo != null) {
+
+					foreach (BoardSource boardSource in sourceInfo.GetBoardSources()) {
+
+						if (boardSource != null && !string.IsNullOrEmpty(boardSource.AreaRoot) && !string.IsNullOrEmpty(boardSource.Origin)) {
+							originsByAreaRoot[boardSource.AreaRoot] = boardSource.Origin;
+						}
+
+					}
+
+				}
 
 				foreach (string sourceBoardId in NormalizeFieldNames(configuration.SourceBoardIds)) {
 
@@ -1066,8 +1084,16 @@ namespace Collaboration.WorkTracking.Boards {
 						color = BoardColors.GetStableColor(sourceBoardId);
 					}
 
-					// the area of every card of a multi-source board starts with the id of its source board
-					rules.Add(new BoardColorRule("ConcernArea", BoardColorRuleOperators.StartsWith, "/" + sourceBoardId, color));
+					string origin;
+
+					if (originsByAreaRoot.TryGetValue("/" + sourceBoardId, out origin)) {
+						// the cards of a source are identified by their origin (the routing does not prefix the area)
+						rules.Add(new BoardColorRule(nameof(WorkItem.Origin), BoardColorRuleOperators.Equal, origin, color));
+					}
+					else {
+						// legacy area routing: the area of every card starts with the id of its source board
+						rules.Add(new BoardColorRule("ConcernArea", BoardColorRuleOperators.StartsWith, "/" + sourceBoardId, color));
+					}
 				}
 
 				return rules.ToArray();

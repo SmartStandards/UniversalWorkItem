@@ -161,7 +161,26 @@ namespace Collaboration.WorkTracking.Boards {
     private string _Color = string.Empty;
     private bool _IsHiddenInNavigation = false;
     private BoardColorRule[] _ConfiguredCardColorRules = new BoardColorRule[0];
+    private BoardColorMapping[] _ConfiguredTagColors = new BoardColorMapping[0];
     private BoardFieldLayoutEntry[] _FieldLayout = BoardStandardFields.Complete(new BoardFieldLayoutEntry[0]);
+
+    /// <summary>
+    /// Board-scoped tag colors (key = tag): override the colors of the catalog; configured tags are always part of
+    /// the tag catalog of the board.
+    /// </summary>
+    public BoardColorMapping[] ConfiguredTagColors {
+      get {
+        return _ConfiguredTagColors;
+      }
+      set {
+
+        if (value == null) {
+          value = new BoardColorMapping[0];
+        }
+
+        _ConfiguredTagColors = value;
+      }
+    }
 
     /// <summary>
     /// The complete, ordered field layout of the board (standard fields and promoted fields): where the fields are

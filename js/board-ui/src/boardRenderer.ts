@@ -462,12 +462,12 @@ function attachTextEditor(
         return;
       }
       finished = true;
+      const newText = input.value.trim();
       cardElement.classList.remove("editing");
       cardElement.draggable = draggable;
       if (input.parentElement !== null) {
         input.parentElement.replaceChild(valueElement, input);
       }
-      const newText = input.value.trim();
       if (commit && newText !== currentText) {
         onCommit(newText);
       }

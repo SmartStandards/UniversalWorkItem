@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Data.Fuse;
 using System.Linq;
 
@@ -101,7 +102,36 @@ namespace Collaboration.WorkTracking.Boards {
         catalog.CardColorRules = board.ConfiguredCardColorRules.Concat(catalog.CardColorRules).ToArray();
       }
 
+      if (board.ConfiguredTagColors.Length > 0) {
+        catalog.Tags = ApplyTagColors(catalog.Tags, board.ConfiguredTagColors);
+      }
+
       return catalog;
+    }
+
+    /// <summary>
+    /// Applies the board-scoped tag colors: known tags get the configured color, configured but unknown tags are added.
+    /// </summary>
+    private static BoardCatalogEntry[] ApplyTagColors(BoardCatalogEntry[] tags, BoardColorMapping[] tagColors) {
+
+      List<BoardCatalogEntry> result = new List<BoardCatalogEntry>(tags);
+
+      foreach (BoardColorMapping mapping in tagColors) {
+
+        BoardCatalogEntry existing = result.FirstOrDefault(
+          (entry) => string.Equals(entry.Value, mapping.Key, StringComparison.OrdinalIgnoreCase)
+        );
+
+        if (existing == null) {
+          result.Add(new BoardCatalogEntry(mapping.Key, string.Empty, mapping.Color));
+        }
+        else {
+          existing.Color = mapping.Color;
+        }
+
+      }
+
+      return result.OrderBy((entry) => entry.Value, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private sealed class CachedCatalog {

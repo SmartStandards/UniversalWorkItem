@@ -62,12 +62,17 @@ export function getContrastTextColor(background: string): string {
   return luminance > 0.62 ? "#1f2937" : "#ffffff";
 }
 
+/**
+ * The color of tags without a configured color (identical to BoardCatalogBuilder.DefaultTagColor on the server).
+ */
+export const DefaultTagColor = "#94a3b8";
+
 export function getTagColor(tag: string): string {
   const color = tagColors.get(tag.toLowerCase());
   if (color !== undefined) {
     return color;
   }
-  return getStableColor(tag);
+  return DefaultTagColor;
 }
 
 function readRuleValues(card: WorkItem, fieldName: string): string[] {

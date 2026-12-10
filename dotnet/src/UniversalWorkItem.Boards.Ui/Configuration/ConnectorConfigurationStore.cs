@@ -161,6 +161,7 @@ namespace Collaboration.WorkTracking.Boards {
         copy.WorkItemClassColors = configuration.WorkItemClassColors;
         copy.SourceBasedCardColors = configuration.SourceBasedCardColors;
         copy.SourceColors = configuration.SourceColors;
+        copy.TagColors = configuration.TagColors;
         copy.AccessToken = this.Protect(configuration.AccessToken);
 
         protectedCopies.Add(copy);

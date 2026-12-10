@@ -69,6 +69,8 @@ export interface ConnectorConfiguration {
   sourceBasedCardColors: boolean;
   /** Composite: configured card colors per source board (key = source board id). */
   sourceColors: BoardColorMapping[] | null;
+  /** Board-scoped tag colors (key = tag; others: stable default color). */
+  tagColors: BoardColorMapping[] | null;
 }
 
 /**
