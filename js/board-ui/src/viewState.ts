@@ -61,8 +61,8 @@ export const UnassignedLabel = "(unassigned)";
 
 export const DimensionLabels: Record<BuiltInDimension, string> = {
   none: "(none)",
-  status: "Status",
-  statusCategory: "Status category",
+  status: "State (incl. sub-states)",
+  statusCategory: "State",
   workItemType: "Work item type",
   areaRoot: "Area root (source)",
   area: "Area (tree)",
@@ -72,8 +72,8 @@ export const DimensionLabels: Record<BuiltInDimension, string> = {
 
 /** The first column level always needs a dimension ('none' is not offered). */
 export const ColumnDimensionLabels: Record<Exclude<BuiltInDimension, "none">, string> = {
-  status: "Status",
-  statusCategory: "Status category",
+  status: "State (incl. sub-states)",
+  statusCategory: "State",
   workItemType: "Work item type",
   areaRoot: "Area root (source)",
   area: "Area (tree)",

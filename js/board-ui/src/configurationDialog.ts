@@ -220,7 +220,7 @@ function describeSource(configuration: ConnectorConfiguration): string {
 /**
  * Opens the connector configuration (list of connector boards + editor).
  * 'selectBoardId' preselects a board (e.g. to edit its board properties), 'knownWorkItemClasses' are offered
- * as checkboxes for the hidden work item types.
+ * as checkboxes for the shown work item types.
  * Resolves the id of the last saved board (null, if nothing was changed).
  */
 export function openConfigurationDialog(selectBoardId: string | null = null, knownWorkItemClasses: string[] = []): Promise<string | null> {
@@ -490,12 +490,13 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
 
       // multi-source board: the routing table, edited as one card per selected source board
       // (the magic routing key '*' is mapped to the wildcard row of the routing definition)
-      let routingActive = false;
-      let routingFieldName = "";
+      // (a multi-source board always has a routing table - by default every source is routed through completely:
+      // one key mapping per source with the source board id as key and without binding filter)
+      let routingActive = info.type === "Composite";
+      let routingFieldName = "BoardColumn";
       let routingVersion = 1;
       if (configuration.routingDefinition) {
-        routingActive = true;
-        routingFieldName = configuration.routingDefinition.fieldName || "";
+        routingFieldName = configuration.routingDefinition.fieldName || "BoardColumn";
         routingVersion = configuration.routingDefinition.configurationVersion || 1;
       }
       const sourceRoutings = createSourceRoutings(configuration.routingDefinition || null);
@@ -516,10 +517,6 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         return entry;
       };
 
-      const routingEnabled = createCheckbox(
-        routingActive,
-        "use a routing table (routing keys become the values of a virtual board field, e.g. columns)"
-      );
       const routingContainer = createElement("div", "config-routing editor-row-wide");
       const routingValidationBox = createElement("div", "config-routing-validation");
       const routingCards = createElement("div", "config-routing-cards");
@@ -756,15 +753,6 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         }, 2000);
       };
 
-      routingEnabled.input.addEventListener("change", () => {
-        routingActive = routingEnabled.input.checked;
-        if (routingActive && routingFieldName.length === 0) {
-          routingFieldName = "BoardColumn";
-          fieldNameInput.value = routingFieldName;
-        }
-        renderRouting();
-        scheduleRoutingValidation();
-      });
       defaultSourceSelect.addEventListener("change", () => {
         renderRouting();
       });
@@ -855,7 +843,6 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
             "The magic routing key '*' catches all other cards of its source board and may only be used once in the whole table " +
             "(binding filter TAG=Concern:* keeps the key in the source, without filter the key is kept on the board)."
           ));
-          rows.push(routingEnabled.row);
           rows.push(routingContainer);
           break;
         default:
@@ -1068,34 +1055,71 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       rows.push(promotedActions);
       renderPromotedSummary();
 
-      // board properties: hidden work item types
+      // board properties: shown work item types (opt-out - types which are not unticked are shown, so newly
+      // discovered types are shown by default; persisted as the list of hidden work item types)
       const hiddenClasses = new Set<string>(configuration.hiddenWorkItemClasses || []);
-      const hiddenList = createElement("div", "config-promoted-list editor-row-wide");
-      const hiddenInput = createTextInput("");
-      hiddenInput.placeholder = "e.g. AzureDevOps.Epic";
+      const addedClasses = new Set<string>();
+      const shownTypesTable = createElement("div", "config-source-table editor-row-wide");
+      const addTypeInput = createTextInput("");
+      addTypeInput.placeholder = "e.g. AzureDevOps.Epic";
 
-      const renderHiddenClasses = (): void => {
-        hiddenList.replaceChildren();
+      const renderShownTypes = (): void => {
+        shownTypesTable.replaceChildren();
         const candidates = new Set<string>(knownWorkItemClasses);
         for (const value of hiddenClasses) {
           candidates.add(value);
         }
+        for (const value of addedClasses) {
+          candidates.add(value);
+        }
         if (candidates.size === 0) {
-          hiddenList.appendChild(createElement("span", "config-hint", "No work item types known yet - add them by name."));
+          shownTypesTable.appendChild(createElement(
+            "span", "config-hint", "No work item types known yet - all types are shown (add a type by name to hide it)."
+          ));
           return;
         }
+
+        const table = createElement<HTMLTableElement>("table", "config-table");
+        const head = createElement("thead", "");
+        const headRow = createElement("tr", "");
+        for (const caption of ["", "Work item type"]) {
+          headRow.appendChild(createElement("th", "", caption));
+        }
+        head.appendChild(headRow);
+        table.appendChild(head);
+
+        const tableBody = createElement("tbody", "");
         for (const value of Array.from(candidates).sort((a, b) => a.localeCompare(b))) {
-          const checkbox = createCheckbox(hiddenClasses.has(value), value);
-          checkbox.row.classList.add("config-promoted-item");
-          checkbox.input.addEventListener("change", () => {
-            if (checkbox.input.checked) {
-              hiddenClasses.add(value);
-            } else {
-              hiddenClasses.delete(value);
+          const line = createElement("tr", "");
+          const checkbox = createElement<HTMLInputElement>("input", "");
+          checkbox.type = "checkbox";
+          checkbox.checked = !hiddenClasses.has(value);
+          const checkCell = createElement("td", "config-table-check");
+          checkCell.appendChild(checkbox);
+          line.appendChild(checkCell);
+          line.appendChild(createElement("td", "", value));
+          line.classList.toggle("selected", checkbox.checked);
+
+          // the whole line toggles the checkbox
+          line.addEventListener("click", (event) => {
+            if (event.target !== checkbox) {
+              checkbox.checked = !checkbox.checked;
+              checkbox.dispatchEvent(new Event("change", { bubbles: true }));
             }
           });
-          hiddenList.appendChild(checkbox.row);
+          checkbox.addEventListener("change", () => {
+            if (checkbox.checked) {
+              hiddenClasses.delete(value);
+            } else {
+              hiddenClasses.add(value);
+            }
+            line.classList.toggle("selected", checkbox.checked);
+          });
+
+          tableBody.appendChild(line);
         }
+        table.appendChild(tableBody);
+        shownTypesTable.appendChild(table);
       };
 
       useTab("General");
@@ -1149,24 +1173,24 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       renderAppearance();
 
       useTab("Misc");
-      rows.push(createElement("div", "config-section-title editor-row-wide", "Hidden work item types"));
+      rows.push(createElement("div", "config-section-title editor-row-wide", "Shown work item types"));
       rows.push(createElement(
         "span", "config-hint editor-row-wide",
-        "Ticked work item types are never shown on this board (mandatory default filter)."
+        "Only ticked work item types are shown on this board. Newly discovered types are shown by default."
       ));
-      rows.push(hiddenList);
-      const hiddenActions = createElement("div", "config-inline editor-row-wide");
-      hiddenActions.appendChild(hiddenInput);
-      hiddenActions.appendChild(createButton("Hide type", "button button-secondary", () => {
-        const value = hiddenInput.value.trim();
+      rows.push(shownTypesTable);
+      const addTypeActions = createElement("div", "config-inline editor-row-wide");
+      addTypeActions.appendChild(addTypeInput);
+      addTypeActions.appendChild(createButton("Add type", "button button-secondary", () => {
+        const value = addTypeInput.value.trim();
         if (value.length > 0) {
-          hiddenClasses.add(value);
-          hiddenInput.value = "";
-          renderHiddenClasses();
+          addedClasses.add(value);
+          addTypeInput.value = "";
+          renderShownTypes();
         }
       }));
-      rows.push(hiddenActions);
-      renderHiddenClasses();
+      rows.push(addTypeActions);
+      renderShownTypes();
 
       // board properties: tag semantics
       const tagSemantics: BoardTagSemantic[] = (configuration.tagSemantics || []).map((entry) => ({

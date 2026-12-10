@@ -173,6 +173,77 @@ namespace Collaboration.WorkTracking.Boards {
       Assert.IsTrue(RoutingTableValidator.Validate(definition, new string[] { "gh", "ado" }).IsValid);
     }
 
+    /// <summary>
+    /// Creates a source repository containing the given cards of the given origin (untagged, class 'Generic.WorkItem').
+    /// </summary>
+    private static InMemoryWorkItemRepository CreateSource(string origin, string[] ids) {
+
+      InMemoryWorkItemRepository source = new InMemoryWorkItemRepository();
+
+      foreach (string id in ids) {
+        WorkItem card = CreateCard(id, new string[0]);
+        card.Origin = origin;
+        source.AddOrUpdateEntity(card);
+      }
+
+      return source;
+    }
+
+    /// <summary>
+    /// Verifies that the default routing table of a multi-source board (one row per source keyed by the source
+    /// board id, without binding filter - as created by the configuration dialog) routes ALL cards of ALL sources
+    /// through to the board.
+    /// </summary>
+    [TestMethod]
+    public void GetEntities_DefaultPassThroughRows_RouteAllCardsOfAllSources() {
+
+      BoardMetadataStore store = new BoardMetadataStore(new InMemoryBoardMetadataStorage());
+      RoutingFieldDefinition definition = RoutingFieldDefinition.CreateFromSources(new string[] { "files-a", "files-b" });
+      RoutingSource[] sources = new RoutingSource[] {
+        new RoutingSource("files-a", CreateSource("file:A", new string[] { "1", "2" })),
+        new RoutingSource("files-b", CreateSource("file:B", new string[] { "1", "2", "3" }))
+      };
+
+      RoutingWorkItemRepository repository = new RoutingWorkItemRepository("board", definition, store, sources);
+
+      WorkItem[] items = repository.GetEntities(ExpressionTree.Empty(), new string[0], 100, 0);
+
+      Assert.AreEqual(5, items.Length);
+      Assert.AreEqual(2, items.Count((item) => Convert.ToString(item[RoutingFieldDefinition.DefaultFieldName]) == "files-a"));
+      Assert.AreEqual(3, items.Count((item) => Convert.ToString(item[RoutingFieldDefinition.DefaultFieldName]) == "files-b"));
+    }
+
+    /// <summary>
+    /// Verifies that the default routing table is valid for the selected sources and covers every one of them,
+    /// so the composite board queries all selected sources.
+    /// </summary>
+    [TestMethod]
+    public void CreateFromSources_DefaultRows_CoverAllSourcesWithoutBinding() {
+
+      string[] sourceBoardIds = new string[] { "files-a", "files-b", "ado-c" };
+
+      RoutingFieldDefinition definition = RoutingFieldDefinition.CreateFromSources(sourceBoardIds);
+
+      CollectionAssert.AreEqual(sourceBoardIds, definition.GetSourceBoardIds());
+      Assert.IsTrue(definition.Rows.All((row) => row.BindingFilter.Length == 0));
+      Assert.IsFalse(definition.WildcardRow.IsEnabled);
+      Assert.IsTrue(RoutingTableValidator.Validate(definition, sourceBoardIds).IsValid);
+    }
+
+    /// <summary>
+    /// Verifies that a source which is selected for the board but missing within the routing table is reported
+    /// (otherwise its cards would silently not be shown).
+    /// </summary>
+    [TestMethod]
+    public void RoutingTableValidator_SelectedSourceWithoutRow_IsInvalid() {
+
+      RoutingFieldDefinition definition = RoutingFieldDefinition.CreateFromSources(new string[] { "files-a" });
+
+      RoutingTableValidationResult result = RoutingTableValidator.Validate(definition, new string[] { "files-a", "files-b" });
+
+      Assert.IsFalse(result.IsValid);
+    }
+
   }
 
 }

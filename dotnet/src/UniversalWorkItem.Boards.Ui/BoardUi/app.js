@@ -259,8 +259,8 @@
 	}
 	var DimensionLabels = {
 		none: "(none)",
-		status: "Status",
-		statusCategory: "Status category",
+		status: "State (incl. sub-states)",
+		statusCategory: "State",
 		workItemType: "Work item type",
 		areaRoot: "Area root (source)",
 		area: "Area (tree)",
@@ -269,8 +269,8 @@
 	};
 	/** The first column level always needs a dimension ('none' is not offered). */
 	var ColumnDimensionLabels = {
-		status: "Status",
-		statusCategory: "Status category",
+		status: "State (incl. sub-states)",
+		statusCategory: "State",
 		workItemType: "Work item type",
 		areaRoot: "Area root (source)",
 		area: "Area (tree)",
@@ -2936,7 +2936,7 @@
 	/**
 	* Opens the connector configuration (list of connector boards + editor).
 	* 'selectBoardId' preselects a board (e.g. to edit its board properties), 'knownWorkItemClasses' are offered
-	* as checkboxes for the hidden work item types.
+	* as checkboxes for the shown work item types.
 	* Resolves the id of the last saved board (null, if nothing was changed).
 	*/
 	function openConfigurationDialog(selectBoardId = null, knownWorkItemClasses = []) {
@@ -3146,12 +3146,11 @@
 					table.appendChild(tableBody);
 					sourceTable.appendChild(table);
 				};
-				let routingActive = false;
-				let routingFieldName = "";
+				let routingActive = info.type === "Composite";
+				let routingFieldName = "BoardColumn";
 				let routingVersion = 1;
 				if (configuration.routingDefinition) {
-					routingActive = true;
-					routingFieldName = configuration.routingDefinition.fieldName || "";
+					routingFieldName = configuration.routingDefinition.fieldName || "BoardColumn";
 					routingVersion = configuration.routingDefinition.configurationVersion || 1;
 				}
 				const sourceRoutings = createSourceRoutings(configuration.routingDefinition || null);
@@ -3171,7 +3170,6 @@
 					});
 					return entry;
 				};
-				const routingEnabled = createCheckbox(routingActive, "use a routing table (routing keys become the values of a virtual board field, e.g. columns)");
 				const routingContainer = createElement$1("div", "config-routing editor-row-wide");
 				const routingValidationBox = createElement$1("div", "config-routing-validation");
 				const routingCards = createElement$1("div", "config-routing-cards");
@@ -3347,15 +3345,6 @@
 						runRoutingValidation();
 					}, 2e3);
 				};
-				routingEnabled.input.addEventListener("change", () => {
-					routingActive = routingEnabled.input.checked;
-					if (routingActive && routingFieldName.length === 0) {
-						routingFieldName = "BoardColumn";
-						fieldNameInput.value = routingFieldName;
-					}
-					renderRouting();
-					scheduleRoutingValidation();
-				});
 				defaultSourceSelect.addEventListener("change", () => {
 					renderRouting();
 				});
@@ -3402,7 +3391,6 @@
 						rows.push(crossMoves.row);
 						rows.push(createElement$1("div", "config-section-title editor-row-wide", "Routing table"));
 						rows.push(createElement$1("span", "config-hint editor-row-wide", "Every selected source board has its own card with at least one key mapping: the routing key (the value of the routing field on this board) and an optional binding filter (e.g. TAG=customer-a); new cards and moves write the binding values into the source. The display override (e.g. TAG-=customer-a) applies to all cards of the source board. The magic routing key '*' catches all other cards of its source board and may only be used once in the whole table (binding filter TAG=Concern:* keeps the key in the source, without filter the key is kept on the board)."));
-						rows.push(routingEnabled.row);
 						rows.push(routingContainer);
 						break;
 					default:
@@ -3532,26 +3520,51 @@
 				rows.push(promotedActions);
 				renderPromotedSummary();
 				const hiddenClasses = new Set(configuration.hiddenWorkItemClasses || []);
-				const hiddenList = createElement$1("div", "config-promoted-list editor-row-wide");
-				const hiddenInput = createTextInput("");
-				hiddenInput.placeholder = "e.g. AzureDevOps.Epic";
-				const renderHiddenClasses = () => {
-					hiddenList.replaceChildren();
+				const addedClasses = /* @__PURE__ */ new Set();
+				const shownTypesTable = createElement$1("div", "config-source-table editor-row-wide");
+				const addTypeInput = createTextInput("");
+				addTypeInput.placeholder = "e.g. AzureDevOps.Epic";
+				const renderShownTypes = () => {
+					shownTypesTable.replaceChildren();
 					const candidates = new Set(knownWorkItemClasses);
 					for (const value of hiddenClasses) candidates.add(value);
+					for (const value of addedClasses) candidates.add(value);
 					if (candidates.size === 0) {
-						hiddenList.appendChild(createElement$1("span", "config-hint", "No work item types known yet - add them by name."));
+						shownTypesTable.appendChild(createElement$1("span", "config-hint", "No work item types known yet - all types are shown (add a type by name to hide it)."));
 						return;
 					}
+					const table = createElement$1("table", "config-table");
+					const head = createElement$1("thead", "");
+					const headRow = createElement$1("tr", "");
+					for (const caption of ["", "Work item type"]) headRow.appendChild(createElement$1("th", "", caption));
+					head.appendChild(headRow);
+					table.appendChild(head);
+					const tableBody = createElement$1("tbody", "");
 					for (const value of Array.from(candidates).sort((a, b) => a.localeCompare(b))) {
-						const checkbox = createCheckbox(hiddenClasses.has(value), value);
-						checkbox.row.classList.add("config-promoted-item");
-						checkbox.input.addEventListener("change", () => {
-							if (checkbox.input.checked) hiddenClasses.add(value);
-							else hiddenClasses.delete(value);
+						const line = createElement$1("tr", "");
+						const checkbox = createElement$1("input", "");
+						checkbox.type = "checkbox";
+						checkbox.checked = !hiddenClasses.has(value);
+						const checkCell = createElement$1("td", "config-table-check");
+						checkCell.appendChild(checkbox);
+						line.appendChild(checkCell);
+						line.appendChild(createElement$1("td", "", value));
+						line.classList.toggle("selected", checkbox.checked);
+						line.addEventListener("click", (event) => {
+							if (event.target !== checkbox) {
+								checkbox.checked = !checkbox.checked;
+								checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+							}
 						});
-						hiddenList.appendChild(checkbox.row);
+						checkbox.addEventListener("change", () => {
+							if (checkbox.checked) hiddenClasses.delete(value);
+							else hiddenClasses.add(value);
+							line.classList.toggle("selected", checkbox.checked);
+						});
+						tableBody.appendChild(line);
 					}
+					table.appendChild(tableBody);
+					shownTypesTable.appendChild(table);
 				};
 				useTab("General");
 				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Appearance"));
@@ -3600,21 +3613,21 @@
 				rows.push(appearance);
 				renderAppearance();
 				useTab("Misc");
-				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Hidden work item types"));
-				rows.push(createElement$1("span", "config-hint editor-row-wide", "Ticked work item types are never shown on this board (mandatory default filter)."));
-				rows.push(hiddenList);
-				const hiddenActions = createElement$1("div", "config-inline editor-row-wide");
-				hiddenActions.appendChild(hiddenInput);
-				hiddenActions.appendChild(createButton$1("Hide type", "button button-secondary", () => {
-					const value = hiddenInput.value.trim();
+				rows.push(createElement$1("div", "config-section-title editor-row-wide", "Shown work item types"));
+				rows.push(createElement$1("span", "config-hint editor-row-wide", "Only ticked work item types are shown on this board. Newly discovered types are shown by default."));
+				rows.push(shownTypesTable);
+				const addTypeActions = createElement$1("div", "config-inline editor-row-wide");
+				addTypeActions.appendChild(addTypeInput);
+				addTypeActions.appendChild(createButton$1("Add type", "button button-secondary", () => {
+					const value = addTypeInput.value.trim();
 					if (value.length > 0) {
-						hiddenClasses.add(value);
-						hiddenInput.value = "";
-						renderHiddenClasses();
+						addedClasses.add(value);
+						addTypeInput.value = "";
+						renderShownTypes();
 					}
 				}));
-				rows.push(hiddenActions);
-				renderHiddenClasses();
+				rows.push(addTypeActions);
+				renderShownTypes();
 				const tagSemantics = (configuration.tagSemantics || []).map((entry) => ({
 					tag: entry.tag,
 					semantic: entry.semantic,
