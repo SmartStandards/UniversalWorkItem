@@ -417,6 +417,10 @@ class BoardApp {
   private filteredBoardId = "";
   private catalogBoardId = "";
   private loadSequence = 0;
+  /** The board whose cards are currently held in 'cards' (empty while none is loaded). */
+  private loadedBoardId = "";
+  /** While not "none", the board area shows the loading ring instead of cards ("failed": red, stopped). */
+  private boardLoadState: "none" | "loading" | "failed" = "none";
   /** Serializes inline updates (title / tags), so quick consecutive toggles do not overtake each other. */
   private pendingUpdate: Promise<void> = Promise.resolve();
 
@@ -458,6 +462,7 @@ class BoardApp {
     this.reloadButton.appendChild(createIconSvg(ChromeIcons.reload));
     this.statusElement.className = "status";
     this.boardElement.className = "board";
+    this.setBoardLoadState("loading");
 
     // the board picker is only visible on small screens (fixed footer, the list opens upwards);
     // the (invisible) select keeps the selected board, wider screens use the board rail
@@ -738,6 +743,9 @@ class BoardApp {
       this.renderBoardRail();
       await this.loadCards();
     } catch (error) {
+      this.cards = [];
+      this.loadedBoardId = "";
+      this.setBoardLoadState("failed");
       this.reportError(error);
     }
   }
@@ -745,6 +753,13 @@ class BoardApp {
   private async loadCards(refreshCatalog: boolean = false): Promise<void> {
     const boardId = this.currentBoardId;
     const sequence = ++this.loadSequence;
+
+    // switching to another board: the cards of the previous board must never remain visible
+    if (boardId !== this.loadedBoardId) {
+      this.cards = [];
+      this.loadedBoardId = "";
+      this.setBoardLoadState("loading");
+    }
 
     if (boardId && this.catalogBoardId !== boardId) {
       await this.loadCatalog(boardId, refreshCatalog);
@@ -757,6 +772,7 @@ class BoardApp {
 
     if (!boardId) {
       this.cards = [];
+      this.boardLoadState = "none";
       this.render();
       this.setStatus("No board available.");
       return;
@@ -772,6 +788,8 @@ class BoardApp {
         return; // a newer load was started meanwhile
       }
       this.cards = cards;
+      this.loadedBoardId = boardId;
+      this.boardLoadState = "none";
       this.render();
       let statusText = cards.length + " cards";
       if (cards.length >= view.cardLimit) {
@@ -783,9 +801,32 @@ class BoardApp {
       this.setStatus(statusText);
     } catch (error) {
       if (sequence === this.loadSequence) {
+        if (this.loadedBoardId !== boardId) {
+          this.setBoardLoadState("failed");
+        }
         this.reportError(error);
       }
     }
+  }
+
+  /**
+   * Shows the loading ring (spinning grey while loading, red and stopped after a failure) instead of the cards.
+   */
+  private setBoardLoadState(state: "loading" | "failed"): void {
+    this.boardLoadState = state;
+
+    const ring = document.createElement("div");
+    ring.className = "board-loading-ring";
+    if (state === "failed") {
+      ring.classList.add("failed");
+    }
+
+    const overlay = document.createElement("div");
+    overlay.className = "board-loading";
+    overlay.appendChild(ring);
+
+    this.boardElement.classList.remove("mobile");
+    this.boardElement.replaceChildren(overlay);
   }
 
   /**
@@ -872,6 +913,12 @@ class BoardApp {
     this.newCardButton.disabled = isReadOnly;
     this.updateHiddenColumnsSwitch();
     this.filterBar.setQuickTags(this.getKnownValues("Tags"));
+
+    if (this.boardLoadState !== "none") {
+      // the board is (re)loading or failed - keep the loading ring instead of rendering any cards
+      this.setBoardLoadState(this.boardLoadState);
+      return;
+    }
 
     if (this.mobileQuery.matches) {
       // mouse: drag and drop within the column and (via the column tabs / the screen edges) into other columns;

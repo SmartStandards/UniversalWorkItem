@@ -5479,6 +5479,8 @@
 			this.filteredBoardId = "";
 			this.catalogBoardId = "";
 			this.loadSequence = 0;
+			this.loadedBoardId = "";
+			this.boardLoadState = "none";
 			this.pendingUpdate = Promise.resolve();
 			this.boardSelector = document.createElement("select");
 			this.readOnlyBadge = document.createElement("span");
@@ -5514,6 +5516,7 @@
 			this.reloadButton.appendChild(createIconSvg(ChromeIcons.reload));
 			this.statusElement.className = "status";
 			this.boardElement.className = "board";
+			this.setBoardLoadState("loading");
 			this.boardSelector.hidden = true;
 			this.mobileBoardButton.type = "button";
 			this.mobileBoardButton.className = "mobile-board-button";
@@ -5757,12 +5760,20 @@
 				this.renderBoardRail();
 				await this.loadCards();
 			} catch (error) {
+				this.cards = [];
+				this.loadedBoardId = "";
+				this.setBoardLoadState("failed");
 				this.reportError(error);
 			}
 		}
 		async loadCards(refreshCatalog = false) {
 			const boardId = this.currentBoardId;
 			const sequence = ++this.loadSequence;
+			if (boardId !== this.loadedBoardId) {
+				this.cards = [];
+				this.loadedBoardId = "";
+				this.setBoardLoadState("loading");
+			}
 			if (boardId && this.catalogBoardId !== boardId) {
 				await this.loadCatalog(boardId, refreshCatalog);
 				if (sequence !== this.loadSequence) return;
@@ -5770,6 +5781,7 @@
 			this.syncViewControls();
 			if (!boardId) {
 				this.cards = [];
+				this.boardLoadState = "none";
 				this.render();
 				this.setStatus("No board available.");
 				return;
@@ -5782,14 +5794,33 @@
 				const cards = await getCards(boardId, filter, view.cardLimit, view.newestFirst);
 				if (sequence !== this.loadSequence) return;
 				this.cards = cards;
+				this.loadedBoardId = boardId;
+				this.boardLoadState = "none";
 				this.render();
 				let statusText = cards.length + " cards";
 				if (cards.length >= view.cardLimit) statusText += view.newestFirst ? " (limit reached - newest shown)" : " (limit reached - oldest shown)";
 				if (filter !== null) statusText += " (filtered)";
 				this.setStatus(statusText);
 			} catch (error) {
-				if (sequence === this.loadSequence) this.reportError(error);
+				if (sequence === this.loadSequence) {
+					if (this.loadedBoardId !== boardId) this.setBoardLoadState("failed");
+					this.reportError(error);
+				}
 			}
+		}
+		/**
+		* Shows the loading ring (spinning grey while loading, red and stopped after a failure) instead of the cards.
+		*/
+		setBoardLoadState(state) {
+			this.boardLoadState = state;
+			const ring = document.createElement("div");
+			ring.className = "board-loading-ring";
+			if (state === "failed") ring.classList.add("failed");
+			const overlay = document.createElement("div");
+			overlay.className = "board-loading";
+			overlay.appendChild(ring);
+			this.boardElement.classList.remove("mobile");
+			this.boardElement.replaceChildren(overlay);
 		}
 		/**
 		* Loads the catalogs (known areas / persons / tags / types) and the color rules of the board.
@@ -5855,6 +5886,10 @@
 			this.newCardButton.disabled = isReadOnly;
 			this.updateHiddenColumnsSwitch();
 			this.filterBar.setQuickTags(this.getKnownValues("Tags"));
+			if (this.boardLoadState !== "none") {
+				this.setBoardLoadState(this.boardLoadState);
+				return;
+			}
 			if (this.mobileQuery.matches) {
 				this.boardElement.classList.add("mobile");
 				renderMobileBoard(this.boardElement, this.cards, this.currentView, {

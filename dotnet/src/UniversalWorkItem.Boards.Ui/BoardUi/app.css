@@ -284,6 +284,36 @@ button {
 	padding: 0 10px 10px 10px;
 }
 
+/* loading indicator shown instead of the cards while a board is (re)loaded - red and stopped on failure */
+.board-loading {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	min-height: 200px;
+}
+
+.board-loading-ring {
+	width: 96px;
+	height: 96px;
+	box-sizing: border-box;
+	border-radius: 50%;
+	border: 12px solid #e5e7eb;
+	border-top-color: #9ca3af;
+	animation: board-loading-spin 0.9s linear infinite;
+}
+
+.board-loading-ring.failed {
+	border-color: #dc2626;
+	animation: none;
+}
+
+@keyframes board-loading-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
 .cell.filler {
 	min-height: 0;
 	padding: 0;
