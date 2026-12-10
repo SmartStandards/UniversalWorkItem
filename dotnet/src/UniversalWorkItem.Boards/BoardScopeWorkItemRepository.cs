@@ -145,6 +145,50 @@ namespace Collaboration.WorkTracking.Boards {
       );
     }
 
+    /// <summary>
+    /// True, if the card with the given key exists within the provider, but is of a hidden work item type.
+    /// </summary>
+    private bool IsHiddenKey(WorkItemIdentity key) {
+
+      if (_HiddenWorkItemClasses.Length == 0 || key == null) {
+        return false;
+      }
+
+      return this.IsHidden(this.LoadProviderEntity(key));
+    }
+
+    /// <summary>
+    /// Removes the keys of cards with hidden work item types (cards of hidden types are not available via this
+    /// board at all - neither by query nor by key).
+    /// </summary>
+    private WorkItemIdentity[] GetVisibleKeys(WorkItemIdentity[] keys) {
+
+      if (keys == null) {
+        return new WorkItemIdentity[0];
+      }
+
+      if (_HiddenWorkItemClasses.Length == 0 || keys.Length == 0) {
+        return keys;
+      }
+
+      WorkItem[] loaded = _Inner.GetEntitiesByKey(keys.Select((key) => CopyKey(key)).ToArray());
+
+      if (loaded == null) {
+        return new WorkItemIdentity[0];
+      }
+
+      return keys.Where((key) => {
+
+        WorkItem match = loaded.FirstOrDefault(
+          (candidate) => candidate != null &&
+            string.Equals(candidate.Origin, key.Origin, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(candidate.OriginRelatedId, key.OriginRelatedId, StringComparison.OrdinalIgnoreCase)
+        );
+
+        return match != null && !this.IsHidden(match);
+      }).ToArray();
+    }
+
     #endregion
 
     #region " Tag Semantics (read) "
@@ -741,8 +785,8 @@ namespace Collaboration.WorkTracking.Boards {
 
     public WorkItem[] GetEntitiesByKey(WorkItemIdentity[] keysToLoad) {
 
-      // direct access by key is not restricted by the hidden types (e.g. links to hidden parents stay resolvable)
-      return _Inner.GetEntitiesByKey(keysToLoad).Select((entity) => this.ToBoardEntity(entity)).ToArray();
+      // cards of hidden types are not available via this board - also not by key (e.g. via UJMW from outside)
+      return this.ToVisibleBoardEntities(_Inner.GetEntitiesByKey(keysToLoad));
 
     }
 
@@ -766,7 +810,13 @@ namespace Collaboration.WorkTracking.Boards {
 
     public Dictionary<string, object>[] GetEntityFieldsByKey(WorkItemIdentity[] keysToLoad, string[] includedFieldNames) {
 
-      return _Inner.GetEntityFieldsByKey(keysToLoad, includedFieldNames).Select(
+      WorkItemIdentity[] visibleKeys = this.GetVisibleKeys(keysToLoad);
+
+      if (visibleKeys.Length == 0) {
+        return new Dictionary<string, object>[0];
+      }
+
+      return _Inner.GetEntityFieldsByKey(visibleKeys, includedFieldNames).Select(
         (fields) => this.ToBoardFields(fields, includedFieldNames)
       ).ToArray();
     }
@@ -791,14 +841,22 @@ namespace Collaboration.WorkTracking.Boards {
 
     public EntityRef<WorkItemIdentity>[] GetEntityRefsByKey(WorkItemIdentity[] keysToLoad) {
 
-      return _Inner.GetEntityRefsByKey(keysToLoad);
+      WorkItemIdentity[] visibleKeys = this.GetVisibleKeys(keysToLoad);
 
+      if (visibleKeys.Length == 0) {
+        return new EntityRef<WorkItemIdentity>[0];
+      }
+
+      return _Inner.GetEntityRefsByKey(visibleKeys);
     }
 
     public bool ContainsKey(WorkItemIdentity key) {
 
-      return _Inner.ContainsKey(key);
+      if (_HiddenWorkItemClasses.Length == 0) {
+        return _Inner.ContainsKey(key);
+      }
 
+      return this.GetVisibleKeys(new WorkItemIdentity[] { key }).Length > 0;
     }
 
     public int Count(ExpressionTree filter) {
@@ -835,6 +893,14 @@ namespace Collaboration.WorkTracking.Boards {
 
       WorkItem current = this.LoadProviderEntity(entity);
 
+      if (this.IsHidden(current)) {
+        throw new InvalidOperationException("Cards of the type '" + current.Class + "' are hidden on this board.");
+      }
+
+      if (this.IsHidden(entity)) {
+        throw new InvalidOperationException("Cards of the type '" + entity.Class + "' are hidden on this board.");
+      }
+
       return this.ToBoardEntity(_Inner.AddOrUpdateEntity(this.ToProviderEntity(entity, current)));
     }
 
@@ -842,6 +908,10 @@ namespace Collaboration.WorkTracking.Boards {
 
       if (entity == null) {
         throw new ArgumentNullException(nameof(entity));
+      }
+
+      if (this.IsHidden(entity)) {
+        return null;
       }
 
       return _Inner.TryAddEntity(this.ToProviderEntity(entity, null));
@@ -855,6 +925,14 @@ namespace Collaboration.WorkTracking.Boards {
 
       WorkItem current = this.LoadProviderEntity(entity);
 
+      if (this.IsHidden(current)) {
+        return null;
+      }
+
+      if (this.IsHidden(entity)) {
+        return null;
+      }
+
       return this.ToBoardEntity(_Inner.TryUpdateEntity(this.ToProviderEntity(entity, current)));
     }
 
@@ -862,6 +940,10 @@ namespace Collaboration.WorkTracking.Boards {
 
       if (fields == null) {
         throw new ArgumentNullException(nameof(fields));
+      }
+
+      if (this.IsHiddenKey(GetKeyFromFields(fields))) {
+        return null;
       }
 
       if (!this.AffectsTagSemantics(fields)) {
@@ -875,6 +957,12 @@ namespace Collaboration.WorkTracking.Boards {
 
       if (fields == null) {
         throw new ArgumentNullException(nameof(fields));
+      }
+
+      WorkItemIdentity fieldsKey = GetKeyFromFields(fields);
+
+      if (this.IsHiddenKey(fieldsKey)) {
+        throw new InvalidOperationException("The card '" + fieldsKey.OriginRelatedId + "' is of a type which is hidden on this board.");
       }
 
       if (!this.AffectsTagSemantics(fields)) {
@@ -912,6 +1000,12 @@ namespace Collaboration.WorkTracking.Boards {
 
     public WorkItemIdentity[] MassupdateByKeys(WorkItemIdentity[] keysToUpdate, Dictionary<string, object> fields) {
 
+      keysToUpdate = this.GetVisibleKeys(keysToUpdate);
+
+      if (keysToUpdate.Length == 0) {
+        return new WorkItemIdentity[0];
+      }
+
       if (!this.AffectsTagSemantics(fields)) {
         return _Inner.MassupdateByKeys(keysToUpdate, fields);
       }
@@ -936,14 +1030,22 @@ namespace Collaboration.WorkTracking.Boards {
 
     public WorkItemIdentity[] TryDeleteEntities(WorkItemIdentity[] keysToDelete) {
 
-      return _Inner.TryDeleteEntities(keysToDelete);
+      WorkItemIdentity[] visibleKeys = this.GetVisibleKeys(keysToDelete);
 
+      if (visibleKeys.Length == 0) {
+        return new WorkItemIdentity[0];
+      }
+
+      return _Inner.TryDeleteEntities(visibleKeys);
     }
 
     public bool TryUpdateKey(WorkItemIdentity currentKey, WorkItemIdentity newKey) {
 
-      return _Inner.TryUpdateKey(currentKey, newKey);
+      if (this.IsHiddenKey(currentKey)) {
+        return false;
+      }
 
+      return _Inner.TryUpdateKey(currentKey, newKey);
     }
 
     #endregion

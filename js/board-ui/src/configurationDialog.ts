@@ -12,6 +12,7 @@ import {
   getConnectorConfigurations,
   getFieldDefinitions,
   getTeams,
+  getWorkItemClasses,
   saveConnectorConfiguration,
   testConnectorConfiguration,
   validateRoutingDefinition
@@ -77,6 +78,7 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     promotedFieldNames: [],
     teamName: "",
     hiddenWorkItemClasses: [],
+    knownWorkItemClasses: [],
     tagSemantics: [],
     iconName: "",
     color: "",
@@ -219,11 +221,12 @@ function describeSource(configuration: ConnectorConfiguration): string {
 
 /**
  * Opens the connector configuration (list of connector boards + editor).
- * 'selectBoardId' preselects a board (e.g. to edit its board properties), 'knownWorkItemClasses' are offered
- * as checkboxes for the shown work item types.
+ * 'selectBoardId' preselects a board (e.g. to edit its board properties).
+ * The offered work item types are stable per board (persisted known types of the board; multi-source boards: the
+ * union of the available types of the selected source boards).
  * Resolves the id of the last saved board (null, if nothing was changed).
  */
-export function openConfigurationDialog(selectBoardId: string | null = null, knownWorkItemClasses: string[] = []): Promise<string | null> {
+export function openConfigurationDialog(selectBoardId: string | null = null): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
     let changedBoardId: string | null = null;
     let changed = false;
@@ -480,6 +483,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
             renderDefaultSourceOptions(defaultSourceSelect.value);
             renderRouting();
             scheduleRoutingValidation();
+            refreshWorkItemClasses();
           });
 
           tableBody.appendChild(line);
@@ -1063,9 +1067,32 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
       const addTypeInput = createTextInput("");
       addTypeInput.placeholder = "e.g. AzureDevOps.Epic";
 
+      // the available types are stable per board: single-source boards use their persisted known types, multi-source
+      // boards the union of the selected sources without the types hidden there (those cards are not available at all)
+      const getInitialWorkItemClasses = (): string[] => {
+        if (configuration.connectorType !== "Composite") {
+          return (configuration.knownWorkItemClasses || []).slice();
+        }
+        const union = new Set<string>();
+        for (const sourceBoardId of selectedSources) {
+          const source = allConfigurations.find((candidate) => candidate.boardId === sourceBoardId);
+          if (source === undefined) {
+            continue;
+          }
+          const sourceHidden = new Set<string>((source.hiddenWorkItemClasses || []).map((value) => value.toLowerCase()));
+          for (const value of source.knownWorkItemClasses || []) {
+            if (!sourceHidden.has(value.toLowerCase())) {
+              union.add(value);
+            }
+          }
+        }
+        return Array.from(union);
+      };
+      let availableClasses: string[] = getInitialWorkItemClasses();
+
       const renderShownTypes = (): void => {
         shownTypesTable.replaceChildren();
-        const candidates = new Set<string>(knownWorkItemClasses);
+        const candidates = new Set<string>(availableClasses);
         for (const value of hiddenClasses) {
           candidates.add(value);
         }
@@ -1276,6 +1303,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
         promotedFieldNames: Array.from(promotedOriginalNames.values()),
         teamName: info.type === "AzureDevOps" ? teamSelect.value : "",
         hiddenWorkItemClasses: Array.from(hiddenClasses),
+        knownWorkItemClasses: info.type === "Composite" ? [] : availableClasses.slice(),
         iconName: selectedIcon,
         color: selectedColor,
         sourceBoardIds: selectedSources.slice(),
@@ -1287,6 +1315,36 @@ export function openConfigurationDialog(selectBoardId: string | null = null, kno
           .filter((entry) => entry.tag.trim().length > 0)
           .map((entry) => ({ tag: entry.tag.trim(), semantic: entry.semantic, value: entry.value.trim() }))
       });
+
+      // completes the available types from the server (discovery of the connected system / the selected sources);
+      // a request number discards outdated results, failures (e.g. incomplete settings) keep the current list
+      let workItemClassesRequest = 0;
+      const refreshWorkItemClasses = (): void => {
+        workItemClassesRequest++;
+        const request = workItemClassesRequest;
+        availableClasses = getInitialWorkItemClasses();
+        renderShownTypes();
+        if (info.type === "Composite" && selectedSources.length === 0) {
+          return;
+        }
+        if (info.type !== "Composite" && isNew) {
+          return;
+        }
+        getWorkItemClasses(collect()).then((classes) => {
+          if (request !== workItemClassesRequest) {
+            return;
+          }
+          const merged = new Set<string>(availableClasses);
+          for (const value of classes) {
+            merged.add(value);
+          }
+          availableClasses = Array.from(merged);
+          renderShownTypes();
+        }).catch(() => {
+          // the persisted list stays in use
+        });
+      };
+      refreshWorkItemClasses();
 
       const validate = (): boolean => {
         for (const input of requiredInputs) {

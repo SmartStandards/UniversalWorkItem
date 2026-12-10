@@ -555,8 +555,7 @@ class BoardApp {
     this.settingsButton.setAttribute("aria-label", "Settings");
     this.settingsButton.appendChild(createIconSvg(ChromeIcons.gear));
     this.settingsButton.addEventListener("click", async () => {
-      const knownClasses = Array.from(new Set<string>(this.cards.map((card) => card.class || "").filter((value) => value.length > 0)));
-      const savedBoardId = await openConfigurationDialog(this.currentBoardId || null, knownClasses);
+      const savedBoardId = await openConfigurationDialog(this.currentBoardId || null);
       if (savedBoardId !== null) {
         this.catalogBoardId = "";
         await this.loadBoards(savedBoardId);

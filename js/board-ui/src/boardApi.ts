@@ -43,6 +43,8 @@ export interface ConnectorConfiguration {
   teamName: string;
   /** Work item classes (e.g. 'AzureDevOps.Epic') which are never shown on this board. */
   hiddenWorkItemClasses: string[] | null;
+  /** The ever discovered work item classes of a single-source board (stable type selection; empty for multi-source boards). */
+  knownWorkItemClasses: string[] | null;
   /** The meaning of tags on this board (tags without entry are plain tags). */
   tagSemantics: BoardTagSemantic[] | null;
   /** The icon of the board within the board navigation (empty = default icon). */
@@ -115,6 +117,15 @@ export interface BoardTagSemantic {
 export async function getTeams(configuration: ConnectorConfiguration): Promise<string[]> {
   const teams = await invokeUjmw<string[] | null>(configurationServiceUrl, "GetTeams", { configuration: configuration });
   return teams || [];
+}
+
+/**
+ * The available work item classes of the given (unsaved) settings - stable per board; multi-source boards: the union
+ * of the selected source boards without the classes hidden there.
+ */
+export async function getWorkItemClasses(configuration: ConnectorConfiguration): Promise<string[]> {
+  const classes = await invokeUjmw<string[] | null>(configurationServiceUrl, "GetWorkItemClasses", { configuration: configuration });
+  return classes || [];
 }
 
 export async function getConnectorConfigurations(): Promise<ConnectorConfiguration[]> {

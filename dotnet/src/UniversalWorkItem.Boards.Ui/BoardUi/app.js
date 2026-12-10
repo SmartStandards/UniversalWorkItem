@@ -60,6 +60,13 @@
 	async function getTeams(configuration) {
 		return await invokeUjmw(configurationServiceUrl, "GetTeams", { configuration }) || [];
 	}
+	/**
+	* The available work item classes of the given (unsaved) settings - stable per board; multi-source boards: the union
+	* of the selected source boards without the classes hidden there.
+	*/
+	async function getWorkItemClasses(configuration) {
+		return await invokeUjmw(configurationServiceUrl, "GetWorkItemClasses", { configuration }) || [];
+	}
 	async function getConnectorConfigurations() {
 		return await invokeUjmw(configurationServiceUrl, "GetConnectorConfigurations", {}) || [];
 	}
@@ -2826,6 +2833,7 @@
 			promotedFieldNames: [],
 			teamName: "",
 			hiddenWorkItemClasses: [],
+			knownWorkItemClasses: [],
 			tagSemantics: [],
 			iconName: "",
 			color: "",
@@ -2935,11 +2943,12 @@
 	}
 	/**
 	* Opens the connector configuration (list of connector boards + editor).
-	* 'selectBoardId' preselects a board (e.g. to edit its board properties), 'knownWorkItemClasses' are offered
-	* as checkboxes for the shown work item types.
+	* 'selectBoardId' preselects a board (e.g. to edit its board properties).
+	* The offered work item types are stable per board (persisted known types of the board; multi-source boards: the
+	* union of the available types of the selected source boards).
 	* Resolves the id of the last saved board (null, if nothing was changed).
 	*/
-	function openConfigurationDialog(selectBoardId = null, knownWorkItemClasses = []) {
+	function openConfigurationDialog(selectBoardId = null) {
 		return new Promise((resolve) => {
 			let changedBoardId = null;
 			let changed = false;
@@ -3140,6 +3149,7 @@
 							renderDefaultSourceOptions(defaultSourceSelect.value);
 							renderRouting();
 							scheduleRoutingValidation();
+							refreshWorkItemClasses();
 						});
 						tableBody.appendChild(line);
 					}
@@ -3524,9 +3534,21 @@
 				const shownTypesTable = createElement$1("div", "config-source-table editor-row-wide");
 				const addTypeInput = createTextInput("");
 				addTypeInput.placeholder = "e.g. AzureDevOps.Epic";
+				const getInitialWorkItemClasses = () => {
+					if (configuration.connectorType !== "Composite") return (configuration.knownWorkItemClasses || []).slice();
+					const union = /* @__PURE__ */ new Set();
+					for (const sourceBoardId of selectedSources) {
+						const source = allConfigurations.find((candidate) => candidate.boardId === sourceBoardId);
+						if (source === void 0) continue;
+						const sourceHidden = new Set((source.hiddenWorkItemClasses || []).map((value) => value.toLowerCase()));
+						for (const value of source.knownWorkItemClasses || []) if (!sourceHidden.has(value.toLowerCase())) union.add(value);
+					}
+					return Array.from(union);
+				};
+				let availableClasses = getInitialWorkItemClasses();
 				const renderShownTypes = () => {
 					shownTypesTable.replaceChildren();
-					const candidates = new Set(knownWorkItemClasses);
+					const candidates = new Set(availableClasses);
 					for (const value of hiddenClasses) candidates.add(value);
 					for (const value of addedClasses) candidates.add(value);
 					if (candidates.size === 0) {
@@ -3708,6 +3730,7 @@
 					promotedFieldNames: Array.from(promotedOriginalNames.values()),
 					teamName: info.type === "AzureDevOps" ? teamSelect.value : "",
 					hiddenWorkItemClasses: Array.from(hiddenClasses),
+					knownWorkItemClasses: info.type === "Composite" ? [] : availableClasses.slice(),
 					iconName: selectedIcon,
 					color: selectedColor,
 					sourceBoardIds: selectedSources.slice(),
@@ -3721,6 +3744,23 @@
 						value: entry.value.trim()
 					}))
 				});
+				let workItemClassesRequest = 0;
+				const refreshWorkItemClasses = () => {
+					workItemClassesRequest++;
+					const request = workItemClassesRequest;
+					availableClasses = getInitialWorkItemClasses();
+					renderShownTypes();
+					if (info.type === "Composite" && selectedSources.length === 0) return;
+					if (info.type !== "Composite" && isNew) return;
+					getWorkItemClasses(collect()).then((classes) => {
+						if (request !== workItemClassesRequest) return;
+						const merged = new Set(availableClasses);
+						for (const value of classes) merged.add(value);
+						availableClasses = Array.from(merged);
+						renderShownTypes();
+					}).catch(() => {});
+				};
+				refreshWorkItemClasses();
 				const validate = () => {
 					for (const input of requiredInputs) if (!input.checkValidity()) {
 						const panel = input.closest(".config-tab-panel");
@@ -4817,8 +4857,7 @@
 			this.settingsButton.setAttribute("aria-label", "Settings");
 			this.settingsButton.appendChild(createIconSvg(ChromeIcons.gear));
 			this.settingsButton.addEventListener("click", async () => {
-				const knownClasses = Array.from(new Set(this.cards.map((card) => card.class || "").filter((value) => value.length > 0)));
-				const savedBoardId = await openConfigurationDialog(this.currentBoardId || null, knownClasses);
+				const savedBoardId = await openConfigurationDialog(this.currentBoardId || null);
 				if (savedBoardId !== null) {
 					this.catalogBoardId = "";
 					await this.loadBoards(savedBoardId);

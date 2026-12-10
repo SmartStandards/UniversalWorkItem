@@ -41,6 +41,7 @@ namespace Collaboration.WorkTracking.Boards {
     private string _FieldSchemaJson = string.Empty;
     private string[] _PromotedFieldNames = new string[0];
     private string[] _HiddenWorkItemClasses = new string[0];
+    private string[] _KnownWorkItemClasses = new string[0];
     private BoardTagSemantic[] _TagSemantics = new BoardTagSemantic[0];
     private string _TeamName = string.Empty;
     private string _IconName = string.Empty;
@@ -52,7 +53,21 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _IsHiddenInNavigation = false;
 
     /// <summary>
-    /// Composite: the routing table of the generic origin routing (see doc/epics/epic-origin-routing.md).
+    /// Single-source boards: the work item types (classes) which were ever discovered for this board (including the
+    /// hidden ones). The list only grows, so the type selection of the board stays stable (multi-source boards derive
+    /// their types from the sources and keep this list empty).
+    /// </summary>
+    public string[] KnownWorkItemClasses {
+      get {
+        return _KnownWorkItemClasses;
+      }
+      set {
+        _KnownWorkItemClasses = value;
+      }
+    }
+
+    /// <summary>
+    /// Composite: the routing table of the generic origin routing
     /// Null = legacy area routing (root segment of 'ConcernArea', D14).
     /// </summary>
     public RoutingFieldDefinition RoutingDefinition {
@@ -410,6 +425,7 @@ namespace Collaboration.WorkTracking.Boards {
     private string _FieldSchemaJson = string.Empty;
     private string[] _PromotedFieldNames = new string[0];
     private string[] _HiddenWorkItemClasses = new string[0];
+    private string[] _KnownWorkItemClasses = new string[0];
     private BoardTagSemantic[] _TagSemantics = new BoardTagSemantic[0];
     private string _TeamName = string.Empty;
     private string _IconName = string.Empty;
@@ -419,6 +435,18 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _AllowCrossSourceMoves = false;
     private RoutingFieldDefinition _RoutingDefinition = null;
     private bool _IsHiddenInNavigation = false;
+
+    /// <summary>
+    /// Single-source boards: the persisted known work item types (see ConnectorConfiguration.KnownWorkItemClasses).
+    /// </summary>
+    public string[] KnownWorkItemClasses {
+      get {
+        return _KnownWorkItemClasses;
+      }
+      set {
+        _KnownWorkItemClasses = value;
+      }
+    }
 
     /// <summary>
     /// Composite: the routing table (null = legacy area routing).

@@ -60,6 +60,15 @@ namespace Collaboration.WorkTracking.Boards {
     /// </summary>
     RoutingTableValidationResultDto ValidateRoutingDefinition(RoutingFieldDefinition routingDefinition, string[] sourceBoardIds);
 
+    /// <summary>
+    /// Returns the work item types (classes) which are available for the given (unsaved) settings - stable per board:
+    /// single-source boards: the persisted known types of the board merged with the currently discovered ones
+    /// (including the types hidden on this board, so they can be shown again); multi-source boards: the union of the
+    /// available types of the selected source boards WITHOUT the types hidden on the respective source board
+    /// (cards of those types are not available on the multi-source board at all).
+    /// </summary>
+    string[] GetWorkItemClasses(ConnectorConfigurationDto configuration);
+
   }
 
   /// <summary>
@@ -110,6 +119,8 @@ namespace Collaboration.WorkTracking.Boards {
   /// Default implementation on top of the <see cref="ConnectorConfigurationStore"/> and the <see cref="BoardRegistry"/>.
   /// </summary>
   public class ConnectorConfigurationService : IConnectorConfigurationService {
+
+    private const int _MaxSampledCards = 2000;
 
     private readonly ConnectorConfigurationStore _Store;
     private readonly BoardRegistry _Registry;
@@ -204,6 +215,7 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.FieldSchemaJson = Trim(configuration.FieldSchemaJson);
 				dto.PromotedFieldNames = NormalizeFieldNames(configuration.PromotedFieldNames);
 				dto.HiddenWorkItemClasses = NormalizeFieldNames(configuration.HiddenWorkItemClasses);
+				dto.KnownWorkItemClasses = NormalizeFieldNames(configuration.KnownWorkItemClasses);
 				dto.TagSemantics = BoardTagSemantics.Normalize(configuration.TagSemantics);
 				dto.IconName = Trim(configuration.IconName);
 				dto.Color = Trim(configuration.Color);
@@ -500,6 +512,22 @@ namespace Collaboration.WorkTracking.Boards {
 			result.FieldSchemaJson = Trim(dto.FieldSchemaJson);
 			result.PromotedFieldNames = NormalizeFieldNames(dto.PromotedFieldNames);
 			result.HiddenWorkItemClasses = NormalizeFieldNames(dto.HiddenWorkItemClasses);
+
+			// the known types of a single-source board only grow (stable type selection); multi-source boards derive them from their sources
+			if (connectorType == ConnectorTypes.Composite) {
+				result.KnownWorkItemClasses = new string[0];
+			}
+			else {
+
+				List<string> knownClasses = new List<string>(NormalizeFieldNames(dto.KnownWorkItemClasses));
+
+				if (stored != null) {
+					knownClasses.AddRange(NormalizeFieldNames(stored.KnownWorkItemClasses));
+				}
+
+				result.KnownWorkItemClasses = SortClasses(knownClasses);
+			}
+
 			result.TagSemantics = BoardTagSemantics.Normalize(dto.TagSemantics);
 			result.IconName = Trim(dto.IconName);
 			result.Color = Trim(dto.Color);
@@ -615,6 +643,138 @@ namespace Collaboration.WorkTracking.Boards {
 				}
 
 			}
+
+		}
+
+		/// <summary>
+		/// Returns the available work item types of the given settings (see <see cref="IConnectorConfigurationService.GetWorkItemClasses"/>).
+		/// </summary>
+		public string[] GetWorkItemClasses(ConnectorConfigurationDto configuration) {
+
+			ConnectorConfiguration effective = this.Merge(configuration);
+
+			if (!IsComposite(effective)) {
+				return this.GetKnownWorkItemClasses(effective);
+			}
+
+			ConnectorConfiguration[] all = _Store.LoadAll();
+			List<string> result = new List<string>();
+
+			foreach (string sourceBoardId in NormalizeFieldNames(effective.SourceBoardIds)) {
+
+				ConnectorConfiguration source = FindSource(all, sourceBoardId, effective.BoardId);
+
+				// types hidden on the source board are not available on the multi-source board at all
+				result.AddRange(GetAvailableWorkItemClasses(this.GetKnownWorkItemClasses(source), source.HiddenWorkItemClasses));
+			}
+
+			return SortClasses(result);
+		}
+
+		/// <summary>
+		/// Removes the hidden work item types from the given known types.
+		/// </summary>
+		internal static string[] GetAvailableWorkItemClasses(string[] knownWorkItemClasses, string[] hiddenWorkItemClasses) {
+
+			HashSet<string> hidden = new HashSet<string>(NormalizeFieldNames(hiddenWorkItemClasses), StringComparer.OrdinalIgnoreCase);
+
+			return NormalizeFieldNames(knownWorkItemClasses).Where((workItemClass) => !hidden.Contains(workItemClass)).ToArray();
+		}
+
+		/// <summary>
+		/// Single-source board: merges the persisted known types with the currently discovered types (including the
+		/// types hidden on this board) and persists the grown list for an already stored board. If the connected system
+		/// is not reachable, the persisted list is returned.
+		/// </summary>
+		private string[] GetKnownWorkItemClasses(ConnectorConfiguration configuration) {
+
+			List<string> classes = new List<string>(NormalizeFieldNames(configuration.KnownWorkItemClasses));
+			ConnectorConfiguration stored = null;
+
+			if (Trim(configuration.BoardId).Length > 0) {
+				stored = this.FindStored(configuration.BoardId);
+			}
+
+			if (stored != null && IsComposite(stored)) {
+				stored = null;
+			}
+
+			if (stored != null) {
+				classes.AddRange(NormalizeFieldNames(stored.KnownWorkItemClasses));
+			}
+
+			try {
+
+				IWorkItemRepository repository = CreateRepository(configuration);
+
+				try {
+					classes.AddRange(DiscoverWorkItemClasses(repository, CreateCatalogProvider(repository)));
+				}
+				finally {
+
+					IDisposable disposable = repository as IDisposable;
+
+					if (disposable != null) {
+						disposable.Dispose();
+					}
+
+				}
+
+			}
+			catch (Exception ex) when (IsConnectionProblem(ex)) {
+				// the persisted list keeps the type selection stable while the connected system is not reachable
+				System.Diagnostics.Trace.TraceWarning("Discovering the work item types of board '" + configuration.BoardId + "' failed: " + ex.Message);
+			}
+
+			string[] known = SortClasses(classes);
+
+			if (stored != null && known.Length > NormalizeFieldNames(stored.KnownWorkItemClasses).Length) {
+				stored.KnownWorkItemClasses = known;
+				_Store.Save(stored);
+			}
+
+			return known;
+		}
+
+		/// <summary>
+		/// Discovers the work item types of the given (unscoped) provider repository: the types published by the catalog
+		/// provider (if any) plus the types of a sample of the cards.
+		/// </summary>
+		internal static string[] DiscoverWorkItemClasses(IWorkItemRepository repository, IBoardCatalogProvider catalogProvider) {
+
+			List<string> result = new List<string>();
+
+			if (catalogProvider != null) {
+
+				BoardCatalog catalog = catalogProvider.GetCatalog();
+
+				if (catalog != null && catalog.WorkItemClasses != null) {
+					result.AddRange(catalog.WorkItemClasses.Where((entry) => entry != null).Select((entry) => entry.Value));
+				}
+
+			}
+
+			WorkItem[] items = repository.GetEntities(System.Data.Fuse.ExpressionTree.Empty(), new string[0], _MaxSampledCards, 0);
+
+			if (items != null) {
+				result.AddRange(items.Where((item) => item != null).Select((item) => item.Class));
+			}
+
+			return SortClasses(result);
+		}
+
+		private static string[] SortClasses(IEnumerable<string> classes) {
+
+			return NormalizeFieldNames(classes.ToArray()).OrderBy((value) => value, StringComparer.OrdinalIgnoreCase).ToArray();
+
+		}
+
+		private static bool IsConnectionProblem(Exception ex) {
+
+			return (
+				ex is ArgumentException || ex is InvalidOperationException || ex is System.Net.Http.HttpRequestException ||
+				ex is System.IO.IOException || ex is UnauthorizedAccessException || ex is Newtonsoft.Json.JsonException
+			);
 
 		}
 

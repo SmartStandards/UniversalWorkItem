@@ -148,6 +148,7 @@ namespace Collaboration.WorkTracking.Boards {
         copy.FieldSchemaJson = configuration.FieldSchemaJson;
         copy.PromotedFieldNames = configuration.PromotedFieldNames;
         copy.HiddenWorkItemClasses = configuration.HiddenWorkItemClasses;
+        copy.KnownWorkItemClasses = configuration.KnownWorkItemClasses;
         copy.TagSemantics = configuration.TagSemantics;
         copy.IconName = configuration.IconName;
         copy.Color = configuration.Color;
