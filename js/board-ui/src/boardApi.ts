@@ -78,6 +78,15 @@ export interface RoutingWildcardRow {
   isEnabled: boolean;
   sourceBoardId: string;
   bindingFilter: string;
+  displayOverride: string;
+}
+
+/**
+ * The result of a (live) routing table validation: errors block saving, warnings only hint at ambiguities.
+ */
+export interface RoutingValidationResult {
+  errors: string[];
+  warnings: string[];
 }
 
 /**
@@ -111,6 +120,19 @@ export async function getTeams(configuration: ConnectorConfiguration): Promise<s
 export async function getConnectorConfigurations(): Promise<ConnectorConfiguration[]> {
   const configurations = await invokeUjmw<ConnectorConfiguration[] | null>(configurationServiceUrl, "GetConnectorConfigurations", {});
   return configurations || [];
+}
+
+/**
+ * Validates an unsaved routing table on the server (nothing is saved).
+ */
+export async function validateRoutingDefinition(routingDefinition: RoutingDefinition, sourceBoardIds: string[]): Promise<RoutingValidationResult> {
+  const result = await invokeUjmw<RoutingValidationResult | null>(
+    configurationServiceUrl, "ValidateRoutingDefinition", { routingDefinition: routingDefinition, sourceBoardIds: sourceBoardIds }
+  );
+  if (!result) {
+    return { errors: [], warnings: [] };
+  }
+  return { errors: result.errors || [], warnings: result.warnings || [] };
 }
 
 /**

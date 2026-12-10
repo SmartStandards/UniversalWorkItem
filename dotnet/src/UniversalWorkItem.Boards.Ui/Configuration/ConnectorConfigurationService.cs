@@ -54,6 +54,56 @@ namespace Collaboration.WorkTracking.Boards {
     /// </summary>
     string[] GetTeams(ConnectorConfigurationDto configuration);
 
+    /// <summary>
+    /// Validates the given (unsaved) routing table against the given source boards without saving anything.
+    /// Used by the configuration UI for a live validation while editing.
+    /// </summary>
+    RoutingTableValidationResultDto ValidateRoutingDefinition(RoutingFieldDefinition routingDefinition, string[] sourceBoardIds);
+
+  }
+
+  /// <summary>
+  /// The (serializable) result of <see cref="IConnectorConfigurationService.ValidateRoutingDefinition"/>.
+  /// </summary>
+  public class RoutingTableValidationResultDto {
+
+    private string[] _Errors = new string[0];
+    private string[] _Warnings = new string[0];
+
+    /// <summary>
+    /// Errors which make the routing table invalid (it cannot be saved).
+    /// </summary>
+    public string[] Errors {
+      get {
+        return _Errors;
+      }
+      set {
+
+        if (value == null) {
+          value = new string[0];
+        }
+
+        _Errors = value;
+      }
+    }
+
+    /// <summary>
+    /// Hints at possible runtime ambiguities (the table can be saved).
+    /// </summary>
+    public string[] Warnings {
+      get {
+        return _Warnings;
+      }
+      set {
+
+        if (value == null) {
+          value = new string[0];
+        }
+
+        _Warnings = value;
+      }
+    }
+
   }
 
   /// <summary>
@@ -219,6 +269,20 @@ namespace Collaboration.WorkTracking.Boards {
 				return "Unexpected response: " + ex.Message;
 			}
 
+		}
+
+		/// <summary>
+		/// Validates the given (unsaved) routing table against the given source boards without saving anything.
+		/// </summary>
+		public RoutingTableValidationResultDto ValidateRoutingDefinition(RoutingFieldDefinition routingDefinition, string[] sourceBoardIds) {
+
+			RoutingTableValidationResult validation = RoutingTableValidator.Validate(routingDefinition, NormalizeFieldNames(sourceBoardIds));
+
+			RoutingTableValidationResultDto result = new RoutingTableValidationResultDto();
+			result.Errors = validation.Errors;
+			result.Warnings = validation.Warnings;
+
+			return result;
 		}
 
 		/// <summary>

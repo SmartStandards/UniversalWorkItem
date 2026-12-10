@@ -347,16 +347,11 @@ namespace Collaboration.WorkTracking.Boards {
       }
 
       WorkItem boardItem = CopyEntity(sourceItem);
+      DisplayOverride displayOverride = this.GetDisplayOverride(resolution);
 
-      if (resolution.Row != null) {
-
-        DisplayOverride displayOverride = DisplayOverride.Parse(resolution.Row.DisplayOverride);
-
-        if (!displayOverride.IsEmpty) {
-          this.EnsureOverrideSnapshot(sourceItem, displayOverride);
-          displayOverride.Apply(boardItem);
-        }
-
+      if (!displayOverride.IsEmpty) {
+        this.EnsureOverrideSnapshot(sourceItem, displayOverride);
+        displayOverride.Apply(boardItem);
       }
 
       boardItem.SetField(_Definition.FieldName, resolution.RoutingKey);
@@ -366,6 +361,22 @@ namespace Collaboration.WorkTracking.Boards {
       }
 
       return boardItem;
+    }
+
+    /// <summary>
+    /// Returns the display override of the row (or the wildcard row) which resolved the card.
+    /// </summary>
+    private DisplayOverride GetDisplayOverride(RoutingResolution resolution) {
+
+      if (resolution.Row != null) {
+        return DisplayOverride.Parse(resolution.Row.DisplayOverride);
+      }
+
+      if (resolution.IsWildcard) {
+        return DisplayOverride.Parse(_Definition.WildcardRow.DisplayOverride);
+      }
+
+      return DisplayOverride.Parse(string.Empty);
     }
 
     /// <summary>
@@ -670,9 +681,9 @@ namespace Collaboration.WorkTracking.Boards {
       RemoveVirtualField(providerItem, _Definition.FieldName);
       RemoveVirtualField(providerItem, AmbiguityFieldName);
 
-      if (current != null && current.Row != null) {
+      if (current != null && (current.Row != null || current.IsWildcard)) {
 
-        DisplayOverride currentOverride = DisplayOverride.Parse(current.Row.DisplayOverride);
+        DisplayOverride currentOverride = this.GetDisplayOverride(current);
 
         if (!currentOverride.IsEmpty) {
 
@@ -686,9 +697,16 @@ namespace Collaboration.WorkTracking.Boards {
         }
 
       }
-      else if (isNew && targetRow != null) {
+      else if (isNew) {
 
-        DisplayOverride targetOverride = DisplayOverride.Parse(targetRow.DisplayOverride);
+        DisplayOverride targetOverride;
+
+        if (targetRow != null) {
+          targetOverride = DisplayOverride.Parse(targetRow.DisplayOverride);
+        }
+        else {
+          targetOverride = DisplayOverride.Parse(_Definition.WildcardRow.DisplayOverride);
+        }
 
         if (!targetOverride.IsEmpty) {
           targetOverride.Revert(providerItem, new JObject());

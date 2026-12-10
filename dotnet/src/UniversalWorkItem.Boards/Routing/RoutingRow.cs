@@ -114,6 +114,7 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _IsEnabled = false;
     private string _SourceBoardId = string.Empty;
     private string _BindingFilter = string.Empty;
+    private string _DisplayOverride = string.Empty;
 
     /// <summary>
     /// True, if the wildcard row is active (disabled by default in advanced mode, R7).
@@ -162,6 +163,25 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     /// <summary>
+    /// Display override instructions for the cards caught by the wildcard row (empty = none), see <see cref="DisplayOverride"/>.
+    /// The configuration UI maintains the display override per source board, so it equals the one of the explicit rows
+    /// of the same source.
+    /// </summary>
+    public string DisplayOverride {
+      get {
+        return _DisplayOverride;
+      }
+      set {
+
+        if (value == null) {
+          value = string.Empty;
+        }
+
+        _DisplayOverride = value.Trim();
+      }
+    }
+
+    /// <summary>
     /// True, if the routing key is persisted within the source (the binding filter contains a placeholder).
     /// </summary>
     public bool HasPlaceholder {
@@ -179,6 +199,7 @@ namespace Collaboration.WorkTracking.Boards {
       copy.IsEnabled = _IsEnabled;
       copy.SourceBoardId = _SourceBoardId;
       copy.BindingFilter = _BindingFilter;
+      copy.DisplayOverride = _DisplayOverride;
 
       return copy;
     }

@@ -1069,15 +1069,33 @@ textarea.editor-input {
 /* connector configuration */
 
 .config-dialog {
-	width: min(900px, calc(100vw - 24px));
+	width: min(980px, calc(100vw - 24px));
+	height: min(760px, calc(100vh - 24px));
 	border-left-color: var(--accent);
+}
+
+/* fixed dialog height: switching tabs must not resize the dialog - the body scrolls instead */
+.config-dialog .editor-form {
+	height: 100%;
+	max-height: none;
 }
 
 .config-body {
 	display: grid;
 	grid-template-columns: 240px 1fr;
+	flex: 1 1 auto;
 	min-height: 0;
-	overflow: auto;
+	overflow: hidden;
+}
+
+.config-body > .config-list,
+.config-body > .config-editor {
+	min-height: 0;
+	overflow-y: auto;
+}
+
+.config-editor {
+	align-content: start;
 }
 
 .config-list {
@@ -1090,11 +1108,12 @@ textarea.editor-input {
 }
 
 .config-list-item {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
 	gap: 2px;
-	padding: 8px 10px;
+	padding: 8px 24px 8px 10px;
 	text-align: left;
 	color: var(--text);
 	background: transparent;
@@ -1126,6 +1145,84 @@ textarea.editor-input {
 .config-list-add {
 	color: var(--accent);
 	font-weight: 600;
+}
+
+/* unsaved changes of the board shown in the editor */
+.config-list-dirty {
+	display: none;
+	position: absolute;
+	top: 50%;
+	right: 8px;
+	transform: translateY(-50%);
+	font-size: 12px;
+	color: #f59e0b;
+}
+
+.config-list-item.dirty .config-list-dirty {
+	display: block;
+}
+
+.config-list-item.dirty {
+	border-right: 3px solid #f59e0b;
+}
+
+/* source boards of a multi-source board (checkbox table) */
+
+.config-source-table {
+	grid-column: 1 / -1;
+	max-height: 220px;
+	overflow-y: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+}
+
+.config-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 13px;
+}
+
+.config-table th {
+	position: sticky;
+	top: 0;
+	padding: 6px 8px;
+	text-align: left;
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.6px;
+	color: var(--muted);
+	background: var(--bg);
+	border-bottom: 1px solid var(--border);
+}
+
+.config-table td {
+	padding: 6px 8px;
+	border-bottom: 1px solid var(--border);
+}
+
+.config-table tbody tr {
+	cursor: pointer;
+}
+
+.config-table tbody tr:last-child td {
+	border-bottom: none;
+}
+
+.config-table tbody tr:hover {
+	background: var(--bg);
+}
+
+.config-table tbody tr.selected {
+	background: var(--accent-soft);
+}
+
+.config-table-check {
+	width: 28px;
+}
+
+.config-table-muted {
+	color: var(--muted);
 }
 
 .config-section-title {
@@ -1214,19 +1311,49 @@ textarea.editor-input {
 .config-routing {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: 10px;
 	grid-column: 1 / -1;
 }
 
-.config-routing-table {
+.config-routing[hidden] {
+	display: none;
+}
+
+.config-routing-cards {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.config-routing-card {
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
+	padding: 10px 12px;
+	background: var(--bg);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+}
+
+.config-routing-card-title {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px;
+	font-size: 13px;
+}
+
+.config-routing-card-badge {
+	margin-left: auto;
+	padding: 1px 8px;
+	border-radius: 999px;
+	background: var(--accent-soft);
+	font-size: 11px;
 }
 
 .config-routing-line {
 	display: grid;
-	grid-template-columns: minmax(120px, 1fr) minmax(140px, 1fr) minmax(160px, 1.4fr) minmax(140px, 1fr) auto;
+	grid-template-columns: minmax(140px, 1fr) minmax(240px, 2.5fr) 34px;
 	gap: 6px;
 	align-items: center;
 }
@@ -1236,9 +1363,52 @@ textarea.editor-input {
 	opacity: 0.75;
 }
 
-.config-routing-wildcard {
-	border-top: 1px dashed var(--border);
-	padding-top: 6px;
+/* live validation result of the routing table (below the routing field) */
+.config-routing-validation {
+	padding: 6px 10px;
+	font-size: 12px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	transition: opacity 0.2s;
+}
+
+.config-routing-validation:empty {
+	display: none;
+}
+
+.config-routing-validation.pending {
+	opacity: 0.55;
+}
+
+.config-routing-validation.success {
+	color: #15803d;
+	border-color: #86efac;
+	background: #f0fdf4;
+}
+
+.config-routing-validation.warning {
+	color: #92400e;
+	border-color: #fcd34d;
+	background: #fffbeb;
+}
+
+.config-routing-validation.error {
+	color: #b91c1c;
+	border-color: #fca5a5;
+	background: #fef2f2;
+}
+
+.config-routing-messages {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.config-routing-messages .warning {
+	color: #92400e;
 }
 
 /* promoted fields (connector configuration) */

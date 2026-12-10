@@ -178,6 +178,13 @@ namespace Collaboration.WorkTracking.Boards {
         result.AddError("Wildcard row: " + ex.Message);
       }
 
+      try {
+        DisplayOverride.Parse(wildcard.DisplayOverride);
+      }
+      catch (ArgumentException ex) {
+        result.AddError("Wildcard row: " + ex.Message);
+      }
+
     }
 
     /// <summary>
