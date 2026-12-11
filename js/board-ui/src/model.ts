@@ -56,6 +56,8 @@ export interface BoardDescriptor {
   color: string | null;
   /** The board is not offered within the board navigation (but stays addressable by id). */
   isHiddenInNavigation: boolean;
+  /** The board still loads data in the background (field metadata, slow sources) - the UI fetches it again later. */
+  isLoadingInBackground?: boolean;
   /** The name of the virtual routing field (routing table boards, empty = legacy routing). */
   routingFieldName: string | null;
   /** The complete, ordered field layout (standard fields with reserved names like '$State' and promoted fields). */

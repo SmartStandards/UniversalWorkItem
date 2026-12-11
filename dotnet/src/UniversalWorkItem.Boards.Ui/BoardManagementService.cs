@@ -28,13 +28,43 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     /// <summary>
+    /// True if the board repository still loads sources in the background (e.g. GitHub repositories which did not
+    /// answer within the time budget of the first load).
+    /// </summary>
+    private static bool IsRepositoryLoadingInBackground(IWorkItemRepository repository) {
+
+      BoardScopeWorkItemRepository scope = repository as BoardScopeWorkItemRepository;
+
+      if (scope != null) {
+        return IsRepositoryLoadingInBackground(scope.Inner);
+      }
+
+      Collaboration.WorkTracking.Connectors.GitHubIssues.GitHubMultiRepositoryWorkItemRepository gitHub =
+        repository as Collaboration.WorkTracking.Connectors.GitHubIssues.GitHubMultiRepositoryWorkItemRepository;
+
+      return gitHub != null && gitHub.IsLoadingInBackground;
+    }
+
+    /// <summary>
     /// Lists all registered boards.
     /// </summary>
     public BoardDescriptor[] GetBoards() {
 
       List<BoardDescriptor> result = new List<BoardDescriptor>();
+      BoardRegistration[] boards = _Registry.GetBoards();
 
-      foreach (BoardRegistration board in _Registry.GetBoards()) {
+      // the field discovery of all boards runs in parallel in the background - the board list waits at most ~2 seconds
+      // in total (never per board), slow boards deliver their field metadata later (IsLoadingInBackground)
+      foreach (BoardRegistration board in boards) {
+        BoardFieldSchemaProvider provider = board.FieldSchemaProvider as BoardFieldSchemaProvider;
+        if (provider != null) {
+          provider.BeginDiscovery();
+        }
+      }
+
+      DateTime deadline = DateTime.UtcNow.AddMilliseconds(BoardFieldSchemaProvider.DefaultDiscoveryWaitMilliseconds);
+
+      foreach (BoardRegistration board in boards) {
 
         BoardDescriptor descriptor = new BoardDescriptor();
         descriptor.BoardId = board.BoardId;
@@ -52,9 +82,21 @@ namespace Collaboration.WorkTracking.Boards {
           descriptor.AllowedOriginTransitions = sourceInfo.GetAllowedOriginTransitions();
         }
 
-        if (board.FieldSchemaProvider != null) {
+        BoardFieldSchemaProvider schemaProvider = board.FieldSchemaProvider as BoardFieldSchemaProvider;
+
+        if (schemaProvider != null) {
+          int remaining = Math.Max(0, (int)(deadline - DateTime.UtcNow).TotalMilliseconds);
+          descriptor.Fields = schemaProvider.GetFieldDefinitions(remaining);
+          descriptor.FullTextFieldNames = schemaProvider.GetFullTextFieldNames();
+          descriptor.IsLoadingInBackground = schemaProvider.IsDiscoveryPending;
+        }
+        else if (board.FieldSchemaProvider != null) {
           descriptor.Fields = board.FieldSchemaProvider.GetFieldDefinitions();
           descriptor.FullTextFieldNames = board.FieldSchemaProvider.GetFullTextFieldNames();
+        }
+
+        if (IsRepositoryLoadingInBackground(board.Repository)) {
+          descriptor.IsLoadingInBackground = true;
         }
 
         RoutingWorkItemRepository routingRepository = FindRoutingRepository(board.Repository);

@@ -123,6 +123,28 @@ seconds), (b) **robustness** and limited **offline capability** (retry while the
 * Background reloads do not interrupt an inline edit (rendering is deferred until the edit is finished).
 * Limitation: only new cards use the outbox yet; updates (moves, edits) are still sent synchronously.
 
+## 6b. Responsiveness: Slow Boards Must Not Block the UI (implemented)
+
+* The board list (`GetBoards`) never waits for the network per board: the field discovery of all boards runs in the
+  background in parallel, the list waits at most ~2 s in total. Promoted fields which are not discovered yet are
+  delivered as read-only placeholders; `BoardDescriptor.IsLoadingInBackground` tells the UI to fetch the board
+  (descriptor + cards) again every 3 s (at most 20 times).
+* Slow sources (GitHub multi-repository boards) are loaded on dedicated threads; a read waits at most 6 s and
+  delivers what is loaded, the rest follows with the next read.
+* Blocking background work (synchronous HTTP of the connectors) runs on dedicated threads (`LongRunning`), and the
+  thread pool gets a higher minimum (`AddBoardUi`): otherwise the pool starves and ALL requests of the UI stall.
+* The work item type discovery of the configuration dialog waits at most 4 s (the persisted types are used meanwhile).
+* Known limitation of the desktop host (`WebViewAspNetCoreAdapter`, copy of the SmartStandards template): requests are
+  proxied on the UI thread with a nested `DoEvents` loop - a response of an earlier request is only delivered after
+  a later, nested (slow) request has finished. To be fixed in the leading template (asynchronous proxy).
+
+## 6c. Error Toasts and Board Tabs (implemented)
+
+* Errors are shown as a stack of red toasts at the top right (`toasts.ts`), closed by a click; repeated messages
+  increment a counter instead of stacking.
+* The selected board in the board rail looks like a tab: a white line around the icon on the left, the top and bottom
+  lines run up to the right edge of the rail, no line on the right.
+
 ## 7. Further Candidates
 
 | Candidate | Notes |

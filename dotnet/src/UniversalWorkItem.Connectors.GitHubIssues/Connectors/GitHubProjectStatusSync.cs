@@ -155,7 +155,8 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
         }
 
         if (_RefreshTask == null && DateTime.UtcNow - _StatusesLoadedAt > _RefreshInterval) {
-          _RefreshTask = Task.Run(() => this.Refresh());
+          // dedicated thread: synchronous HTTP calls must not block thread pool threads
+          _RefreshTask = Task.Factory.StartNew(() => this.Refresh(), System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
         task = _RefreshTask;
@@ -335,7 +336,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
         }
       }
 
-      Task.Run(() => {
+      Task.Factory.StartNew(() => {
 
         try {
 
@@ -381,7 +382,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
           this.Pause("setting the project status of #" + issueNumber, ex);
         }
 
-      });
+      }, System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     }
 

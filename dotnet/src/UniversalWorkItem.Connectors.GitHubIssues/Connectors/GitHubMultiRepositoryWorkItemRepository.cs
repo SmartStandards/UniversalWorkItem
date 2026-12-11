@@ -65,6 +65,20 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 		private static readonly TimeSpan _CatalogDuration = TimeSpan.FromMinutes(10);
 
+		/// <summary>
+		/// How long a read waits for repositories which have no cached issues yet; the others keep loading in the
+		/// background and are delivered by a later read (<see cref="IsLoadingInBackground"/>).
+		/// </summary>
+		private const int _LoadWaitMilliseconds = 6000;
+
+		/// <summary>
+		/// At most this number of repositories are loaded at the same time (each on a dedicated thread).
+		/// </summary>
+		private const int _MaxParallelLoads = 8;
+
+		private readonly System.Threading.SemaphoreSlim _LoadThrottle = new System.Threading.SemaphoreSlim(_MaxParallelLoads, _MaxParallelLoads);
+		private readonly ConcurrentDictionary<GitHubIssuesWorkItemRepository, Task> _RunningLoads = new ConcurrentDictionary<GitHubIssuesWorkItemRepository, Task>();
+
 		private readonly string _AccessToken;
 		private readonly int _MaxIssues;
 		private readonly string[] _ExplicitRepositories;
@@ -73,11 +87,18 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		private readonly string _Mapping;
 		private readonly bool _AllowMoves;
 		private readonly GitHubClassLabelMapping[] _ClassLabelMappings;
+		private int _ClosedIssueDays = GitHubIssuesWorkItemRepository.DefaultClosedIssueDays;
 
 		private readonly object _Sync = new object();
 		private readonly Dictionary<string, GitHubIssuesWorkItemRepository> _Repositories = new Dictionary<string, GitHubIssuesWorkItemRepository>(StringComparer.OrdinalIgnoreCase);
 		private Dictionary<string, GitHubRepositoryInfo> _Catalog = new Dictionary<string, GitHubRepositoryInfo>(StringComparer.OrdinalIgnoreCase);
 		private DateTime _CatalogLoadedAt = DateTime.MinValue;
+		private bool _IsCatalogLoaded = false;
+		private bool _IsCatalogRefreshRunning = false;
+
+		// the decorated cards per repository, reused as long as the repository delivers the same (cached) array
+		private readonly ConcurrentDictionary<GitHubIssuesWorkItemRepository, KeyValuePair<WorkItem[], WorkItem[]>> _Decorated =
+			new ConcurrentDictionary<GitHubIssuesWorkItemRepository, KeyValuePair<WorkItem[], WorkItem[]>>();
 
 		/// <param name="accessToken">PAT (required for private repositories and the automatic inclusion).</param>
 		/// <param name="repositories">The selected repositories ('owner/repo').</param>
@@ -146,6 +167,26 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		/// </summary>
 		public static string FormatLabel(string owner, string name) {
 			return name + " (" + owner + ")";
+		}
+
+		/// <summary>
+		/// Closed issues are only loaded if they were updated within this number of days (0 = none), per repository.
+		/// </summary>
+		public int ClosedIssueDays {
+			get {
+				return _ClosedIssueDays;
+			}
+			set {
+
+				_ClosedIssueDays = Math.Max(0, value);
+
+				lock (_Sync) {
+					foreach (GitHubIssuesWorkItemRepository repository in _Repositories.Values) {
+						repository.ClosedIssueDays = _ClosedIssueDays;
+					}
+				}
+
+			}
 		}
 
 		public string RepositoryMapping {
@@ -219,6 +260,9 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 				GitHubIssuesWorkItemRepository repository = new GitHubIssuesWorkItemRepository(parts[0], parts[1], _AccessToken, _MaxIssues);
 				repository.ClassLabelMappings = _ClassLabelMappings;
+				// the project statuses are only loaded in the background (never delays the board)
+				repository.ProjectStatusWaitMilliseconds = 0;
+				repository.ClosedIssueDays = _ClosedIssueDays;
 				_Repositories[fullName] = repository;
 
 				return repository;
@@ -245,13 +289,32 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 				return;
 			}
 
+			bool loadNow;
+
 			lock (_Sync) {
-				if (DateTime.UtcNow - _CatalogLoadedAt < _CatalogDuration) {
+
+				if (DateTime.UtcNow - _CatalogLoadedAt < _CatalogDuration || _IsCatalogRefreshRunning) {
 					return;
 				}
+
 				// also on failures: no request storm
 				_CatalogLoadedAt = DateTime.UtcNow;
+				_IsCatalogRefreshRunning = true;
+
+				// the very first automatic inclusion has to know the repositories, all other refreshes run in the background
+				loadNow = _AutoInclude && !_IsCatalogLoaded;
 			}
+
+			if (loadNow) {
+				this.LoadCatalog();
+			}
+			else {
+				Task.Factory.StartNew(() => this.LoadCatalog(), System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+			}
+
+		}
+
+		private void LoadCatalog() {
 
 			try {
 
@@ -281,6 +344,12 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			}
 			catch (Exception ex) {
 				System.Diagnostics.Trace.TraceWarning("Listing the GitHub repositories failed (automatic inclusion skipped): " + ex.Message);
+			}
+			finally {
+				lock (_Sync) {
+					_IsCatalogLoaded = true;
+					_IsCatalogRefreshRunning = false;
+				}
 			}
 
 		}
@@ -530,29 +599,113 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 		#region " Read "
 
+		/// <summary>
+		/// The cards of all repositories. Stale-while-revalidate per repository: cached issues (also outdated ones) are
+		/// used immediately and refreshed in the background; only repositories without cached issues (first load, after
+		/// own writes) are loaded synchronously - in parallel.
+		/// </summary>
 		private WorkItem[] LoadAll() {
 
-			ConcurrentBag<WorkItem> result = new ConcurrentBag<WorkItem>();
-			ParallelOptions options = new ParallelOptions();
-			options.MaxDegreeOfParallelism = 4;
+			List<WorkItem[]> parts = new List<WorkItem[]>();
+			List<GitHubIssuesWorkItemRepository> toLoad = new List<GitHubIssuesWorkItemRepository>();
 
-			Parallel.ForEach(this.GetRepositories(), options, (repository) => {
+			foreach (GitHubIssuesWorkItemRepository repository in this.GetRepositories()) {
+
+				WorkItem[] cached;
+				bool isStale;
+
+				if (repository.TryGetCachedItems(out cached, out isStale)) {
+
+					if (isStale) {
+						repository.RefreshInBackground();
+					}
+
+					parts.Add(this.GetDecorated(repository, cached));
+				}
+				else {
+					toLoad.Add(repository);
+				}
+
+			}
+
+			if (toLoad.Count > 0) {
+
+				// the loads run on dedicated threads (throttled); the read waits at most a few seconds - repositories which
+				// are not loaded by then are delivered by a later read (the UI reloads while IsLoadingInBackground is true)
+				Task[] loads = toLoad.Select((repository) => this.StartLoad(repository)).ToArray();
 
 				try {
-					foreach (WorkItem item in repository.GetAllCachedItems()) {
-						result.Add(this.Decorate(item, repository));
+					Task.WaitAll(loads, _LoadWaitMilliseconds);
+				}
+				catch (AggregateException) {
+					// failures are traced within the loads
+				}
+
+				foreach (GitHubIssuesWorkItemRepository repository in toLoad) {
+
+					WorkItem[] cached;
+					bool isStale;
+
+					if (repository.TryGetCachedItems(out cached, out isStale)) {
+						parts.Add(this.GetDecorated(repository, cached));
 					}
+
+				}
+
+			}
+
+			return parts.SelectMany((part) => part).ToArray();
+		}
+
+		/// <summary>
+		/// True while repositories are loaded in the background (the first load of the board did not wait for them).
+		/// </summary>
+		public bool IsLoadingInBackground {
+			get {
+				return !_RunningLoads.IsEmpty;
+			}
+		}
+
+		/// <summary>
+		/// Loads the issues of a repository on a dedicated thread (one load per repository at a time).
+		/// </summary>
+		private Task StartLoad(GitHubIssuesWorkItemRepository repository) {
+
+			return _RunningLoads.GetOrAdd(repository, (key) => Task.Factory.StartNew(() => {
+
+				_LoadThrottle.Wait();
+
+				try {
+					key.GetAllCachedItems();
 				}
 				catch (Exception ex) {
 					// D-GR8: one repository must not fail the board
-					System.Diagnostics.Trace.TraceWarning(
-						"Loading the issues of '" + repository.Owner + "/" + repository.RepositoryName + "' failed: " + ex.Message
-					);
+					System.Diagnostics.Trace.TraceWarning("Loading the issues of '" + key.Owner + "/" + key.RepositoryName + "' failed: " + ex.Message);
+				}
+				finally {
+					_LoadThrottle.Release();
+					Task removed;
+					_RunningLoads.TryRemove(key, out removed);
 				}
 
-			});
+			}, System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+		}
 
-			return result.ToArray();
+		/// <summary>
+		/// The decorated cards of a repository (decorated once per delivered issue array).
+		/// </summary>
+		private WorkItem[] GetDecorated(GitHubIssuesWorkItemRepository repository, WorkItem[] items) {
+
+			KeyValuePair<WorkItem[], WorkItem[]> cached;
+
+			if (_Decorated.TryGetValue(repository, out cached) && ReferenceEquals(cached.Key, items)) {
+				return cached.Value;
+			}
+
+			WorkItem[] decorated = items.Select((item) => this.Decorate(item, repository)).ToArray();
+			_Decorated[repository] = new KeyValuePair<WorkItem[], WorkItem[]>(items, decorated);
+
+			return decorated;
 		}
 
 		public string GetOriginIdentity() {
@@ -627,9 +780,18 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		}
 
 		public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
-			return GitHubIssuesWorkItemRepository.SortAndPage(
-				this.LoadAll().Where((item) => GitHubIssuesWorkItemRepository.Matches(item, filter)), sortedBy, limit, skip
-			);
+
+			// a limit below the number of cards: all repositories are treated equally - tier by tier (in progress, open,
+			// closed), round-robin in chunks, the newest first (see WorkItemImportance)
+			IEnumerable<IEnumerable<WorkItem>> sources = this.LoadAll()
+				.Where((item) => GitHubIssuesWorkItemRepository.Matches(item, filter))
+				.GroupBy((item) => item.Origin, StringComparer.OrdinalIgnoreCase)
+				.Select((group) => (IEnumerable<WorkItem>)group.ToArray())
+				.ToArray();
+
+			List<WorkItem> selected = WorkItemImportance.Select(sources, limit > 0 ? limit + Math.Max(0, skip) : 0);
+
+			return GitHubIssuesWorkItemRepository.SortAndPage(selected, sortedBy, limit, skip);
 		}
 
 		public WorkItem[] GetEntitiesBySearchExpression(string searchExpression, string[] sortedBy, int limit = 100, int skip = 0) {

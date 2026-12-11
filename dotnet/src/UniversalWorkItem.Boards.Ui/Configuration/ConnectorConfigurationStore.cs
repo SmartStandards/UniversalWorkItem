@@ -148,6 +148,7 @@ namespace Collaboration.WorkTracking.Boards {
         copy.GitHubAutoIncludeRepositories = configuration.GitHubAutoIncludeRepositories;
         copy.GitHubRepositoryMapping = configuration.GitHubRepositoryMapping;
         copy.GitHubAllowRepositoryMoves = configuration.GitHubAllowRepositoryMoves;
+        copy.GitHubClosedIssueDays = configuration.GitHubClosedIssueDays;
         copy.ExternalBoardId = configuration.ExternalBoardId;
         copy.ApiKey = this.Protect(configuration.ApiKey);
         copy.DirectoryPath = configuration.DirectoryPath;

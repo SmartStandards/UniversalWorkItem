@@ -18,6 +18,7 @@ import { openCardEditor } from "./cardEditor";
 import { ContextMenuItem, showContextMenu } from "./contextMenu";
 import { openConfigurationDialog } from "./configurationDialog";
 import { PendingCardEntry, PendingCardOutbox, isTemporaryFailure } from "./pendingCards";
+import { showErrorToast } from "./toasts";
 import { FilterBar } from "./filterBar";
 import { FilterChip, buildFilterTree, getFilterableFields } from "./filters";
 import { Assignment, ColumnNode, countHiddenColumns, isAreaWithin } from "./columns";
@@ -411,6 +412,11 @@ function calculatePriority(target: DropTarget): number | null {
 
 class BoardApp {
   private boards: BoardDescriptor[] = [];
+
+  // boards which still load in the background (slow sources / field metadata) are fetched again a little later
+  private backgroundRefreshTimer = 0;
+  private backgroundRefreshCount = 0;
+  private backgroundRefreshBoardId = "";
   private cards: WorkItem[] = [];
   private readonly viewStates = new Map<string, ViewState>();
   /** The filter bubbles per board (kept when switching boards). */
@@ -662,9 +668,6 @@ class BoardApp {
       button.type = "button";
       button.className = board.boardId === this.currentBoardId ? "board-rail-item active" : "board-rail-item";
       button.title = board.title;
-      if (board.boardId === this.currentBoardId) {
-        button.style.borderColor = getBoardColor(board.color, board.boardId);
-      }
       button.appendChild(createBoardBadge(board.iconName, board.color, board.boardId));
       const name = document.createElement("span");
       name.className = "board-rail-name";
@@ -811,7 +814,11 @@ class BoardApp {
       if (filter !== null) {
         statusText += " (filtered)";
       }
+      if (this.isBoardLoadingInBackground(boardId)) {
+        statusText += " - still loading in the background...";
+      }
       this.setStatus(statusText);
+      this.scheduleBackgroundRefresh(boardId);
     } catch (error) {
       if (sequence === this.loadSequence) {
         if (this.loadedBoardId !== boardId) {
@@ -820,6 +827,41 @@ class BoardApp {
         this.reportError(error);
       }
     }
+  }
+
+  private isBoardLoadingInBackground(boardId: string): boolean {
+    const board = this.boards.find((candidate) => candidate.boardId === boardId);
+    return board !== undefined && board.isLoadingInBackground === true;
+  }
+
+  /**
+   * While the board still loads in the background, its descriptor (field metadata) and its cards are fetched again
+   * every 3 seconds (at most 20 times per board) - the UI stays usable meanwhile.
+   */
+  private scheduleBackgroundRefresh(boardId: string): void {
+    window.clearTimeout(this.backgroundRefreshTimer);
+    if (boardId !== this.backgroundRefreshBoardId) {
+      this.backgroundRefreshBoardId = boardId;
+      this.backgroundRefreshCount = 0;
+    }
+    if (!this.isBoardLoadingInBackground(boardId) || this.backgroundRefreshCount >= 20) {
+      return;
+    }
+    this.backgroundRefreshTimer = window.setTimeout(async () => {
+      if (this.currentBoardId !== boardId) {
+        return;
+      }
+      this.backgroundRefreshCount++;
+      try {
+        this.boards = await getBoards();
+        this.renderBoardRail();
+      } catch {
+        // the next card load tries again
+      }
+      if (this.currentBoardId === boardId) {
+        await this.loadCards();
+      }
+    }, 3000);
   }
 
   /**
@@ -1536,6 +1578,7 @@ class BoardApp {
     const message = error instanceof Error ? error.message : String(error);
     this.statusElement.textContent = "Error: " + message;
     this.statusElement.classList.add("error");
+    showErrorToast(message);
   }
 }
 

@@ -49,6 +49,16 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		private readonly object _CacheSync = new object();
 		private WorkItem[] _CachedItems = null;
 		private DateTime _CacheTimestamp = DateTime.MinValue;
+		// incremented by every invalidation: a background refresh which started before must not store its (older) result
+		private long _CacheGeneration = 0;
+		private bool _IsBackgroundRefreshRunning = false;
+		private int _ProjectStatusWaitMilliseconds = 5000;
+		private int _ClosedIssueDays = DefaultClosedIssueDays;
+
+		/// <summary>
+		/// Default of <see cref="ClosedIssueDays"/>.
+		/// </summary>
+		public const int DefaultClosedIssueDays = 90;
 		private readonly Dictionary<string, long> _PriorityOverlay = new Dictionary<string, long>(StringComparer.Ordinal);
 		private GitHubClassLabelMapping[] _ClassLabelMappings = GitHubClassLabelMapping.CreateDefaults();
 		private readonly GitHubProjectStatusSync _ProjectSync;
@@ -168,7 +178,94 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			lock (_CacheSync) {
 				_CachedItems = null;
+				_CacheGeneration++;
 			}
+
+		}
+
+		/// <summary>
+		/// Closed issues are only loaded if they were updated within this number of days (0 = no closed issues at all).
+		/// Open issues are always loaded first (most recently updated first), closed issues only fill the rest of 'MaxIssues'.
+		/// </summary>
+		public int ClosedIssueDays {
+			get {
+				return _ClosedIssueDays;
+			}
+			set {
+				_ClosedIssueDays = Math.Max(0, value);
+				this.InvalidateCache();
+			}
+		}
+
+		/// <summary>
+		/// How long the FIRST load waits for the statuses of the linked GitHub project (default 5 s; the multi-repository
+		/// connector uses 0 - the statuses are loaded in the background only).
+		/// </summary>
+		internal int ProjectStatusWaitMilliseconds {
+			get {
+				return _ProjectStatusWaitMilliseconds;
+			}
+			set {
+				_ProjectStatusWaitMilliseconds = Math.Max(0, value);
+			}
+		}
+
+		/// <summary>
+		/// Stale-while-revalidate (multi-repository connector): returns the cached issues (also outdated ones) without
+		/// loading; 'isStale' = older than the cache duration. False if nothing is cached.
+		/// </summary>
+		internal bool TryGetCachedItems(out WorkItem[] items, out bool isStale) {
+
+			lock (_CacheSync) {
+				items = _CachedItems;
+				isStale = (items != null && DateTime.UtcNow - _CacheTimestamp >= _CacheDuration);
+				return items != null;
+			}
+
+		}
+
+		/// <summary>
+		/// Reloads the issues in the background (at most one refresh at a time; failures keep the cached issues).
+		/// </summary>
+		internal void RefreshInBackground() {
+
+			long generation;
+
+			lock (_CacheSync) {
+
+				if (_IsBackgroundRefreshRunning) {
+					return;
+				}
+
+				_IsBackgroundRefreshRunning = true;
+				generation = _CacheGeneration;
+			}
+
+			// dedicated thread: the synchronous HTTP calls must not block thread pool threads (would stall all requests)
+			System.Threading.Tasks.Task.Factory.StartNew(() => {
+
+				try {
+
+					WorkItem[] items = this.LoadAllItems();
+
+					lock (_CacheSync) {
+						if (generation == _CacheGeneration) {
+							_CachedItems = items;
+							_CacheTimestamp = DateTime.UtcNow;
+						}
+					}
+
+				}
+				catch (Exception ex) {
+					System.Diagnostics.Trace.TraceWarning("Refreshing the issues of '" + _Owner + "/" + _RepositoryName + "' failed: " + ex.Message);
+				}
+				finally {
+					lock (_CacheSync) {
+						_IsBackgroundRefreshRunning = false;
+					}
+				}
+
+			}, System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default);
 
 		}
 
@@ -193,14 +290,27 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		private WorkItem[] LoadAllItems() {
 
 			List<WorkItem> result = new List<WorkItem>();
-			int page = 1;
 
 			// optional: the statuses of the linked project are loaded in the background (never blocks / fails the load)
-			_ProjectSync.EnsureFresh(5000);
+			_ProjectSync.EnsureFresh(_ProjectStatusWaitMilliseconds);
+
+			// the open issues first (most recently updated first), then the recently closed ones fill the rest
+			this.LoadIssues(result, "open", null);
+
+			if (_ClosedIssueDays > 0) {
+				this.LoadIssues(result, "closed", DateTime.UtcNow.AddDays(-_ClosedIssueDays));
+			}
+
+			return this.ApplyRecentWrites(result).ToArray();
+		}
+
+		private void LoadIssues(List<WorkItem> result, string state, DateTime? updatedSinceUtc) {
+
+			int page = 1;
 
 			while (result.Count < _MaxIssues) {
 
-				JArray issues = _Client.GetIssuePage(page, _PageSize);
+				JArray issues = _Client.GetIssuePage(state, updatedSinceUtc, page, _PageSize);
 
 				foreach (JObject issue in issues.OfType<JObject>()) {
 
@@ -223,7 +333,6 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 				page++;
 			}
 
-			return this.ApplyRecentWrites(result).ToArray();
 		}
 
 		/// <summary>
@@ -943,8 +1052,11 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 		public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
 
-			return SortAndPage(this.GetAllItems().Where((item) => Matches(item, filter)), sortedBy, limit, skip);
+			// a limit below the number of cards keeps the most important ones (in progress, open, closed - newest first)
+			List<WorkItem> matching = this.GetAllItems().Where((item) => Matches(item, filter)).ToList();
+			List<WorkItem> selected = WorkItemImportance.Select(new IEnumerable<WorkItem>[] { matching }, limit > 0 ? limit + Math.Max(0, skip) : 0);
 
+			return SortAndPage(selected, sortedBy, limit, skip);
 		}
 
 		public WorkItem[] GetEntitiesBySearchExpression(string searchExpression, string[] sortedBy, int limit = 100, int skip = 0) {

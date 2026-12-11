@@ -494,6 +494,16 @@ namespace Collaboration.WorkTracking.Boards {
     private readonly BoardFieldLayoutEntry[] _Layout;
     private readonly object _Sync = new object();
     private BoardFieldDefinition[] _Discovered = null;
+    private System.Threading.Tasks.Task _DiscoveryTask = null;
+    private DateTime _LastFailureUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// How long <see cref="GetFieldDefinitions()"/> waits for the FIRST discovery (afterwards the discovery continues in
+    /// the background and the overlay / promoted fields are returned meanwhile).
+    /// </summary>
+    public const int DefaultDiscoveryWaitMilliseconds = 2000;
+
+    private static readonly TimeSpan _RetryAfterFailure = TimeSpan.FromSeconds(60);
 
     /// <param name="discoverFields">Loads the fields of the connected system (may be null = overlay only).</param>
     /// <param name="overlay">The user-defined overlay (may be null = discovered fields only).</param>
@@ -578,9 +588,58 @@ namespace Collaboration.WorkTracking.Boards {
     /// overlay fields are returned and the discovery is retried on the next call.
     /// </summary>
     public BoardFieldDefinition[] GetFieldDefinitions() {
+      return this.GetFieldDefinitions(DefaultDiscoveryWaitMilliseconds);
+    }
 
-      BoardFieldDefinition[] discovered = this.GetDiscoveredFields();
+    /// <summary>
+    /// True while the discovery of the fields of the connected system is not completed (the returned definitions only
+    /// contain the overlay / promoted fields meanwhile).
+    /// </summary>
+    public bool IsDiscoveryPending {
+      get {
+        lock (_Sync) {
+          return _DiscoverFields != null && _Discovered == null;
+        }
+      }
+    }
+
+    /// <summary>
+    /// Starts the discovery in the background (if not done / running) without waiting.
+    /// </summary>
+    public void BeginDiscovery() {
+      this.GetDiscoveryTask();
+    }
+
+    /// <summary>
+    /// Returns the effective field definitions, waiting at most the given time for a running discovery. Promoted fields
+    /// which are not known yet are returned as (read-only) placeholders, so the board keeps its columns / filters.
+    /// </summary>
+    public BoardFieldDefinition[] GetFieldDefinitions(int maxWaitMilliseconds) {
+
+      BoardFieldDefinition[] discovered = this.GetDiscoveredFields(maxWaitMilliseconds);
       BoardFieldDefinition[] effective = _Overlay.Apply(discovered);
+
+      if (discovered.Length == 0 && this.IsDiscoveryPending) {
+
+        List<BoardFieldDefinition> withPlaceholders = new List<BoardFieldDefinition>(effective);
+
+        foreach (string promotedFieldName in _PromotedFieldNames) {
+
+          if (!withPlaceholders.Any((field) => string.Equals(field.FieldName, promotedFieldName, StringComparison.OrdinalIgnoreCase))) {
+
+            BoardFieldDefinition placeholder = new BoardFieldDefinition();
+            placeholder.FieldName = promotedFieldName;
+            placeholder.Label = promotedFieldName;
+            placeholder.FieldType = BoardFieldTypes.String;
+            placeholder.IsGroupable = true;
+            placeholder.IsWritable = false;
+            withPlaceholders.Add(placeholder);
+          }
+
+        }
+
+        effective = withPlaceholders.ToArray();
+      }
 
       foreach (BoardFieldDefinition field in effective) {
         field.IsPromoted = _PromotedFieldNames.Contains(field.FieldName);
@@ -626,7 +685,8 @@ namespace Collaboration.WorkTracking.Boards {
       List<string> result = new List<string>(_BaseFullTextFieldNames);
       HashSet<string> usedNames = new HashSet<string>(_BaseFullTextFieldNames, StringComparer.OrdinalIgnoreCase);
 
-      foreach (BoardFieldDefinition field in this.GetFieldDefinitions()) {
+      // never waits for a running discovery (the field definitions were requested before)
+      foreach (BoardFieldDefinition field in this.GetFieldDefinitions(0)) {
 
         if (!field.IsPromoted || !this.IsSearchable(field.FieldType)) {
           continue;
@@ -655,36 +715,82 @@ namespace Collaboration.WorkTracking.Boards {
       return isLongText && _SearchLongTextFields;
     }
 
-    private BoardFieldDefinition[] GetDiscoveredFields() {
+    /// <summary>
+    /// The discovered fields; the discovery runs on a dedicated thread (it may take long, e.g. many repositories), the
+    /// caller waits at most 'maxWaitMilliseconds'. A failed discovery is retried after 60 seconds at the earliest.
+    /// </summary>
+    private BoardFieldDefinition[] GetDiscoveredFields(int maxWaitMilliseconds) {
 
       if (_DiscoverFields == null) {
         return new BoardFieldDefinition[0];
       }
 
+      System.Threading.Tasks.Task task = this.GetDiscoveryTask();
+
+      if (task != null && maxWaitMilliseconds > 0) {
+        try {
+          task.Wait(maxWaitMilliseconds);
+        }
+        catch (Exception) {
+          // handled within the task
+        }
+      }
+
+      lock (_Sync) {
+        return _Discovered ?? new BoardFieldDefinition[0];
+      }
+
+    }
+
+    private System.Threading.Tasks.Task GetDiscoveryTask() {
+
+      if (_DiscoverFields == null) {
+        return null;
+      }
+
       lock (_Sync) {
 
         if (_Discovered != null) {
-          return _Discovered;
+          return null;
         }
 
-        try {
-
-          BoardFieldDefinition[] discovered = _DiscoverFields.Invoke();
-
-          if (discovered == null) {
-            discovered = new BoardFieldDefinition[0];
-          }
-
-          _Discovered = discovered;
-
-          return _Discovered;
-        }
-        catch (Exception ex) when (ex is InvalidOperationException || ex is System.Net.Http.HttpRequestException || ex is JsonException) {
-          // the board must stay usable without the (optional) field metadata
-          System.Diagnostics.Trace.TraceWarning("Field discovery failed: " + ex.Message);
-          return new BoardFieldDefinition[0];
+        if (_DiscoveryTask == null && DateTime.UtcNow - _LastFailureUtc >= _RetryAfterFailure) {
+          _DiscoveryTask = System.Threading.Tasks.Task.Factory.StartNew(
+            () => this.Discover(), System.Threading.CancellationToken.None,
+            System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default
+          );
         }
 
+        return _DiscoveryTask;
+      }
+
+    }
+
+    private void Discover() {
+
+      try {
+
+        BoardFieldDefinition[] discovered = _DiscoverFields.Invoke();
+
+        lock (_Sync) {
+          _Discovered = discovered ?? new BoardFieldDefinition[0];
+        }
+
+      }
+      catch (Exception ex) {
+
+        // the board must stay usable without the (optional) field metadata
+        System.Diagnostics.Trace.TraceWarning("Field discovery failed: " + ex.Message);
+
+        lock (_Sync) {
+          _LastFailureUtc = DateTime.UtcNow;
+        }
+
+      }
+      finally {
+        lock (_Sync) {
+          _DiscoveryTask = null;
+        }
       }
 
     }

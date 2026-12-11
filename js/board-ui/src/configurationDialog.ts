@@ -98,6 +98,7 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     gitHubAutoIncludeRepositories: false,
     gitHubRepositoryMapping: "Field",
     gitHubAllowRepositoryMoves: false,
+    gitHubClosedIssueDays: 90,
     hiddenWorkItemClasses: [],
     knownWorkItemClasses: [],
     tagSemantics: [],
@@ -871,6 +872,9 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       const directoryInput = createTextInput(configuration.directoryPath);
       directoryInput.placeholder = "e.g. C:\\Boards\\MyBoard or %LOCALAPPDATA%\\UWIboard\\MyBoard";
       const apiKeyInput = createSecretInput(configuration.hasApiKey, "API key of your Trello Power-Up");
+      const closedDaysInput = createTextInput(String(configuration.gitHubClosedIssueDays ?? 90), "number");
+      closedDaysInput.min = "0";
+      closedDaysInput.max = "3650";
       const maxIssuesInput = createTextInput(String(configuration.maxIssues), "number");
       maxIssuesInput.min = "1";
       maxIssuesInput.max = "5000";
@@ -1454,7 +1458,14 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           true
         ));
         rows.push(...gitHubSelection.rows);
-        rows.push(createRow("Max. issues (per repository)", maxIssuesInput));
+        rows.push(createRow(
+          "Max. issues (per repository)", maxIssuesInput,
+          "Open issues are loaded first (most recently updated first), recently closed ones fill the rest."
+        ));
+        rows.push(createRow(
+          "Closed issues of the last ... days", closedDaysInput,
+          "Only closed issues updated within this number of days are loaded (0 = no closed issues). Keeps the loading fast."
+        ));
       } else if (info.type === "AzureDevOps") {
         rows.push(createRow(
           "Personal access token",
@@ -2421,6 +2432,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         gitHubAutoIncludeRepositories: info.type === "GitHubIssues" && gitHubSelection.isAutoInclude(),
         gitHubRepositoryMapping: info.type === "GitHubIssues" ? gitHubSelection.getMapping() : "",
         gitHubAllowRepositoryMoves: info.type === "GitHubIssues" && gitHubSelection.isMovesAllowed(),
+        gitHubClosedIssueDays: closedDaysInput.value.trim() === "" ? 90 : Math.max(0, Number(closedDaysInput.value) || 0),
         serverUrl: serverUrlInput.value.trim(),
         projectName: projectInput.value.trim(),
         workItemType: workItemTypeInput.value.trim(),

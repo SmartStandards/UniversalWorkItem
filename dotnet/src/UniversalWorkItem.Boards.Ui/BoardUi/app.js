@@ -3323,6 +3323,7 @@
 			gitHubAutoIncludeRepositories: false,
 			gitHubRepositoryMapping: "Field",
 			gitHubAllowRepositoryMoves: false,
+			gitHubClosedIssueDays: 90,
 			hiddenWorkItemClasses: [],
 			knownWorkItemClasses: [],
 			tagSemantics: [],
@@ -3854,6 +3855,9 @@
 				const directoryInput = createTextInput(configuration.directoryPath);
 				directoryInput.placeholder = "e.g. C:\\Boards\\MyBoard or %LOCALAPPDATA%\\UWIboard\\MyBoard";
 				const apiKeyInput = createSecretInput(configuration.hasApiKey, "API key of your Trello Power-Up");
+				const closedDaysInput = createTextInput(String(configuration.gitHubClosedIssueDays ?? 90), "number");
+				closedDaysInput.min = "0";
+				closedDaysInput.max = "3650";
 				const maxIssuesInput = createTextInput(String(configuration.maxIssues), "number");
 				maxIssuesInput.min = "1";
 				maxIssuesInput.max = "5000";
@@ -4267,7 +4271,8 @@
 				if (info.type === "GitHubIssues") {
 					rows.push(createRow("Personal access token", tokenInput, "Fine-grained PAT with 'Issues: Read' (or 'Read and write' for editing) and 'Metadata: Read' to list the repositories. Stored encrypted on the server, never sent back to the browser.", true));
 					rows.push(...gitHubSelection.rows);
-					rows.push(createRow("Max. issues (per repository)", maxIssuesInput));
+					rows.push(createRow("Max. issues (per repository)", maxIssuesInput, "Open issues are loaded first (most recently updated first), recently closed ones fill the rest."));
+					rows.push(createRow("Closed issues of the last ... days", closedDaysInput, "Only closed issues updated within this number of days are loaded (0 = no closed issues). Keeps the loading fast."));
 				} else if (info.type === "AzureDevOps") rows.push(createRow("Personal access token", tokenInput, "PAT with scope 'Work Items: Read' (or 'Read & write' for editing). Stored encrypted on the server, never sent back to the browser.", true));
 				else if (info.type === "Trello") rows.push(...createTrelloSetupRows({
 					configuration,
@@ -4978,6 +4983,7 @@
 					gitHubAutoIncludeRepositories: info.type === "GitHubIssues" && gitHubSelection.isAutoInclude(),
 					gitHubRepositoryMapping: info.type === "GitHubIssues" ? gitHubSelection.getMapping() : "",
 					gitHubAllowRepositoryMoves: info.type === "GitHubIssues" && gitHubSelection.isMovesAllowed(),
+					gitHubClosedIssueDays: closedDaysInput.value.trim() === "" ? 90 : Math.max(0, Number(closedDaysInput.value) || 0),
 					serverUrl: serverUrlInput.value.trim(),
 					projectName: projectInput.value.trim(),
 					workItemType: workItemTypeInput.value.trim(),
@@ -5479,6 +5485,53 @@
 			} catch {}
 		}
 	};
+	// src/toasts.ts
+	var MaxToasts = 6;
+	var container = null;
+	function getContainer() {
+		if (container === null || !container.isConnected) {
+			container = document.createElement("div");
+			container.className = "toast-stack";
+			container.setAttribute("role", "alert");
+			document.body.appendChild(container);
+		}
+		return container;
+	}
+	/**
+	* Shows an error message as red toast (top right, closed by a click).
+	*/
+	function showErrorToast(message) {
+		const stack = getContainer();
+		for (const existing of Array.from(stack.children)) if (existing.dataset.message === message) {
+			const count = Number(existing.dataset.count || "1") + 1;
+			existing.dataset.count = String(count);
+			const counter = existing.querySelector(".toast-count");
+			if (counter !== null) counter.textContent = "×" + count;
+			stack.prepend(existing);
+			return;
+		}
+		const toast = document.createElement("div");
+		toast.className = "toast toast-error";
+		toast.dataset.message = message;
+		toast.dataset.count = "1";
+		toast.title = "Click to close";
+		const text = document.createElement("div");
+		text.className = "toast-text";
+		text.textContent = message;
+		toast.appendChild(text);
+		const counter = document.createElement("span");
+		counter.className = "toast-count";
+		toast.appendChild(counter);
+		const close = document.createElement("button");
+		close.type = "button";
+		close.className = "toast-close";
+		close.textContent = "✕";
+		close.setAttribute("aria-label", "Close");
+		toast.appendChild(close);
+		toast.addEventListener("click", () => toast.remove());
+		stack.prepend(toast);
+		while (stack.children.length > MaxToasts) stack.lastElementChild?.remove();
+	}
 	// src/filters.ts
 	var FilterOperatorLabels = {
 		contains: "contains",
@@ -6271,6 +6324,9 @@
 	var BoardApp = class {
 		constructor(root) {
 			this.boards = [];
+			this.backgroundRefreshTimer = 0;
+			this.backgroundRefreshCount = 0;
+			this.backgroundRefreshBoardId = "";
 			this.cards = [];
 			this.viewStates = /* @__PURE__ */ new Map();
 			this.filterStates = /* @__PURE__ */ new Map();
@@ -6492,7 +6548,6 @@
 				button.type = "button";
 				button.className = board.boardId === this.currentBoardId ? "board-rail-item active" : "board-rail-item";
 				button.title = board.title;
-				if (board.boardId === this.currentBoardId) button.style.borderColor = getBoardColor(board.color, board.boardId);
 				button.appendChild(createBoardBadge(board.iconName, board.color, board.boardId));
 				const name = document.createElement("span");
 				name.className = "board-rail-name";
@@ -6612,13 +6667,40 @@
 				let statusText = cards.length + " cards";
 				if (cards.length >= view.cardLimit) statusText += view.newestFirst ? " (limit reached - newest shown)" : " (limit reached - oldest shown)";
 				if (filter !== null) statusText += " (filtered)";
+				if (this.isBoardLoadingInBackground(boardId)) statusText += " - still loading in the background...";
 				this.setStatus(statusText);
+				this.scheduleBackgroundRefresh(boardId);
 			} catch (error) {
 				if (sequence === this.loadSequence) {
 					if (this.loadedBoardId !== boardId) this.setBoardLoadState("failed");
 					this.reportError(error);
 				}
 			}
+		}
+		isBoardLoadingInBackground(boardId) {
+			const board = this.boards.find((candidate) => candidate.boardId === boardId);
+			return board !== void 0 && board.isLoadingInBackground === true;
+		}
+		/**
+		* While the board still loads in the background, its descriptor (field metadata) and its cards are fetched again
+		* every 3 seconds (at most 20 times per board) - the UI stays usable meanwhile.
+		*/
+		scheduleBackgroundRefresh(boardId) {
+			window.clearTimeout(this.backgroundRefreshTimer);
+			if (boardId !== this.backgroundRefreshBoardId) {
+				this.backgroundRefreshBoardId = boardId;
+				this.backgroundRefreshCount = 0;
+			}
+			if (!this.isBoardLoadingInBackground(boardId) || this.backgroundRefreshCount >= 20) return;
+			this.backgroundRefreshTimer = window.setTimeout(async () => {
+				if (this.currentBoardId !== boardId) return;
+				this.backgroundRefreshCount++;
+				try {
+					this.boards = await getBoards();
+					this.renderBoardRail();
+				} catch {}
+				if (this.currentBoardId === boardId) await this.loadCards();
+			}, 3e3);
 		}
 		/**
 		* Shows the loading ring (spinning grey while loading, red and stopped after a failure) instead of the cards.
@@ -7126,6 +7208,7 @@
 			const message = error instanceof Error ? error.message : String(error);
 			this.statusElement.textContent = "Error: " + message;
 			this.statusElement.classList.add("error");
+			showErrorToast(message);
 		}
 	};
 	var appRoot = document.getElementById("app");

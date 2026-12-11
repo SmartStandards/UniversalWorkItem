@@ -13,6 +13,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\GitHubClassLabelMapping.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\GitHubProjectStatusSync.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\GitHubMultiRepositoryWorkItemRepository.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Connectors\WorkItemImportance.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\GitHubIssuesRepository.tmp.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\GitHubIssuesWorkItemRepository.cs" />
   </ItemGroup>

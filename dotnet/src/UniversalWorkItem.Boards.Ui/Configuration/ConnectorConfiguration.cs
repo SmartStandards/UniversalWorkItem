@@ -53,6 +53,7 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _GitHubAutoIncludeRepositories = false;
     private string _GitHubRepositoryMapping = string.Empty;
     private bool _GitHubAllowRepositoryMoves = false;
+    private int _GitHubClosedIssueDays = GitHubIssuesWorkItemRepository.DefaultClosedIssueDays;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
     private string[] _SourceBoardIds = new string[0];
@@ -330,6 +331,19 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     /// <summary>
+    /// GitHub: closed issues are only loaded if they were updated within this number of days (0 = no closed issues;
+    /// default 90). Open issues are always loaded first.
+    /// </summary>
+    public int GitHubClosedIssueDays {
+      get {
+        return _GitHubClosedIssueDays;
+      }
+      set {
+        _GitHubClosedIssueDays = value;
+      }
+    }
+
+    /// <summary>
     /// Work item types (classes, e.g. 'AzureDevOps.Epic') which are never shown on this board - a mandatory
     /// default filter which is combined with every query (default: none = all types are shown).
     /// </summary>
@@ -599,6 +613,7 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _GitHubAutoIncludeRepositories = false;
     private string _GitHubRepositoryMapping = string.Empty;
     private bool _GitHubAllowRepositoryMoves = false;
+    private int _GitHubClosedIssueDays = GitHubIssuesWorkItemRepository.DefaultClosedIssueDays;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
     private string[] _SourceBoardIds = new string[0];
@@ -829,6 +844,19 @@ namespace Collaboration.WorkTracking.Boards {
       }
       set {
         _GitHubAllowRepositoryMoves = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub: closed issues are only loaded if they were updated within this number of days (0 = no closed issues;
+    /// default 90). Open issues are always loaded first.
+    /// </summary>
+    public int GitHubClosedIssueDays {
+      get {
+        return _GitHubClosedIssueDays;
+      }
+      set {
+        _GitHubClosedIssueDays = value;
       }
     }
 

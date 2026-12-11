@@ -55,6 +55,8 @@ export interface ConnectorConfiguration {
   gitHubRepositoryMapping: string;
   /** GitHub (multi-repository): issues may be moved between the repositories (GitHub issue transfer). */
   gitHubAllowRepositoryMoves: boolean;
+  /** GitHub: closed issues are only loaded if updated within this number of days (0 = none, default 90). */
+  gitHubClosedIssueDays: number;
   /** Work item classes (e.g. 'AzureDevOps.Epic') which are never shown on this board. */
   hiddenWorkItemClasses: string[] | null;
   /** The ever discovered work item classes of a single-source board (stable type selection; empty for multi-source boards). */

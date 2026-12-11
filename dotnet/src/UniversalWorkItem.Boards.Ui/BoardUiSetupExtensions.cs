@@ -57,6 +57,13 @@ namespace Collaboration.WorkTracking.Boards {
 
       string routePrefix = NormalizeRoutePrefix(mountPath);
 
+      // the connectors call their systems synchronously (UJMW contracts are synchronous): with the default minimum the
+      // thread pool grows only slowly under such blocking load and ALL requests of the UI stall for seconds
+      int workerThreads;
+      int completionPortThreads;
+      System.Threading.ThreadPool.GetMinThreads(out workerThreads, out completionPortThreads);
+      System.Threading.ThreadPool.SetMinThreads(Math.Max(workerThreads, 64), Math.Max(completionPortThreads, 64));
+
       services.TryAddSingleton<BoardRegistry>();
       // hosts register a persistent store; without one the board metadata only lives in memory
       services.TryAddSingleton<BoardMetadataStore>((serviceProvider) => new BoardMetadataStore(new InMemoryBoardMetadataStorage()));

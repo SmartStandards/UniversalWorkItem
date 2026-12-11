@@ -37,6 +37,20 @@ namespace Collaboration.WorkTracking.Boards {
     private string _BoardId = string.Empty;
     private string _Title = string.Empty;
     private bool _IsReadOnly = false;
+    private bool _IsLoadingInBackground = false;
+
+    /// <summary>
+    /// True while the board still loads data in the background (field metadata, sources which did not answer in
+    /// time): the UI fetches the board (descriptor and cards) again a little later.
+    /// </summary>
+    public bool IsLoadingInBackground {
+      get {
+        return _IsLoadingInBackground;
+      }
+      set {
+        _IsLoadingInBackground = value;
+      }
+    }
     private BoardSource[] _Sources = new BoardSource[0];
     private OriginTransition[] _AllowedOriginTransitions = new OriginTransition[0];
     private BoardFieldDefinition[] _Fields = new BoardFieldDefinition[0];

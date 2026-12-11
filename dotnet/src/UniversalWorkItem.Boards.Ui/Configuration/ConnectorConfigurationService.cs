@@ -140,6 +140,7 @@ namespace Collaboration.WorkTracking.Boards {
   public class ConnectorConfigurationService : IConnectorConfigurationService {
 
     private const int _MaxSampledCards = 2000;
+    private const int _ClassDiscoveryWaitMilliseconds = 4000;
 
     private readonly ConnectorConfigurationStore _Store;
     private readonly BoardRegistry _Registry;
@@ -228,6 +229,7 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.GitHubAutoIncludeRepositories = configuration.GitHubAutoIncludeRepositories;
 				dto.GitHubRepositoryMapping = GitHubMultiRepositoryWorkItemRepository.NormalizeMapping(configuration.GitHubRepositoryMapping);
 				dto.GitHubAllowRepositoryMoves = configuration.GitHubAllowRepositoryMoves;
+				dto.GitHubClosedIssueDays = configuration.GitHubClosedIssueDays;
 				dto.ExternalBoardId = configuration.ExternalBoardId;
 				dto.DirectoryPath = configuration.DirectoryPath;
 				dto.IsReadOnly = configuration.IsReadOnly;
@@ -434,6 +436,7 @@ namespace Collaboration.WorkTracking.Boards {
 				result.GitHubAutoIncludeRepositories = dto.GitHubAutoIncludeRepositories;
 				result.GitHubRepositoryMapping = GitHubMultiRepositoryWorkItemRepository.NormalizeMapping(dto.GitHubRepositoryMapping);
 				result.GitHubAllowRepositoryMoves = dto.GitHubAllowRepositoryMoves;
+				result.GitHubClosedIssueDays = Math.Max(0, dto.GitHubClosedIssueDays);
 
 				// the first repository stays in the legacy fields (board id, descriptions)
 				result.Owner = repositories[0].Split('/')[0];
@@ -870,27 +873,38 @@ namespace Collaboration.WorkTracking.Boards {
 				classes.AddRange(NormalizeFieldNames(stored.KnownWorkItemClasses));
 			}
 
-			try {
-
-				IWorkItemRepository repository = CreateRepository(configuration);
+			// the discovery may take long (many sources) - it runs on a dedicated thread and the dialog waits at most a few
+			// seconds; the persisted list keeps the type selection stable meanwhile (a later call delivers the rest)
+			string boardIdForTrace = configuration.BoardId;
+			System.Threading.Tasks.Task<string[]> discovery = System.Threading.Tasks.Task.Factory.StartNew(() => {
 
 				try {
-					classes.AddRange(DiscoverWorkItemClasses(repository, CreateCatalogProvider(repository)));
-				}
-				finally {
 
-					IDisposable disposable = repository as IDisposable;
+					IWorkItemRepository repository = CreateRepository(configuration);
 
-					if (disposable != null) {
-						disposable.Dispose();
+					try {
+						return DiscoverWorkItemClasses(repository, CreateCatalogProvider(repository));
+					}
+					finally {
+
+						IDisposable disposable = repository as IDisposable;
+
+						if (disposable != null) {
+							disposable.Dispose();
+						}
+
 					}
 
 				}
+				catch (Exception ex) {
+					System.Diagnostics.Trace.TraceWarning("Discovering the work item types of board '" + boardIdForTrace + "' failed: " + ex.Message);
+					return new string[0];
+				}
 
-			}
-			catch (Exception ex) when (IsConnectionProblem(ex)) {
-				// the persisted list keeps the type selection stable while the connected system is not reachable
-				System.Diagnostics.Trace.TraceWarning("Discovering the work item types of board '" + configuration.BoardId + "' failed: " + ex.Message);
+			}, System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default);
+
+			if (discovery.Wait(_ClassDiscoveryWaitMilliseconds)) {
+				classes.AddRange(discovery.Result);
 			}
 
 			// GitHub: the configured (label derived) types are always known, even before an issue carries the label
@@ -1838,17 +1852,22 @@ namespace Collaboration.WorkTracking.Boards {
 			}
 
 			if (IsGitHubMultiRepository(configuration)) {
-				return new GitHubMultiRepositoryWorkItemRepository(
+
+				GitHubMultiRepositoryWorkItemRepository multiRepository = new GitHubMultiRepositoryWorkItemRepository(
 					accessToken, GetGitHubRepositoryNames(configuration), configuration.MaxIssues, configuration.GitHubRepositoryMapping,
 					configuration.GitHubAutoIncludeRepositories, configuration.GitHubExcludedRepositories, configuration.GitHubAllowRepositoryMoves,
 					configuration.ClassLabelMappings
 				);
+				multiRepository.ClosedIssueDays = configuration.GitHubClosedIssueDays;
+
+				return multiRepository;
 			}
 
 			GitHubIssuesWorkItemRepository repository = new GitHubIssuesWorkItemRepository(
 				configuration.Owner, configuration.RepositoryName, accessToken, configuration.MaxIssues
 			);
 			repository.ClassLabelMappings = GitHubClassLabelMapping.GetEffective(configuration.ClassLabelMappings);
+			repository.ClosedIssueDays = configuration.GitHubClosedIssueDays;
 
 			return repository;
 		}

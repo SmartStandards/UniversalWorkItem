@@ -162,6 +162,15 @@ behavior does not change (Q7).
   missing / unknown repository there.
 * Moves: `transferIssue` (GraphQL), then the type / area / state labels and tags are re-applied in the target; the key
   of the card changes (board-side data keyed by the old key, e.g. the manual priority overlay, is not carried over).
+* Performance:
+	* stale-while-revalidate per repository: cached issues (also outdated ones) are delivered immediately and refreshed
+	  in the background; only repositories without cached issues (first load, after own writes) are loaded
+	  synchronously, in parallel (12 at a time),
+	* the statuses of the GitHub project are loaded in the background only (no 5 s wait per repository),
+	* the repository list (automatic inclusion) is loaded synchronously only once, later in the background,
+	* decorated cards are reused as long as a repository delivers the same cached issues.
+	* The cold start is still bounded by the slowest repository (its pages are loaded sequentially, `MaxIssues` per
+	  repository incl. closed issues).
 * Limitations: in the modes `Area` / `Tag` repositories without issues have no column / tag suggestion yet (the value
   has to be typed for the first card); a multi-repository board cannot be a source of a multi-source board (D-GR10,
   rejected with a clear message).

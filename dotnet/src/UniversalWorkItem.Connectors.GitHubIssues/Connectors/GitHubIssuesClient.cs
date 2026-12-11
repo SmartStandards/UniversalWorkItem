@@ -64,8 +64,22 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
     /// NOTE: GitHub also returns pull requests here (they have a 'pull_request' property).
     /// </summary>
     public JArray GetIssuePage(int page, int perPage) {
+      return this.GetIssuePage("all", null, page, perPage);
+    }
 
-      string url = _RepositoryPath + "/issues?state=all&sort=created&direction=desc&per_page=" + perPage + "&page=" + page;
+    /// <summary>
+    /// Loads one page of issues with the given state ('open', 'closed', 'all'), most recently updated first;
+    /// 'updatedSinceUtc' restricts the issues to those updated at or after the given time.
+    /// NOTE: GitHub also returns pull requests here (they have a 'pull_request' property).
+    /// </summary>
+    public JArray GetIssuePage(string state, DateTime? updatedSinceUtc, int page, int perPage) {
+
+      string url = _RepositoryPath + "/issues?state=" + state + "&sort=updated&direction=desc&per_page=" + perPage + "&page=" + page;
+
+      if (updatedSinceUtc.HasValue) {
+        url += "&since=" + Uri.EscapeDataString(updatedSinceUtc.Value.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture));
+      }
+
       string payload = this.Send(HttpMethod.Get, url, null, false);
 
       return JArray.Parse(payload);
