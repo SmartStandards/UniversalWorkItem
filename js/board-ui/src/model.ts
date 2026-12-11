@@ -214,6 +214,12 @@ export interface WorkItem {
   bodyContent?: string;
   /** 'text/plain' | 'text/html' | 'text/markdown' (delivered by the connector). */
   bodyContentMimetype?: string;
+  /** UI only: the card is not (completely) synchronized yet - see pendingCards.ts. */
+  clientSyncState?: "sending" | "syncing" | "offline" | "failed";
+  /** UI only: the id of the outbox entry of a pending card. */
+  clientLocalId?: string;
+  /** UI only: the last error of a pending card. */
+  clientSyncError?: string;
   [fieldName: string]: unknown;
 }
 

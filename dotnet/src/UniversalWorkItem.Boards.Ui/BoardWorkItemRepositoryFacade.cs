@@ -314,13 +314,26 @@ namespace Collaboration.WorkTracking.Boards {
       return this.CurrentRepository.MassupdateBySearchExpression(searchExpression, fields);
     }
 
+    /// <summary>
+    /// Prefix of the error message of writes which failed because the target system was not reachable: the UI keeps
+    /// such writes in its outbox and retries them (see js/board-ui/src/pendingCards.ts).
+    /// </summary>
+    public const string TemporaryFailureMarker = "[temporarily unavailable] ";
+
     public WorkItemIdentity TryAddEntity(WorkItem entity) {
 
       bool hasRoutingKey;
       string routingKey;
       WorkItem providerEntity = ExtractRoutingKey(entity, out hasRoutingKey, out routingKey);
 
-      WorkItemIdentity result = this.CurrentRepository.TryAddEntity(providerEntity);
+      WorkItemIdentity result;
+
+      try {
+        result = this.CurrentRepository.TryAddEntity(providerEntity);
+      }
+      catch (Exception ex) when (IsTemporaryFailure(ex)) {
+        throw new InvalidOperationException(TemporaryFailureMarker + "The target system is not reachable: " + ex.Message, ex);
+      }
 
       if (hasRoutingKey && result != null) {
         this.StoreRoutingKey(result, routingKey);
@@ -362,6 +375,17 @@ namespace Collaboration.WorkTracking.Boards {
     }
 
     public Dictionary<string, object> TryUpdateEntityFields(Dictionary<string, object> fields) {
+
+      try {
+        return this.TryUpdateEntityFieldsCore(fields);
+      }
+      catch (Exception ex) when (IsTemporaryFailure(ex)) {
+        throw new InvalidOperationException(TemporaryFailureMarker + "The target system is not reachable: " + ex.Message, ex);
+      }
+
+    }
+
+    private Dictionary<string, object> TryUpdateEntityFieldsCore(Dictionary<string, object> fields) {
 
       string routingKey;
       Dictionary<string, object> providerFields = ExtractRoutingKey(fields, out routingKey);
@@ -552,6 +576,25 @@ namespace Collaboration.WorkTracking.Boards {
     /// Returns a copy of the entity without the virtual routing field (it must never reach the connected system).
     /// If the entity does not contain the field, the entity itself is returned.
     /// </summary>
+    /// <summary>
+    /// True for connection problems (no network, DNS, timeouts, refused connections) - the write can be repeated later.
+    /// </summary>
+    private static bool IsTemporaryFailure(Exception ex) {
+
+      for (Exception current = ex; current != null; current = current.InnerException) {
+
+        if (
+          current is System.Net.Http.HttpRequestException || current is System.Net.Sockets.SocketException ||
+          current is TimeoutException || current is System.Threading.Tasks.TaskCanceledException
+        ) {
+          return true;
+        }
+
+      }
+
+      return false;
+    }
+
     private static WorkItem ExtractRoutingKey(WorkItem entity, out bool hasRoutingKey, out string routingKey) {
 
       hasRoutingKey = false;

@@ -91,6 +91,38 @@ Cards no longer show a fixed set of standard fields (state, tags, ...) unconditi
 | U27 | Only tags with explicit settings are persisted: colors as `ConnectorConfiguration.TagColors` (board-scoped), meanings as `TagSemantics`. `BoardCatalogService` applies the board tag colors to the catalog. |
 | U28 | "Shown work item types" lives on the General tab (below Appearance); the Delete button is a small button at the right edge of the board heading. |
 
+## 6a. Optimistic Card Creation with Outbox (implemented)
+
+New cards appear on the board **immediately**; the full roundtrip (create -> sync of the connector -> reload) runs in
+the background. Motivation: (a) **transparency** instead of waiting (e.g. the issue list of GitHub lags behind for
+seconds), (b) **robustness** and limited **offline capability** (retry while the backend / target system is not reachable).
+
+* `js/board-ui/src/pendingCards.ts` (`PendingCardOutbox`) queues the card (`TryAddEntity` payload) and persists the
+  queue in the local storage (`uwi-board-outbox-v1`) - pending cards survive a reload / restart of the app.
+* The card is rendered as placeholder at its target position with **stripes running around its outer edge**:
+
+| State | Meaning | Border |
+| --- | --- | --- |
+| `sending` | the request is running | blue, fast |
+| `syncing` | created (key known), waiting until a reload delivers the card (reload every 3 s, at most 2 min) | green, calm |
+| `offline` | backend or target system not reachable - retried automatically (2 s, 5 s, 10 s, 30 s, 60 s, and immediately on the browser's `online` event); click = try now | amber, slow |
+| `failed` | rejected by the backend (validation, permissions, ...); click = try again or discard | red, static |
+
+* Temporary failures: network errors of the browser (`fetch` throws), HTTP 408/429/502/503/504 and connection problems
+  of the target system, which the backend reports with the prefix `[temporarily unavailable]`
+  (`BoardWorkItemRepositoryFacade.TemporaryFailureMarker`).
+* **No duplicates on retry**: a lost response may hide a successful create, so before a card is sent again the board is
+  reloaded and a card with the same title / type created after the card was queued is adopted instead.
+* **Main goal: transparency on creation** - the card is visible at once, so nobody creates it a second time because
+  nothing appeared.
+* **Strict rule for pending cards:** nothing that could change or move the card within the target provider is allowed
+  until it is synchronized (no drag and drop, no field / state / area / type changes, no context menu, no editor).
+  **Only the title** can be edited inline (use case: taking notes while offline): a card which was not sent yet gets
+  the title within its payload, an already sent / created card gets it as separate update after the create (retried
+  while the target is not reachable; the placeholder stays until the update is done).
+* Background reloads do not interrupt an inline edit (rendering is deferred until the edit is finished).
+* Limitation: only new cards use the outbox yet; updates (moves, edits) are still sent synchronously.
+
 ## 7. Further Candidates
 
 | Candidate | Notes |

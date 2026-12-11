@@ -32,6 +32,8 @@ export interface BoardCallbacks {
   onCardDropped: ((card: WorkItem, target: DropTarget) => void) | null;
   /** Opens the card (editor). */
   onCardOpened: (card: WorkItem) => void;
+  /** Pending (not yet synchronized) cards: the title was edited inline (the only allowed change). */
+  onPendingTitleChanged?: (card: WorkItem, title: string) => void;
   /** A tag within a card was clicked (e.g. adds a tag filter); undefined = tags are not clickable. */
   onTagClicked?: (tag: string) => void;
   /** The title of a card was edited inline; undefined = titles are not editable (read-only board). */
@@ -286,6 +288,13 @@ function makeDropZone(zone: HTMLElement, cardContainer: HTMLElement, context: Dr
 }
 
 // cards
+
+const PendingStateTexts: Record<string, string> = {
+  sending: "Creating the card...",
+  syncing: "Created - waiting for the synchronization...",
+  offline: "Not reachable - the card is sent again automatically (click: try now)",
+  failed: "The card could not be created (click: try again / discard)"
+};
 
 /**
  * Creates the identity line of a card, e.g. 'BUG #123' (the id shows the origin as tooltip).
@@ -587,10 +596,26 @@ function appendEmptyFieldsToggle(element: HTMLElement, card: WorkItem, standardF
   element.appendChild(toggle);
 }
 
-function createCard(card: WorkItem, callbacks: BoardCallbacks): HTMLElement {
+function createCard(card: WorkItem, originalCallbacks: BoardCallbacks): HTMLElement {
   const element = createElement("article", "card");
   element.style.borderLeftColor = getCardColor(card);
   element.title = "Priority: " + String(card.manualReorderedPriority);
+
+  // pending cards (not yet synchronized, see pendingCards.ts): animated border; until the card is synchronized
+  // nothing may change it within the target system (move, fields, context menu) - only the title can be edited
+  let callbacks = originalCallbacks;
+  if (card.clientSyncState) {
+    element.classList.add("card-sync", "card-sync-" + card.clientSyncState);
+    element.title = PendingStateTexts[card.clientSyncState] + (card.clientSyncError ? "\n" + card.clientSyncError : "");
+    callbacks = {
+      ...originalCallbacks,
+      onCardDropped: null,
+      onTitleChanged: originalCallbacks.onPendingTitleChanged,
+      onCardContextMenu: undefined,
+      onFieldChanged: undefined,
+      onStandardFieldChanged: undefined
+    };
+  }
 
   element.appendChild(createCardIdentity(card, "card-identity"));
   const title = createElement("div", "card-title", card.title);

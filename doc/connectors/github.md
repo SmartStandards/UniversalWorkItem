@@ -28,6 +28,33 @@ keep their type.
 * Configured types are always part of the known work item types of the board (`KnownWorkItemClasses`), even before an
   issue carries the label, so they can be shown/hidden and colored.
 
+## States and the GitHub project status (optional)
+
+An issue itself only knows `open` / `closed`. The columns *Backlog*, *Todo*, *In Progress*, *In Review*, *Done* are the
+single select field **Status** of a GitHub project (Projects v2) which is linked to the repository.
+
+| Project status | State |
+|---|---|
+| Backlog | `New` |
+| Todo / Ready | `New.Todo` / `New.Ready` |
+| In Progress | `Working` |
+| In Review | `Working.InReview` |
+| Blocked / On hold | `Suspended` |
+| Done | `Done` |
+| options named like a state (e.g. `Working.Test`) | as they are |
+
+* **Read** (open issues): the `state:` label wins; without label the project status is used; otherwise `New`. Closed
+  issues: `Done` / `Discontinued` from the close reason.
+* **Write**: a state change is ALWAYS written as label (robust base) and additionally, in the background, as project
+  status (the issue is added to the project if necessary). Only if the chosen option represents the state exactly, the
+  then redundant `state:` label is removed afterwards - from then on moves within the GitHub project are reflected.
+* **Robustness** (`GitHubProjectStatusSync`, GraphQL): active only with a token and exactly ONE open project with a
+  `Status` field linked to the repository. Nothing is ever thrown to the board: failures (missing token scope, no
+  project, rate limit, ...) are traced and pause the sync for 10 minutes, the labels keep representing the state.
+  The statuses are refreshed in the background at most every 60 seconds; only the very first load waits up to 5 seconds.
+* Token: classic PAT with scope `project` (or `read:project` for reading), fine-grained PAT with *Projects* permission
+  of the owning organization. Without it the connector simply works with labels.
+
 ## Reliability of writes
 
 * The labels of a new issue are verified after the creation and added explicitly if GitHub dropped them (this happens

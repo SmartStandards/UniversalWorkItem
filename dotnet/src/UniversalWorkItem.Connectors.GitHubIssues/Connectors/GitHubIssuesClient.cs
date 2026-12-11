@@ -118,6 +118,38 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
       return JArray.Parse(payload);
     }
 
+    /// <summary>
+    /// Removes one label from an issue (a label which is not assigned is ignored).
+    /// </summary>
+    public void RemoveLabel(int number, string label) {
+      this.Send(HttpMethod.Delete, _RepositoryPath + "/issues/" + number + "/labels/" + Uri.EscapeDataString(label), null, true);
+    }
+
+    /// <summary>
+    /// Executes a GraphQL query / mutation and returns its 'data' (throws if GitHub reports errors).
+    /// </summary>
+    public JObject PostGraphQL(string query, JObject variables) {
+
+      JObject body = new JObject();
+      body["query"] = query;
+      body["variables"] = variables ?? new JObject();
+
+      JObject response = JObject.Parse(this.Send(HttpMethod.Post, "graphql", body, false));
+      JArray errors = response["errors"] as JArray;
+
+      if (errors != null && errors.Count > 0) {
+        throw new InvalidOperationException("GitHub GraphQL failed: " + (string)errors[0]["message"]);
+      }
+
+      JObject data = response["data"] as JObject;
+
+      if (data == null) {
+        throw new InvalidOperationException("GitHub GraphQL returned no data.");
+      }
+
+      return data;
+    }
+
     private string Send(HttpMethod method, string relativeUrl, JObject body, bool allowNotFound) {
 
       using (HttpRequestMessage request = new HttpRequestMessage(method, relativeUrl)) {

@@ -17,6 +17,10 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 	///   * ProgressState: open -> 'New', closed (completed) -> 'Done', closed (not planned) -> 'Discontinued';
 	///     a label 'state:...' refines the state (e.g. 'state:Working.Implementation')
 	///   * ConcernArea: label 'area:...' (default '/'), Tags: all other labels, AssignedTo: first assignee
+	///   * ProgressState of open issues: the 'state:' label wins; without label the 'Status' of the linked GitHub project
+	///     ('Backlog' -> New, 'Todo' -> New.Todo, 'In Progress' -> Working, 'In Review' -> Working.InReview, ...) is used.
+	///     State changes are written as label AND (optional, in the background) as project status; the label is removed
+	///     after the project status represents the state exactly (see <see cref="GitHubProjectStatusSync"/>).
 	///   * Class: derived from labels via <see cref="ClassLabelMappings"/> (e.g. label 'EPIC' -> 'GitHub.Epic'); the type
 	///     labels are maintained by the connector and are not part of the tags
 	///   * pull requests are skipped
@@ -47,6 +51,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		private DateTime _CacheTimestamp = DateTime.MinValue;
 		private readonly Dictionary<string, long> _PriorityOverlay = new Dictionary<string, long>(StringComparer.Ordinal);
 		private GitHubClassLabelMapping[] _ClassLabelMappings = GitHubClassLabelMapping.CreateDefaults();
+		private readonly GitHubProjectStatusSync _ProjectSync;
 
 		// issues written by this instance (create / update responses): the issue list endpoint of GitHub lags behind
 		// for a while, so these are laid over the loaded list until GitHub delivers the same (or a newer) version
@@ -66,6 +71,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			_Client = new GitHubIssuesClient(owner, repositoryName, accessToken);
 			_Owner = owner.Trim();
 			_RepositoryName = repositoryName.Trim();
+			_ProjectSync = new GitHubProjectStatusSync(_Client, _Owner, _RepositoryName, !string.IsNullOrWhiteSpace(accessToken));
 			_Origin = BuildOrigin(_Owner, _RepositoryName);
 			_MaxIssues = Math.Max(1, maxIssues);
 			_CacheDuration = TimeSpan.FromSeconds(Math.Max(0, cacheSeconds));
@@ -149,6 +155,9 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			List<WorkItem> result = new List<WorkItem>();
 			int page = 1;
 
+			// optional: the statuses of the linked project are loaded in the background (never blocks / fails the load)
+			_ProjectSync.EnsureFresh(5000);
+
 			while (result.Count < _MaxIssues) {
 
 				JArray issues = _Client.GetIssuePage(page, _PageSize);
@@ -175,6 +184,29 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			}
 
 			return this.ApplyRecentWrites(result).ToArray();
+		}
+
+		/// <summary>
+		/// Optional, in the background: sets the status of the linked GitHub project; if the status represents the state
+		/// exactly, the (then redundant) 'state:' label is removed. Never throws.
+		/// </summary>
+		private void SyncProjectStatus(int number, string nodeId, string state) {
+
+			if (state.Length == 0) {
+				state = "New";
+			}
+
+			_ProjectSync.SetStateInBackground(number, nodeId, state, () => {
+				try {
+					_Client.RemoveLabel(number, _StateLabelPrefix + state);
+					this.InvalidateCache();
+				}
+				catch (Exception ex) {
+					// the label keeps representing the state - nothing is lost
+					System.Diagnostics.Trace.TraceWarning("Removing the state label of #" + number + " failed: " + ex.Message);
+				}
+			});
+
 		}
 
 		/// <summary>
@@ -256,7 +288,9 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			string stateLabel = FindPrefixedLabel(labels, _StateLabelPrefix);
 
 			item.ConcernArea = NormalizeArea(areaLabel);
-			item.ProgressState = MapState(GetString(issue, "state"), GetString(issue, "state_reason"), stateLabel);
+			item.ProgressState = MapState(
+				GetString(issue, "state"), GetString(issue, "state_reason"), stateLabel ?? _ProjectSync.TryGetState((int)issueNumber)
+			);
 			item.Class = this.GetClassFromLabels(labels);
 			item.Tags = labels.Where((label) => !this.IsReservedLabel(label)).ToArray();
 
@@ -1015,6 +1049,13 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			this.InvalidateCache();
 
+			foreach (KeyValuePair<string, object> field in fields) {
+				// only real state changes are synchronized (full-entity updates always contain the state)
+				if (IsField(field.Key, nameof(WorkItem.ProgressState)) && !string.Equals(ToText(field.Value).Trim(), currentItem.ProgressState, StringComparison.OrdinalIgnoreCase)) {
+					this.SyncProjectStatus(number, GetString(current, "node_id"), ToText(field.Value).Trim());
+				}
+			}
+
 			return updatedFields;
 		}
 
@@ -1309,6 +1350,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			}
 
 			this.RememberWrite(created);
+			this.SyncProjectStatus(number, GetString(created, "node_id"), (entity.ProgressState ?? string.Empty).Trim());
 
 			if (entity.ManualReorderedPriority != 0) {
 				lock (_PriorityOverlay) {

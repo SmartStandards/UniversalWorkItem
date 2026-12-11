@@ -16,6 +16,7 @@ import { DropTarget, renderBoard, renderMobileBoard } from "./boardRenderer";
 import { openCardEditor } from "./cardEditor";
 import { ContextMenuItem, showContextMenu } from "./contextMenu";
 import { openConfigurationDialog } from "./configurationDialog";
+import { PendingCardEntry, PendingCardOutbox } from "./pendingCards";
 import { FilterBar } from "./filterBar";
 import { FilterChip, buildFilterTree, getFilterableFields } from "./filters";
 import { Assignment, ColumnNode, countHiddenColumns, isAreaWithin } from "./columns";
@@ -417,6 +418,17 @@ class BoardApp {
   private filteredBoardId = "";
   private catalogBoardId = "";
   private loadSequence = 0;
+
+  // new cards are shown immediately and sent in the background (persisted, retried while offline)
+  private readonly outbox: PendingCardOutbox = new PendingCardOutbox({
+    send: (boardId, card) => addCard(boardId, card as Partial<WorkItem>),
+    updateTitle: async (boardId, key, title) => {
+      await tryUpdateCardFields(boardId, { origin: key.origin, originRelatedId: key.originRelatedId } as WorkItem, { Title: title });
+    },
+    reload: () => this.reloadForOutbox(),
+    findCreated: (entry) => this.findCreatedCard(entry),
+    onChanged: () => this.render()
+  });
   /** The board whose cards are currently held in 'cards' (empty while none is loaded). */
   private loadedBoardId = "";
   /** While not "none", the board area shows the loading ring instead of cards ("failed": red, stopped). */
@@ -902,9 +914,21 @@ class BoardApp {
     this.cardOrderSelector.value = view.newestFirst ? "newest" : "oldest";
   }
 
+  private deferredRenderTimer = 0;
+
   private render(): void {
+    // an inline edit on a card (e.g. the title of a pending card while it is synchronized) must not be interrupted
+    // by a background reload: rendering is deferred until the edit is finished
+    window.clearTimeout(this.deferredRenderTimer);
+    if (this.boardElement.querySelector(".card.editing") !== null) {
+      this.deferredRenderTimer = window.setTimeout(() => this.render(), 400);
+      return;
+    }
+
     const board = this.currentBoard;
     const isReadOnly = board === undefined || board.isReadOnly;
+    // the loaded cards plus the pending (not yet synchronized) new cards of the board
+    const cards = this.loadedBoardId ? this.outbox.merge(this.loadedBoardId, this.cards) : this.cards;
 
     if (this.currentBoardId) {
       saveViewState(this.currentBoardId, this.currentView);
@@ -924,7 +948,7 @@ class BoardApp {
       // mouse: drag and drop within the column and (via the column tabs / the screen edges) into other columns;
       // touch: cards are moved via the editor
       this.boardElement.classList.add("mobile");
-      renderMobileBoard(this.boardElement, this.cards, this.currentView, {
+      renderMobileBoard(this.boardElement, cards, this.currentView, {
         onViewChanged: () => this.render(),
         onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
         onCardOpened: (card) => this.editCard(card),
@@ -942,12 +966,13 @@ class BoardApp {
     }
 
     this.boardElement.classList.remove("mobile");
-    renderBoard(this.boardElement, this.cards, this.currentView, {
+    renderBoard(this.boardElement, cards, this.currentView, {
       onViewChanged: () => this.render(),
       onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
       onCardOpened: (card) => this.editCard(card),
       onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
       onTitleChanged: isReadOnly ? undefined : (card, title) => this.updateCard(card, { Title: title }),
+      onPendingTitleChanged: (card, title) => this.outbox.setTitle(card.clientLocalId || "", title),
       onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly),
       getColumnMenuItems: isReadOnly ? undefined : (node) => this.getRoutingColumnMenuItems(node),
       onCreateCard: isReadOnly ? undefined : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
@@ -1051,15 +1076,63 @@ class BoardApp {
         newCard[toWireFieldName(fieldName)] = values[fieldName];
       }
 
-      this.setStatus("Saving...");
-      const key = await addCard(this.currentBoardId, newCard as Partial<WorkItem>);
-      if (key === null) {
-        throw new Error("The card could not be created.");
-      }
-      await this.loadCards();
-      this.setStatus("Card created: " + key.origin + " #" + key.originRelatedId);
+      // the card is shown immediately (marked as pending) and created in the background
+      this.outbox.add(this.currentBoardId, newCard);
+      this.setStatus("Card created - synchronizing...");
     } catch (error) {
       this.reportError(error);
+    }
+  }
+
+  /** Outbox: reloads the cards of the current board (waiting for created cards / before a card is sent again). */
+  private async reloadForOutbox(): Promise<void> {
+    if (this.currentBoardId && this.boardLoadState === "none") {
+      await this.loadCards();
+    }
+  }
+
+  /**
+   * Outbox: a card which was created by an attempt whose response got lost (same title / type, created after the
+   * card was queued) - prevents duplicates when the card is sent again.
+   */
+  private findCreatedCard(entry: PendingCardEntry): { origin: string; originRelatedId: string } | null {
+    if (entry.boardId !== this.loadedBoardId) {
+      return null;
+    }
+    const title = String(entry.card["title"] || "");
+    const workItemClass = entry.card["class"] ? String(entry.card["class"]) : "";
+    const toleranceMs = 5 * 60 * 1000;
+    for (const card of this.cards) {
+      if (card.title !== title || (workItemClass && card.class && card.class !== workItemClass)) {
+        continue;
+      }
+      const created = card["createdTimestamp"] ? Date.parse(String(card["createdTimestamp"])) : NaN;
+      if (!isNaN(created) && created >= entry.createdAt - toleranceMs) {
+        return { origin: card.origin, originRelatedId: card.originRelatedId };
+      }
+    }
+    return null;
+  }
+
+  /** A click on a pending card: failed cards can be sent again or discarded, the others only show their state. */
+  private handlePendingCard(card: WorkItem): void {
+    const localId = card.clientLocalId || "";
+    switch (card.clientSyncState) {
+      case "failed":
+        if (window.confirm("The card could not be created:\n" + (card.clientSyncError || "") + "\n\nOK = try again, Cancel = discard the card")) {
+          this.outbox.retry(localId);
+        } else if (window.confirm("Discard the card '" + card.title + "'?")) {
+          this.outbox.discard(localId);
+        }
+        return;
+      case "offline":
+        if (window.confirm("The card is not created yet - the target is not reachable (" + (card.clientSyncError || "") +
+          "). It is sent again automatically.\n\nOK = try again now, Cancel = keep waiting")) {
+          this.outbox.retry(localId);
+        }
+        return;
+      default:
+        this.setStatus("The card is being synchronized...");
     }
   }
 
@@ -1331,6 +1404,10 @@ class BoardApp {
    * Opens the card editor and saves the changed fields via 'TryUpdateEntityFields'.
    */
   private async editCard(card: WorkItem): Promise<void> {
+    if (card.clientSyncState) {
+      this.handlePendingCard(card);
+      return;
+    }
     const board = this.currentBoard;
     const isReadOnly = board === undefined || board.isReadOnly;
 

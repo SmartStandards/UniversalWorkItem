@@ -1338,6 +1338,12 @@
 			});
 		});
 	}
+	var PendingStateTexts = {
+		sending: "Creating the card...",
+		syncing: "Created - waiting for the synchronization...",
+		offline: "Not reachable - the card is sent again automatically (click: try now)",
+		failed: "The card could not be created (click: try again / discard)"
+	};
 	/**
 	* Creates the identity line of a card, e.g. 'BUG #123' (the id shows the origin as tooltip).
 	*/
@@ -1556,10 +1562,23 @@
 		});
 		element.appendChild(toggle);
 	}
-	function createCard(card, callbacks) {
+	function createCard(card, originalCallbacks) {
 		const element = createElement$2("article", "card");
 		element.style.borderLeftColor = getCardColor(card);
 		element.title = "Priority: " + String(card.manualReorderedPriority);
+		let callbacks = originalCallbacks;
+		if (card.clientSyncState) {
+			element.classList.add("card-sync", "card-sync-" + card.clientSyncState);
+			element.title = PendingStateTexts[card.clientSyncState] + (card.clientSyncError ? "\n" + card.clientSyncError : "");
+			callbacks = {
+				...originalCallbacks,
+				onCardDropped: null,
+				onTitleChanged: originalCallbacks.onPendingTitleChanged,
+				onCardContextMenu: void 0,
+				onFieldChanged: void 0,
+				onStandardFieldChanged: void 0
+			};
+		}
 		element.appendChild(createCardIdentity(card, "card-identity"));
 		const title = createElement$2("div", "card-title", card.title);
 		element.appendChild(title);
@@ -5012,6 +5031,261 @@
 			});
 		});
 	}
+	// src/pendingCards.ts
+	var StorageKey = "uwi-board-outbox-v1";
+	var TemporaryFailureMarker = "[temporarily unavailable]";
+	var RetryDelays = [
+		2e3,
+		5e3,
+		1e4,
+		3e4,
+		6e4
+	];
+	/** How long a created card is waited for within the reloaded cards (it may be filtered out by the view). */
+	var SyncTimeout = 12e4;
+	var SyncReloadInterval = 3e3;
+	/**
+	* True for errors which may disappear by themselves: no network / backend not reachable (fetch throws a TypeError),
+	* gateway / server overload status codes and connection problems of the target system reported by the backend.
+	*/
+	function isTemporaryFailure(error) {
+		if (error instanceof UjmwFaultError) return error.message.indexOf(TemporaryFailureMarker) >= 0;
+		if (error instanceof TypeError) return true;
+		const message = error instanceof Error ? error.message : String(error);
+		return /^HTTP (0|408|429|50[234])\b/.test(message);
+	}
+	function createLocalId() {
+		return "local-" + Date.now().toString(36) + "-" + Math.random().toString(36).substring(2, 10);
+	}
+	var PendingCardOutbox = class {
+		constructor(options) {
+			this.options = options;
+			this.entries = [];
+			this.timer = 0;
+			this.processing = false;
+			this.entries = this.load();
+			for (const entry of this.entries) if (entry.state === "sending") {
+				entry.state = "offline";
+				entry.nextAttemptAt = 0;
+			}
+			this.save();
+			window.addEventListener("online", () => this.retryOffline());
+			this.schedule(0);
+		}
+		/** Queues a new card and starts sending it. */
+		add(boardId, card) {
+			const entry = {
+				localId: createLocalId(),
+				boardId,
+				card,
+				createdAt: Date.now(),
+				state: "sending",
+				attempts: 0,
+				lastError: "",
+				key: null,
+				nextAttemptAt: 0,
+				createdRemotelyAt: 0
+			};
+			this.entries.push(entry);
+			this.changed();
+			this.schedule(0);
+			return entry;
+		}
+		getEntries(boardId) {
+			return this.entries.filter((entry) => entry.boardId === boardId);
+		}
+		find(localId) {
+			return this.entries.find((entry) => entry.localId === localId);
+		}
+		/**
+		* The cards of the board including the pending ones (as placeholders marked with 'clientSyncState'); a pending card
+		* whose key is part of the loaded cards has completed the roundtrip and is removed from the outbox.
+		*/
+		merge(boardId, loadedCards) {
+			const loadedKeys = new Set(loadedCards.map((card) => card.origin + "#" + card.originRelatedId));
+			let removed = false;
+			const hiddenKeys = /* @__PURE__ */ new Set();
+			const placeholders = [];
+			for (const entry of this.entries.slice()) {
+				if (entry.boardId !== boardId) continue;
+				const keyText = entry.key !== null ? entry.key.origin + "#" + entry.key.originRelatedId : "";
+				if (keyText && loadedKeys.has(keyText)) {
+					if (!entry.titleUpdatePending) {
+						this.entries.splice(this.entries.indexOf(entry), 1);
+						removed = true;
+						continue;
+					}
+					hiddenKeys.add(keyText);
+				}
+				placeholders.push(this.toPlaceholder(entry));
+			}
+			const result = loadedCards.filter((card) => !hiddenKeys.has(card.origin + "#" + card.originRelatedId)).concat(placeholders);
+			if (removed) this.save();
+			return result;
+		}
+		/**
+		* Changes the title of a pending card (the only change which is allowed until the card is synchronized): cards which
+		* were not sent yet get the new title within their payload, already sent / created cards get it as update afterwards.
+		*/
+		setTitle(localId, title) {
+			const entry = this.find(localId);
+			if (entry === void 0 || title.trim().length === 0) return;
+			entry.card = {
+				...entry.card,
+				title: title.trim()
+			};
+			if (entry.state === "sending" || entry.state === "syncing") entry.titleUpdatePending = true;
+			this.changed();
+			this.schedule(0);
+		}
+		/** Sends a failed / offline card again (immediately). */
+		retry(localId) {
+			const entry = this.find(localId);
+			if (entry === void 0 || entry.state === "sending" || entry.state === "syncing") return;
+			entry.state = "offline";
+			entry.nextAttemptAt = 0;
+			this.changed();
+			this.schedule(0);
+		}
+		/** Removes a card from the outbox (it is not created). */
+		discard(localId) {
+			const entry = this.find(localId);
+			if (entry === void 0 || entry.state === "sending") return;
+			this.entries.splice(this.entries.indexOf(entry), 1);
+			this.changed();
+		}
+		retryOffline() {
+			for (const entry of this.entries) if (entry.state === "offline") entry.nextAttemptAt = 0;
+			this.schedule(0);
+		}
+		toPlaceholder(entry) {
+			const card = { ...entry.card };
+			card.origin = entry.key !== null ? entry.key.origin : "";
+			card.originRelatedId = entry.key !== null ? entry.key.originRelatedId : "new";
+			card.title = String(entry.card["title"] || "");
+			card.concernArea = String(entry.card["concernArea"] || "/");
+			card.progressState = String(entry.card["progressState"] || "New");
+			card.manualReorderedPriority = Number(entry.card["manualReorderedPriority"]) || 0;
+			card.assignedTo = String(entry.card["assignedTo"] || "");
+			card.tags = entry.card["tags"] || [];
+			card.clientSyncState = entry.state;
+			card.clientLocalId = entry.localId;
+			card.clientSyncError = entry.lastError;
+			return card;
+		}
+		schedule(delay) {
+			window.clearTimeout(this.timer);
+			this.timer = window.setTimeout(() => {
+				this.process();
+			}, Math.max(0, delay));
+		}
+		async process() {
+			if (this.processing) return;
+			this.processing = true;
+			try {
+				const now = Date.now();
+				for (const entry of this.entries.slice()) if ((entry.state === "sending" || entry.state === "offline") && entry.nextAttemptAt <= now) await this.send(entry);
+				for (const entry of this.entries.slice()) if (entry.state === "syncing" && entry.titleUpdatePending && entry.key !== null && entry.nextAttemptAt <= Date.now()) await this.sendTitle(entry);
+				let needsReload = false;
+				for (const entry of this.entries.slice()) {
+					if (entry.state !== "syncing") continue;
+					if (Date.now() - entry.createdRemotelyAt > SyncTimeout && !entry.titleUpdatePending) {
+						this.entries.splice(this.entries.indexOf(entry), 1);
+						this.changed();
+					} else needsReload = true;
+				}
+				if (needsReload) try {
+					await this.options.reload();
+				} catch {}
+			} finally {
+				this.processing = false;
+			}
+			this.scheduleNext();
+		}
+		scheduleNext() {
+			let next = Number.MAX_VALUE;
+			for (const entry of this.entries) if (entry.state === "syncing") next = Math.min(next, Date.now() + SyncReloadInterval);
+			else if (entry.state === "sending" || entry.state === "offline") next = Math.min(next, entry.nextAttemptAt);
+			if (next !== Number.MAX_VALUE) this.schedule(next - Date.now());
+		}
+		async send(entry) {
+			if (entry.attempts > 0) try {
+				await this.options.reload();
+				const existing = this.options.findCreated(entry);
+				if (existing !== null) {
+					this.markCreated(entry, existing);
+					return;
+				}
+			} catch (error) {
+				if (isTemporaryFailure(error)) {
+					this.markOffline(entry, error);
+					return;
+				}
+			}
+			entry.state = "sending";
+			entry.attempts++;
+			entry.titleUpdatePending = false;
+			this.changed();
+			try {
+				const key = await this.options.send(entry.boardId, entry.card);
+				if (key === null) throw new Error("The card could not be created.");
+				this.markCreated(entry, key);
+			} catch (error) {
+				if (isTemporaryFailure(error)) this.markOffline(entry, error);
+				else {
+					entry.state = "failed";
+					entry.lastError = error instanceof Error ? error.message : String(error);
+					this.changed();
+				}
+			}
+		}
+		async sendTitle(entry) {
+			try {
+				await this.options.updateTitle(entry.boardId, entry.key, String(entry.card["title"] || ""));
+				entry.titleUpdatePending = false;
+				entry.lastError = "";
+				entry.createdRemotelyAt = Date.now();
+			} catch (error) {
+				entry.lastError = error instanceof Error ? error.message : String(error);
+				if (isTemporaryFailure(error)) entry.nextAttemptAt = Date.now() + RetryDelays[RetryDelays.length - 1];
+				else entry.titleUpdatePending = false;
+			}
+			this.changed();
+		}
+		markCreated(entry, key) {
+			entry.key = key;
+			entry.state = "syncing";
+			entry.lastError = "";
+			entry.createdRemotelyAt = Date.now();
+			entry.nextAttemptAt = 0;
+			this.changed();
+		}
+		markOffline(entry, error) {
+			entry.state = "offline";
+			entry.lastError = error instanceof Error ? error.message : String(error);
+			entry.nextAttemptAt = Date.now() + RetryDelays[Math.min(Math.max(entry.attempts - 1, 0), RetryDelays.length - 1)];
+			this.changed();
+		}
+		changed() {
+			this.save();
+			this.options.onChanged();
+		}
+		load() {
+			try {
+				const text = window.localStorage.getItem(StorageKey);
+				if (text) {
+					const parsed = JSON.parse(text);
+					if (Array.isArray(parsed)) return parsed;
+				}
+			} catch {}
+			return [];
+		}
+		save() {
+			try {
+				window.localStorage.setItem(StorageKey, JSON.stringify(this.entries));
+			} catch {}
+		}
+	};
 	// src/filters.ts
 	var FilterOperatorLabels = {
 		contains: "contains",
@@ -5811,6 +6085,18 @@
 			this.filteredBoardId = "";
 			this.catalogBoardId = "";
 			this.loadSequence = 0;
+			this.outbox = new PendingCardOutbox({
+				send: (boardId, card) => addCard(boardId, card),
+				updateTitle: async (boardId, key, title) => {
+					await tryUpdateCardFields(boardId, {
+						origin: key.origin,
+						originRelatedId: key.originRelatedId
+					}, { Title: title });
+				},
+				reload: () => this.reloadForOutbox(),
+				findCreated: (entry) => this.findCreatedCard(entry),
+				onChanged: () => this.render()
+			});
 			this.loadedBoardId = "";
 			this.boardLoadState = "none";
 			this.pendingUpdate = Promise.resolve();
@@ -5837,6 +6123,7 @@
 			this.mobileBoardList = document.createElement("div");
 			this.mobileQuery = window.matchMedia("(max-width: 700px)");
 			this.mobileColumnIndex = 0;
+			this.deferredRenderTimer = 0;
 			const toolbar = document.createElement("header");
 			toolbar.className = "toolbar";
 			this.readOnlyBadge.className = "readonly-badge";
@@ -6212,8 +6499,14 @@
 			this.cardOrderSelector.value = view.newestFirst ? "newest" : "oldest";
 		}
 		render() {
+			window.clearTimeout(this.deferredRenderTimer);
+			if (this.boardElement.querySelector(".card.editing") !== null) {
+				this.deferredRenderTimer = window.setTimeout(() => this.render(), 400);
+				return;
+			}
 			const board = this.currentBoard;
 			const isReadOnly = board === void 0 || board.isReadOnly;
+			const cards = this.loadedBoardId ? this.outbox.merge(this.loadedBoardId, this.cards) : this.cards;
 			if (this.currentBoardId) saveViewState(this.currentBoardId, this.currentView);
 			this.newCardButton.disabled = isReadOnly;
 			this.updateHiddenColumnsSwitch();
@@ -6224,7 +6517,7 @@
 			}
 			if (this.mobileQuery.matches) {
 				this.boardElement.classList.add("mobile");
-				renderMobileBoard(this.boardElement, this.cards, this.currentView, {
+				renderMobileBoard(this.boardElement, cards, this.currentView, {
 					onViewChanged: () => this.render(),
 					onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
 					onCardOpened: (card) => this.editCard(card),
@@ -6241,12 +6534,13 @@
 				return;
 			}
 			this.boardElement.classList.remove("mobile");
-			renderBoard(this.boardElement, this.cards, this.currentView, {
+			renderBoard(this.boardElement, cards, this.currentView, {
 				onViewChanged: () => this.render(),
 				onCardDropped: isReadOnly ? null : (card, target) => this.moveCard(card, target),
 				onCardOpened: (card) => this.editCard(card),
 				onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
 				onTitleChanged: isReadOnly ? void 0 : (card, title) => this.updateCard(card, { Title: title }),
+				onPendingTitleChanged: (card, title) => this.outbox.setTitle(card.clientLocalId || "", title),
 				onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly),
 				getColumnMenuItems: isReadOnly ? void 0 : (node) => this.getRoutingColumnMenuItems(node),
 				onCreateCard: isReadOnly ? void 0 : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
@@ -6321,13 +6615,47 @@
 				};
 				for (const fieldName of Object.keys(fieldChanges)) newCard[fieldName] = fieldChanges[fieldName];
 				for (const fieldName of Object.keys(values)) newCard[toWireFieldName(fieldName)] = values[fieldName];
-				this.setStatus("Saving...");
-				const key = await addCard(this.currentBoardId, newCard);
-				if (key === null) throw new Error("The card could not be created.");
-				await this.loadCards();
-				this.setStatus("Card created: " + key.origin + " #" + key.originRelatedId);
+				this.outbox.add(this.currentBoardId, newCard);
+				this.setStatus("Card created - synchronizing...");
 			} catch (error) {
 				this.reportError(error);
+			}
+		}
+		/** Outbox: reloads the cards of the current board (waiting for created cards / before a card is sent again). */
+		async reloadForOutbox() {
+			if (this.currentBoardId && this.boardLoadState === "none") await this.loadCards();
+		}
+		/**
+		* Outbox: a card which was created by an attempt whose response got lost (same title / type, created after the
+		* card was queued) - prevents duplicates when the card is sent again.
+		*/
+		findCreatedCard(entry) {
+			if (entry.boardId !== this.loadedBoardId) return null;
+			const title = String(entry.card["title"] || "");
+			const workItemClass = entry.card["class"] ? String(entry.card["class"]) : "";
+			const toleranceMs = 3e5;
+			for (const card of this.cards) {
+				if (card.title !== title || workItemClass && card.class && card.class !== workItemClass) continue;
+				const created = card["createdTimestamp"] ? Date.parse(String(card["createdTimestamp"])) : NaN;
+				if (!isNaN(created) && created >= entry.createdAt - toleranceMs) return {
+					origin: card.origin,
+					originRelatedId: card.originRelatedId
+				};
+			}
+			return null;
+		}
+		/** A click on a pending card: failed cards can be sent again or discarded, the others only show their state. */
+		handlePendingCard(card) {
+			const localId = card.clientLocalId || "";
+			switch (card.clientSyncState) {
+				case "failed":
+					if (window.confirm("The card could not be created:\n" + (card.clientSyncError || "") + "\n\nOK = try again, Cancel = discard the card")) this.outbox.retry(localId);
+					else if (window.confirm("Discard the card '" + card.title + "'?")) this.outbox.discard(localId);
+					return;
+				case "offline":
+					if (window.confirm("The card is not created yet - the target is not reachable (" + (card.clientSyncError || "") + "). It is sent again automatically.\n\nOK = try again now, Cancel = keep waiting")) this.outbox.retry(localId);
+					return;
+				default: this.setStatus("The card is being synchronized...");
 			}
 		}
 		/**
@@ -6524,6 +6852,10 @@
 		* Opens the card editor and saves the changed fields via 'TryUpdateEntityFields'.
 		*/
 		async editCard(card) {
+			if (card.clientSyncState) {
+				this.handlePendingCard(card);
+				return;
+			}
 			const board = this.currentBoard;
 			const isReadOnly = board === void 0 || board.isReadOnly;
 			try {
