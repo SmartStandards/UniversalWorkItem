@@ -162,6 +162,8 @@ namespace Collaboration.WorkTracking.Boards {
     private bool _IsHiddenInNavigation = false;
     private BoardColorRule[] _ConfiguredCardColorRules = new BoardColorRule[0];
     private BoardColorMapping[] _ConfiguredTagColors = new BoardColorMapping[0];
+    private string[] _AvailableWorkItemClasses = new string[0];
+    private string[] _HiddenWorkItemClasses = new string[0];
     private BoardFieldLayoutEntry[] _FieldLayout = BoardStandardFields.Complete(new BoardFieldLayoutEntry[0]);
 
     /// <summary>
@@ -179,6 +181,41 @@ namespace Collaboration.WorkTracking.Boards {
         }
 
         _ConfiguredTagColors = value;
+      }
+    }
+
+    /// <summary>
+    /// The configured work item types which can be created on this board (known types without the hidden ones, incl.
+    /// types which no card has yet, e.g. label derived GitHub types). They are always part of the type catalog of the board.
+    /// </summary>
+    public string[] AvailableWorkItemClasses {
+      get {
+        return _AvailableWorkItemClasses;
+      }
+      set {
+
+        if (value == null) {
+          value = new string[0];
+        }
+
+        _AvailableWorkItemClasses = value;
+      }
+    }
+
+    /// <summary>
+    /// The work item types which are hidden on this board (removed from the type catalog of the board).
+    /// </summary>
+    public string[] HiddenWorkItemClasses {
+      get {
+        return _HiddenWorkItemClasses;
+      }
+      set {
+
+        if (value == null) {
+          value = new string[0];
+        }
+
+        _HiddenWorkItemClasses = value;
       }
     }
 

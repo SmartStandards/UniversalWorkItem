@@ -105,6 +105,19 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
       return JObject.Parse(payload);
     }
 
+    /// <summary>
+    /// Adds labels to an issue (missing labels are created by GitHub) and returns all labels of the issue.
+    /// </summary>
+    public JArray AddLabels(int number, string[] labels) {
+
+      JObject body = new JObject();
+      body["labels"] = new JArray(labels);
+
+      string payload = this.Send(HttpMethod.Post, _RepositoryPath + "/issues/" + number + "/labels", body, false);
+
+      return JArray.Parse(payload);
+    }
+
     private string Send(HttpMethod method, string relativeUrl, JObject body, bool allowNotFound) {
 
       using (HttpRequestMessage request = new HttpRequestMessage(method, relativeUrl)) {

@@ -1,4 +1,4 @@
-using Newtonsoft.Json;
+﻿using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Net;
@@ -99,9 +99,7 @@ namespace Collaboration.WorkTracking.Connectors.Trello {
           }
 
           if (!response.IsSuccessStatusCode) {
-            throw new InvalidOperationException(
-              "Trello request failed (" + ((int)response.StatusCode).ToString() + " " + response.ReasonPhrase + "): " + GetErrorMessage(content)
-            );
+            throw new TrelloApiException(response.StatusCode, response.ReasonPhrase, GetErrorMessage(content));
           }
 
           if (string.IsNullOrWhiteSpace(content)) {
@@ -145,6 +143,59 @@ namespace Collaboration.WorkTracking.Connectors.Trello {
 
       _HttpClient.Dispose();
 
+    }
+
+  }
+
+  /// <summary>
+  /// A failed Trello request (keeps the http status and the plain error message of Trello, e.g. 'invalid app token',
+  /// so that callers can diagnose configuration problems).
+  /// </summary>
+  public class TrelloApiException : InvalidOperationException {
+
+    private readonly HttpStatusCode _StatusCode;
+    private readonly string _TrelloMessage;
+
+    public TrelloApiException(HttpStatusCode statusCode, string reasonPhrase, string trelloMessage) : base(
+      "Trello request failed (" + ((int)statusCode).ToString() + " " + reasonPhrase + "): " + trelloMessage + GetShortHint(trelloMessage)
+    ) {
+      _StatusCode = statusCode;
+      _TrelloMessage = trelloMessage;
+    }
+
+    private static string GetShortHint(string trelloMessage) {
+
+      string message = (trelloMessage ?? string.Empty).ToLowerInvariant();
+
+      if (message.Contains("invalid app token")) {
+        return " - the token was not authorized for this API key (e.g. the 'Secret' or an Atlassian API token was entered)." +
+          " Use 'Authorize at Trello' in the connector configuration to get a matching token.";
+      }
+
+      if (message.Contains("invalid key")) {
+        return " - the API key is wrong (see 'Trello Auth' tab of your Power-Up).";
+      }
+
+      if (message.Contains("invalid token") || message.Contains("expired token")) {
+        return " - the token is expired or was revoked. Use 'Authorize at Trello' in the connector configuration to get a new one.";
+      }
+
+      return string.Empty;
+    }
+
+    public HttpStatusCode StatusCode {
+      get {
+        return _StatusCode;
+      }
+    }
+
+    /// <summary>
+    /// The error message returned by Trello (e.g. 'invalid key', 'invalid app token', 'invalid token').
+    /// </summary>
+    public string TrelloMessage {
+      get {
+        return _TrelloMessage;
+      }
     }
 
   }

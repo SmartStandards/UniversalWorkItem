@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<title>UWI Board - Trello authorization</title>
+	<!-- return url of 'https://trello.com/1/authorize?...&callback_method=fragment': Trello appends '#token=...'.
+	     The token is handed over to the connector configuration (same origin) and the window is closed. -->
+	<style>
+		body { font-family: "Segoe UI", sans-serif; margin: 3rem; color: #172b4d; }
+		code { display: block; margin: 1rem 0; padding: 0.6rem; background: #f4f5f7; word-break: break-all; }
+	</style>
+</head>
+<body>
+	<h2 id="title">Trello authorization</h2>
+	<p id="text">Processing...</p>
+	<code id="token" hidden></code>
+	<script>
+		(function () {
+			var hash = window.location.hash.replace(/^#/, "");
+			var match = /(?:^|&)token=([^&]+)/.exec(hash);
+			var error = /(?:^|&)error=([^&]+)/.exec(hash);
+			// remove the token from the address bar / history
+			history.replaceState(null, "", window.location.pathname);
+
+			if (!match) {
+				document.getElementById("title").textContent = "Trello authorization was not completed";
+				document.getElementById("text").textContent = error
+					? "Trello reported: " + decodeURIComponent(error[1])
+					: "No token was returned. Close this window and try again (or copy the token manually).";
+				return;
+			}
+
+			var token = decodeURIComponent(match[1]);
+			var message = { kind: "uwi-trello-token", token: token };
+			try {
+				var channel = new BroadcastChannel("uwi-trello-auth");
+				channel.postMessage(message);
+				channel.close();
+			} catch (ignored) {
+			}
+			try {
+				if (window.opener) {
+					window.opener.postMessage(message, window.location.origin);
+				}
+			} catch (ignored) {
+			}
+
+			document.getElementById("title").textContent = "Trello access granted";
+			document.getElementById("text").textContent =
+				"The token was transferred to the connector configuration - you can close this window. " +
+				"If it did not arrive, copy it from here and paste it into the field 'Token':";
+			var tokenElement = document.getElementById("token");
+			tokenElement.textContent = token;
+			tokenElement.hidden = false;
+			window.setTimeout(function () { window.close(); }, 1500);
+		})();
+	</script>
+</body>
+</html>

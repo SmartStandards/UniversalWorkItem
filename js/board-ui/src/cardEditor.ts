@@ -24,6 +24,10 @@ export interface CardEditorOptions {
 	 * (non-empty) values are returned instead of only the changed ones.
 	 */
 	isNew?: boolean;
+	/** New cards: the work item types which can be created (a type selection is shown if there is more than one). */
+	workItemClasses?: string[];
+	/** New cards: the preselected work item type. */
+	workItemClass?: string;
 }
 
 interface EditorField {
@@ -385,6 +389,36 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 		for (const definition of options.fields) {
 			allFields.push(createDynamicField(definition));
 		}
+
+		// new cards: the type is chosen first (only if the board offers more than one type)
+		let typeSelect: HTMLSelectElement | null = null;
+		const workItemClasses = options.workItemClasses || [];
+		if (isNew && workItemClasses.length > 1) {
+			const typeRow = document.createElement("label");
+			typeRow.className = "editor-row editor-row-wide";
+			const typeCaption = document.createElement("span");
+			typeCaption.className = "editor-caption";
+			typeCaption.textContent = "Type";
+			typeRow.appendChild(typeCaption);
+			const select = document.createElement("select");
+			select.className = "editor-input";
+			for (const workItemClass of workItemClasses) {
+				const option = document.createElement("option");
+				option.value = workItemClass;
+				option.textContent = workItemClass;
+				select.appendChild(option);
+			}
+			select.value = options.workItemClass && workItemClasses.indexOf(options.workItemClass) >= 0 ? options.workItemClass : workItemClasses[0];
+			const applyType = (): void => {
+				card.class = select.value;
+				dialog.style.borderLeftColor = getCardColor(card);
+			};
+			select.addEventListener("change", applyType);
+			applyType();
+			typeRow.appendChild(select);
+			body.appendChild(typeRow);
+			typeSelect = select;
+		}
 		let isSectionTitleAdded = false;
 
 		for (const field of allFields) {
@@ -455,6 +489,9 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 			}
 			if (isNew) {
 				const values = collectNewCardValues(controls, richTextEditor);
+				if (typeSelect !== null) {
+					values["Class"] = typeSelect.value;
+				}
 				if (!values["Title"]) {
 					// a card without title cannot be created - keep the dialog open
 					event.preventDefault();

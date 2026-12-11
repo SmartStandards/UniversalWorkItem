@@ -55,6 +55,20 @@ namespace Collaboration.WorkTracking.Boards {
     string[] GetTeams(ConnectorConfigurationDto configuration);
 
     /// <summary>
+    /// Trello: returns the url of the Trello authorization page for the API key of the given (unsaved) settings
+    /// (scope 'read,write', or 'read' for read-only boards). Without 'returnUrl' Trello shows the token to be copied;
+    /// with 'returnUrl' (absolute http(s) url whose origin is an 'Allowed origin' of the key) Trello redirects to it
+    /// and appends '#token=...'.
+    /// </summary>
+    string GetTrelloAuthorizeUrl(ConnectorConfigurationDto configuration, string returnUrl);
+
+    /// <summary>
+    /// Trello: verifies API key and token of the given (unsaved) settings without requiring a board. Returns the
+    /// member and the accessible boards, or a diagnosis with concrete hints (never throws for invalid credentials).
+    /// </summary>
+    TrelloCredentialCheckResult CheckTrelloCredentials(ConnectorConfigurationDto configuration);
+
+    /// <summary>
     /// Validates the given (unsaved) routing table against the given source boards without saving anything.
     /// Used by the configuration UI for a live validation while editing.
     /// </summary>
@@ -202,6 +216,8 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.ProjectName = configuration.ProjectName;
 				dto.WorkItemType = configuration.WorkItemType;
 				dto.TeamName = configuration.TeamName;
+				dto.TrelloListMapping = TrelloWorkItemRepository.NormalizeListMapping(configuration.TrelloListMapping);
+				dto.ClassLabelMappings = GitHubClassLabelMapping.GetEffective(configuration.ClassLabelMappings);
 				dto.ExternalBoardId = configuration.ExternalBoardId;
 				dto.DirectoryPath = configuration.DirectoryPath;
 				dto.IsReadOnly = configuration.IsReadOnly;
@@ -213,7 +229,7 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.AllowFullTextApproximation = configuration.AllowFullTextApproximation;
 				dto.ClearableFieldNames = NormalizeFieldNames(configuration.ClearableFieldNames);
 				dto.FieldSchemaJson = Trim(configuration.FieldSchemaJson);
-				dto.PromotedFieldNames = NormalizeFieldNames(configuration.PromotedFieldNames);
+				dto.PromotedFieldNames = GetEffectivePromotedFieldNames(configuration);
 				dto.HiddenWorkItemClasses = NormalizeFieldNames(configuration.HiddenWorkItemClasses);
 				dto.KnownWorkItemClasses = NormalizeFieldNames(configuration.KnownWorkItemClasses);
 				dto.TagSemantics = BoardTagSemantics.Normalize(configuration.TagSemantics);
@@ -380,6 +396,7 @@ namespace Collaboration.WorkTracking.Boards {
 			if (connectorType == ConnectorTypes.GitHubIssues) {
 
 				result.Owner = Trim(dto.Owner);
+				result.ClassLabelMappings = (dto.ClassLabelMappings == null) ? null : GitHubClassLabelMapping.Normalize(dto.ClassLabelMappings);
 				result.RepositoryName = Trim(dto.RepositoryName);
 
 				if (result.Owner.Length == 0 || result.RepositoryName.Length == 0) {
@@ -416,6 +433,7 @@ namespace Collaboration.WorkTracking.Boards {
 			else if (connectorType == ConnectorTypes.Trello) {
 
 				result.ExternalBoardId = TrelloWorkItemRepository.NormalizeBoardId(dto.ExternalBoardId);
+				result.TrelloListMapping = TrelloWorkItemRepository.NormalizeListMapping(dto.TrelloListMapping);
 
 				if (result.ExternalBoardId.Length == 0) {
 					throw new ArgumentException("The Trello board (id, short link or url) must be specified.");
@@ -671,6 +689,59 @@ namespace Collaboration.WorkTracking.Boards {
 		}
 
 		/// <summary>
+		/// Trello: the url of the authorization page (see <see cref="IConnectorConfigurationService.GetTrelloAuthorizeUrl"/>).
+		/// </summary>
+		public string GetTrelloAuthorizeUrl(ConnectorConfigurationDto configuration, string returnUrl) {
+
+			string apiKey;
+			string token;
+			this.ResolveTrelloCredentials(configuration, out apiKey, out token);
+
+			if (apiKey.Length == 0) {
+				throw new ArgumentException("Enter the API key of your Power-Up first (step 2).");
+			}
+
+			return TrelloAuthorization.BuildAuthorizeUrl(apiKey, "UWI Board", !configuration.IsReadOnly, returnUrl);
+		}
+
+		/// <summary>
+		/// Trello: verifies API key and token (see <see cref="IConnectorConfigurationService.CheckTrelloCredentials"/>).
+		/// </summary>
+		public TrelloCredentialCheckResult CheckTrelloCredentials(ConnectorConfigurationDto configuration) {
+
+			string apiKey;
+			string token;
+			this.ResolveTrelloCredentials(configuration, out apiKey, out token);
+
+			return TrelloAuthorization.CheckCredentials(apiKey, token);
+		}
+
+		/// <summary>
+		/// Trello: the entered API key / token, or the stored ones of the board if nothing was entered.
+		/// </summary>
+		private void ResolveTrelloCredentials(ConnectorConfigurationDto configuration, out string apiKey, out string token) {
+
+			if (configuration == null) {
+				throw new ArgumentException("No configuration was provided.");
+			}
+
+			ConnectorConfiguration stored = null;
+
+			if (Trim(configuration.BoardId).Length > 0) {
+
+				stored = this.FindStored(Trim(configuration.BoardId));
+
+				if (stored != null && !string.Equals(stored.ConnectorType, ConnectorTypes.Trello, StringComparison.OrdinalIgnoreCase)) {
+					stored = null;
+				}
+
+			}
+
+			apiKey = MergeSecret(configuration.ApiKey, false, stored, true);
+			token = MergeSecret(configuration.AccessToken, false, stored, false);
+		}
+
+		/// <summary>
 		/// Returns the available work item types of the given settings (see <see cref="IConnectorConfigurationService.GetWorkItemClasses"/>).
 		/// </summary>
 		public string[] GetWorkItemClasses(ConnectorConfigurationDto configuration) {
@@ -749,6 +820,9 @@ namespace Collaboration.WorkTracking.Boards {
 				// the persisted list keeps the type selection stable while the connected system is not reachable
 				System.Diagnostics.Trace.TraceWarning("Discovering the work item types of board '" + configuration.BoardId + "' failed: " + ex.Message);
 			}
+
+			// GitHub: the configured (label derived) types are always known, even before an issue carries the label
+			classes.AddRange(GetConfiguredWorkItemClasses(configuration));
 
 			string[] known = SortClasses(classes);
 
@@ -846,6 +920,12 @@ namespace Collaboration.WorkTracking.Boards {
 				return union.ToArray();
 			}
 
+			TrelloWorkItemRepository trelloRepository = repository as TrelloWorkItemRepository;
+
+			if (trelloRepository != null) {
+				return trelloRepository.GetFieldDefinitions().Select((fieldInfo) => ConvertFieldInfo(fieldInfo)).ToArray();
+			}
+
 			AzureDevOpsWorkItemRepository azureDevOpsRepository = repository as AzureDevOpsWorkItemRepository;
 
 			if (azureDevOpsRepository == null) {
@@ -870,6 +950,37 @@ namespace Collaboration.WorkTracking.Boards {
 			definition.FieldName = fieldInfo.ReferenceName;
 			definition.Label = fieldInfo.DisplayName;
 			definition.FieldType = MapAdoFieldType(fieldInfo.AdoType);
+			definition.AllowedValues = fieldInfo.AllowedValues;
+			definition.IsGroupable = BoardFieldTypes.IsGroupable(definition.FieldType);
+			definition.IsWritable = fieldInfo.IsWritable && BoardFieldTypes.IsAssignableFromColumnValue(definition.FieldType);
+
+			return definition;
+		}
+
+		/// <summary>
+		/// Converts the Trello field metadata (list + custom fields) into the connector-neutral board field definition.
+		/// </summary>
+		internal static BoardFieldDefinition ConvertFieldInfo(TrelloFieldInfo fieldInfo) {
+
+			BoardFieldDefinition definition = new BoardFieldDefinition();
+			definition.FieldName = fieldInfo.FieldName;
+			definition.Label = fieldInfo.DisplayName;
+
+			switch (fieldInfo.TrelloType) {
+				case "number":
+					definition.FieldType = BoardFieldTypes.Double;
+					break;
+				case "date":
+					definition.FieldType = BoardFieldTypes.DateTime;
+					break;
+				case "checkbox":
+					definition.FieldType = BoardFieldTypes.Boolean;
+					break;
+				default:
+					definition.FieldType = BoardFieldTypes.String;
+					break;
+			}
+
 			definition.AllowedValues = fieldInfo.AllowedValues;
 			definition.IsGroupable = BoardFieldTypes.IsGroupable(definition.FieldType);
 			definition.IsWritable = fieldInfo.IsWritable && BoardFieldTypes.IsAssignableFromColumnValue(definition.FieldType);
@@ -1001,7 +1112,7 @@ namespace Collaboration.WorkTracking.Boards {
 			IWorkItemRepository repository = CreateRepository(configuration, all, metadataStore);
 			BoardFieldSchema overlay = BoardFieldSchema.Parse(configuration.FieldSchemaJson);
 			BoardFieldSchemaProvider fieldSchemaProvider = new BoardFieldSchemaProvider(
-				() => DiscoverFields(repository), overlay, NormalizeFieldNames(configuration.PromotedFieldNames),
+				() => DiscoverFields(repository), overlay, GetEffectivePromotedFieldNames(configuration),
 				GetFullTextFieldNames(configuration, all), CanSearchLongTexts(configuration, all), GetEffectiveFieldLayout(configuration)
 			);
 
@@ -1024,8 +1135,94 @@ namespace Collaboration.WorkTracking.Boards {
 				registration.ConfiguredCardColorRules = CreateCardColorRules(configuration, all, repository as IBoardSourceInfo);
 				registration.ConfiguredTagColors = BoardColorMapping.Normalize(configuration.TagColors);
 				registration.FieldLayout = GetEffectiveFieldLayout(configuration);
+				registration.AvailableWorkItemClasses = GetRegisteredWorkItemClasses(configuration, all);
+				registration.HiddenWorkItemClasses = NormalizeFieldNames(configuration.HiddenWorkItemClasses);
 			}
 
+		}
+
+		/// <summary>
+		/// The work item types which can be created on the given board, based on the persisted known types (no
+		/// connection to the target system): single-source boards: known types (+ configured GitHub types) without the
+		/// hidden ones; multi-source boards: the union of the available types of the sources.
+		/// </summary>
+		internal static string[] GetRegisteredWorkItemClasses(ConnectorConfiguration configuration, ConnectorConfiguration[] all) {
+
+			if (!IsComposite(configuration)) {
+				return GetAvailableWorkItemClasses(GetConfiguredWorkItemClasses(configuration), configuration.HiddenWorkItemClasses);
+			}
+
+			List<string> result = new List<string>();
+
+			foreach (string sourceBoardId in NormalizeFieldNames(configuration.SourceBoardIds)) {
+
+				ConnectorConfiguration source = (all ?? new ConnectorConfiguration[0]).FirstOrDefault(
+					(candidate) => string.Equals(candidate.BoardId, sourceBoardId, StringComparison.OrdinalIgnoreCase) && !IsComposite(candidate)
+				);
+
+				if (source != null) {
+					result.AddRange(GetAvailableWorkItemClasses(GetConfiguredWorkItemClasses(source), source.HiddenWorkItemClasses));
+				}
+
+			}
+
+			return SortClasses(result);
+		}
+
+		/// <summary>
+		/// The work item types of a source board for the translation of the type of cards entering it (null = no type
+		/// information, the type is kept - e.g. the file system connector accepts every type).
+		/// </summary>
+		internal static WorkItemClassTarget CreateClassTarget(ConnectorConfiguration source) {
+
+			string defaultClass = GetDefaultWorkItemClass(source);
+			string[] available = GetAvailableWorkItemClasses(GetConfiguredWorkItemClasses(source), source.HiddenWorkItemClasses);
+
+			if (defaultClass.Length == 0) {
+				return null;
+			}
+
+			return new WorkItemClassTarget(available, defaultClass);
+		}
+
+		/// <summary>
+		/// The type which a connector uses if no (matching) type is given (empty = the connector accepts every type).
+		/// </summary>
+		internal static string GetDefaultWorkItemClass(ConnectorConfiguration configuration) {
+
+			string connectorType = Trim(configuration.ConnectorType);
+
+			if (string.Equals(connectorType, ConnectorTypes.GitHubIssues, StringComparison.OrdinalIgnoreCase)) {
+				return GitHubIssuesWorkItemRepository.IssueClass;
+			}
+
+			if (string.Equals(connectorType, ConnectorTypes.Trello, StringComparison.OrdinalIgnoreCase)) {
+				return TrelloWorkItemRepository.CardClass;
+			}
+
+			if (string.Equals(connectorType, ConnectorTypes.AzureDevOps, StringComparison.OrdinalIgnoreCase)) {
+
+				string workItemType = Trim(configuration.WorkItemType);
+
+				return "AzureDevOps." + (workItemType.Length > 0 ? workItemType : "Task");
+			}
+
+			return string.Empty;
+		}
+
+		/// <summary>
+		/// The persisted known types of a single-source board plus the types which are defined by its configuration.
+		/// </summary>
+		private static string[] GetConfiguredWorkItemClasses(ConnectorConfiguration configuration) {
+
+			List<string> classes = new List<string>(NormalizeFieldNames(configuration.KnownWorkItemClasses));
+
+			if (string.Equals(configuration.ConnectorType, ConnectorTypes.GitHubIssues, StringComparison.OrdinalIgnoreCase)) {
+				classes.Add(GitHubIssuesWorkItemRepository.IssueClass);
+				classes.AddRange(GitHubClassLabelMapping.GetEffective(configuration.ClassLabelMappings).Select((mapping) => mapping.WorkItemClass));
+			}
+
+			return SortClasses(classes);
 		}
 
 		/// <summary>
@@ -1124,7 +1321,52 @@ namespace Collaboration.WorkTracking.Boards {
 
 			}
 
+			// mandatory fields (e.g. 'Trello.List' when the Trello lists are delivered as field only) are always promoted
+			// and always offered as columns / groups and in the details (new entries are also shown on the card)
+			foreach (string fieldName in GetMandatoryFieldNames(configuration)) {
+
+				BoardFieldLayoutEntry entry = result.FirstOrDefault(
+					(candidate) => string.Equals(candidate.FieldName, fieldName, StringComparison.OrdinalIgnoreCase)
+				);
+
+				if (entry == null) {
+					entry = new BoardFieldLayoutEntry(fieldName);
+					entry.ShowOnCard = true;
+					entry.AutoHide = true;
+					result.Add(entry);
+				}
+
+				entry.ShowInColumns = true;
+				entry.ShowInDetails = true;
+			}
+
 			return BoardStandardFields.Complete(result.ToArray());
+		}
+
+		/// <summary>
+		/// The fields which are always promoted on the given board, independent of the configured layout:
+		/// Trello boards with the list mapping 'TrelloList' need 'Trello.List' (the only representation of the lists).
+		/// </summary>
+		internal static string[] GetMandatoryFieldNames(ConnectorConfiguration configuration) {
+
+			bool isTrello = string.Equals(configuration.ConnectorType, ConnectorTypes.Trello, StringComparison.OrdinalIgnoreCase);
+
+			if (isTrello && TrelloWorkItemRepository.NormalizeListMapping(configuration.TrelloListMapping) == TrelloWorkItemRepository.ListMappingTrelloList) {
+				return new string[] { TrelloWorkItemRepository.ListFieldName };
+			}
+
+			return new string[0];
+		}
+
+		/// <summary>
+		/// The promoted (non-standard) fields according to the effective field layout (includes the mandatory fields).
+		/// </summary>
+		internal static string[] GetEffectivePromotedFieldNames(ConnectorConfiguration configuration) {
+
+			return GetEffectiveFieldLayout(configuration)
+				.Where((entry) => !BoardStandardFields.IsStandardFieldName(entry.FieldName))
+				.Select((entry) => entry.FieldName)
+				.ToArray();
 		}
 
 		/// <summary>
@@ -1199,7 +1441,7 @@ namespace Collaboration.WorkTracking.Boards {
 					}
 
 					string origin = sourceRepository.GetOriginIdentity();
-					routing.AddSource(source.BoardId, origin, sourceRepository);
+					routing.AddSource(source.BoardId, origin, sourceRepository, CreateClassTarget(source));
 					origins.Add(origin);
 				}
 
@@ -1264,7 +1506,9 @@ namespace Collaboration.WorkTracking.Boards {
 						sourceRepository = new BoardScopeWorkItemRepository(sourceRepository, source.HiddenWorkItemClasses, source.TagSemantics);
 					}
 
-					sources.Add(new RoutingSource(source.BoardId, sourceRepository));
+					RoutingSource routingSource = new RoutingSource(source.BoardId, sourceRepository);
+					routingSource.ClassTarget = CreateClassTarget(source);
+					sources.Add(routingSource);
 				}
 
 				RoutingWorkItemRepository routing = new RoutingWorkItemRepository(
@@ -1401,7 +1645,10 @@ namespace Collaboration.WorkTracking.Boards {
 			}
 
 			if (connectorType == ConnectorTypes.Trello) {
-				return new TrelloWorkItemRepository(configuration.ApiKey, configuration.AccessToken, configuration.ExternalBoardId);
+				TrelloWorkItemRepository trelloRepository = new TrelloWorkItemRepository(configuration.ApiKey, configuration.AccessToken, configuration.ExternalBoardId);
+				trelloRepository.ListMapping = TrelloWorkItemRepository.NormalizeListMapping(configuration.TrelloListMapping);
+
+				return trelloRepository;
 			}
 
 			if (connectorType == ConnectorTypes.FileSystem) {
@@ -1455,9 +1702,12 @@ namespace Collaboration.WorkTracking.Boards {
 				accessToken = configuration.AccessToken;
 			}
 
-			return new GitHubIssuesWorkItemRepository(
+			GitHubIssuesWorkItemRepository repository = new GitHubIssuesWorkItemRepository(
 				configuration.Owner, configuration.RepositoryName, accessToken, configuration.MaxIssues
 			);
+			repository.ClassLabelMappings = GitHubClassLabelMapping.GetEffective(configuration.ClassLabelMappings);
+
+			return repository;
 		}
 
 		private static string GetLastUrlSegment(Uri uri) {

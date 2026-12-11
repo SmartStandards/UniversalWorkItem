@@ -17,6 +17,7 @@ namespace Collaboration.WorkTracking.Boards {
     private readonly string _SourceBoardId;
     private readonly IWorkItemRepository _Repository;
     private readonly string _Origin;
+    private WorkItemClassTarget _ClassTarget = null;
 
     public RoutingSource(string sourceBoardId, IWorkItemRepository repository) {
 
@@ -57,6 +58,19 @@ namespace Collaboration.WorkTracking.Boards {
     public string Origin {
       get {
         return _Origin;
+      }
+    }
+
+    /// <summary>
+    /// Optional: the work item types of this source - cards which are moved / created into this source get the
+    /// matching type of the vocabulary (e.g. 'AzureDevOps.Bug' -> 'GitHub.Bug'). Null = the type is kept.
+    /// </summary>
+    public WorkItemClassTarget ClassTarget {
+      get {
+        return _ClassTarget;
+      }
+      set {
+        _ClassTarget = value;
       }
     }
 
@@ -761,6 +775,11 @@ namespace Collaboration.WorkTracking.Boards {
           plan.UsesAssignmentStore = true;
         }
 
+      }
+
+      // a card which enters a connection (new / moved) gets the matching type of that connection
+      if ((isNew || plan.IsMove) && targetSource.ClassTarget != null && !string.IsNullOrWhiteSpace(providerItem.Class)) {
+        providerItem.Class = targetSource.ClassTarget.Resolve(providerItem.Class);
       }
 
       plan.ProviderItem = providerItem;

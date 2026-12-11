@@ -41,6 +41,10 @@ export interface ConnectorConfiguration {
   promotedFieldNames: string[] | null;
   /** AzureDevOps: the team whose Kanban board columns are offered as field 'TeamBoard.Column' (empty = none). */
   teamName: string;
+  /** Trello: how the lists are delivered - 'State' (default), 'Area' or 'TrelloList' (field 'Trello.List' only). */
+  trelloListMapping: string;
+  /** GitHub: work item types derived from issue labels (e.g. 'GitHub.Epic' <- label 'EPIC'); the labels are hidden from the tags. */
+  classLabelMappings: GitHubClassLabelMapping[] | null;
   /** Work item classes (e.g. 'AzureDevOps.Epic') which are never shown on this board. */
   hiddenWorkItemClasses: string[] | null;
   /** The ever discovered work item classes of a single-source board (stable type selection; empty for multi-source boards). */
@@ -71,6 +75,14 @@ export interface ConnectorConfiguration {
   sourceColors: BoardColorMapping[] | null;
   /** Board-scoped tag colors (key = tag; others: stable default color). */
   tagColors: BoardColorMapping[] | null;
+}
+
+/**
+ * GitHub: a work item type which is derived from issue labels (the first label is written when the type is set).
+ */
+export interface GitHubClassLabelMapping {
+  workItemClass: string;
+  labels: string[];
 }
 
 /**
@@ -151,6 +163,47 @@ export interface BoardTagSemantic {
 export async function getTeams(configuration: ConnectorConfiguration): Promise<string[]> {
   const teams = await invokeUjmw<string[] | null>(configurationServiceUrl, "GetTeams", { configuration: configuration });
   return teams || [];
+}
+
+/**
+ * Trello: a board which is accessible with the checked credentials.
+ */
+export interface TrelloBoardInfo {
+  id: string;
+  shortLink: string;
+  name: string;
+  url: string;
+  workspaceName: string;
+}
+
+/**
+ * Trello: the result of the credential check (member + boards, or the diagnosis with hints).
+ */
+export interface TrelloCredentialCheckResult {
+  success: boolean;
+  message: string;
+  hints: string[];
+  memberUserName: string;
+  memberFullName: string;
+  boards: TrelloBoardInfo[];
+}
+
+/**
+ * Trello: the url of the authorization page for the API key of the given (unsaved) settings. Without 'returnUrl'
+ * Trello shows the token to be copied; with 'returnUrl' (needs an 'Allowed origin') it redirects to it with '#token=...'.
+ */
+export async function getTrelloAuthorizeUrl(configuration: ConnectorConfiguration, returnUrl: string): Promise<string> {
+  return await invokeUjmw<string>(configurationServiceUrl, "GetTrelloAuthorizeUrl", { configuration: configuration, returnUrl: returnUrl });
+}
+
+/**
+ * Trello: verifies API key and token of the given (unsaved) settings (no board required).
+ */
+export async function checkTrelloCredentials(configuration: ConnectorConfiguration): Promise<TrelloCredentialCheckResult> {
+  const result = await invokeUjmw<TrelloCredentialCheckResult>(configurationServiceUrl, "CheckTrelloCredentials", { configuration: configuration });
+  result.hints = result.hints || [];
+  result.boards = result.boards || [];
+  return result;
 }
 
 /**

@@ -42,6 +42,9 @@
     <EmbeddedResource Include="BoardUi\app.css">
       <LogicalName>UniversalWorkItem.BoardUi.app.css</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="BoardUi\trelloAuthCallback.html">
+      <LogicalName>UniversalWorkItem.BoardUi.trelloAuthCallback.html</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

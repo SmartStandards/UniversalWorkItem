@@ -371,7 +371,7 @@ function confirmDialog(title: string, message: string, confirmText: string): Pro
  * properties of a WorkItem; additional fields keep their name.
  */
 function toWireFieldName(fieldName: string): string {
-  const universalFields = ["Title", "ProgressState", "ConcernArea", "AssignedTo", "Tags", "ProgressNote", "BodyContent", "BodyContentMimetype"];
+  const universalFields = ["Title", "Class", "ProgressState", "ConcernArea", "AssignedTo", "Tags", "ProgressNote", "BodyContent", "BodyContentMimetype"];
   if (universalFields.indexOf(fieldName) >= 0) {
     return fieldName.charAt(0).toLowerCase() + fieldName.substring(1);
   }
@@ -1011,13 +1011,20 @@ class BoardApp {
         tags: []
       } as unknown as WorkItem;
       const fieldChanges: Record<string, unknown> = {};
+      let preselectedClass: string | undefined = undefined;
       for (const assignment of assignments) {
-        if (assignment.dimension !== "workItemType") {
+        if (assignment.dimension === "workItemType") {
+          // a column / group of a type preselects the type of the new card
+          preselectedClass = assignment.value;
+        } else {
           applyAssignment(pending, assignment, board, fieldChanges);
         }
       }
 
+      const workItemClasses = this.getKnownValues("Class");
       const values = await openCardEditor(pending, {
+        workItemClasses: workItemClasses,
+        workItemClass: preselectedClass !== undefined ? preselectedClass : this.getMostUsedClass(workItemClasses),
         readOnly: false,
         states: this.getKnownValues("ProgressState"),
         areas: this.getKnownValues("ConcernArea"),
@@ -1054,6 +1061,27 @@ class BoardApp {
     } catch (error) {
       this.reportError(error);
     }
+  }
+
+  /**
+   * The type of most of the loaded cards (preselection of the type of new cards), the first type if no card is loaded.
+   */
+  private getMostUsedClass(workItemClasses: string[]): string | undefined {
+    const counts = new Map<string, number>();
+    for (const card of this.cards) {
+      if (card.class && workItemClasses.indexOf(card.class) >= 0) {
+        counts.set(card.class, (counts.get(card.class) || 0) + 1);
+      }
+    }
+    let result: string | undefined = workItemClasses.length > 0 ? workItemClasses[0] : undefined;
+    let maximum = 0;
+    for (const [workItemClass, count] of counts) {
+      if (count > maximum) {
+        result = workItemClass;
+        maximum = count;
+      }
+    }
+    return result;
   }
 
   /**

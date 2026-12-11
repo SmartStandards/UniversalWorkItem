@@ -11,6 +11,8 @@
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\TrelloWorkItemRepository.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Connectors\TrelloClient.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Connectors\TrelloAuthorization.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Connectors\TrelloFieldInfo.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\UniversalWorkItem.Connectors.FileBased\Connectors\WorkItemQueryHelper.cs">
       <Link>Connectors\WorkItemQueryHelper.cs</Link>
     </Compile>

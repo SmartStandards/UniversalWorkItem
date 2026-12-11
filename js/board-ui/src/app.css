@@ -1330,6 +1330,60 @@ textarea.editor-input {
 	min-width: 0;
 }
 
+/* Trello setup guide and credential check (connector configuration) */
+
+.config-guide {
+	padding: 8px 12px;
+	font-size: 13px;
+	line-height: 1.45;
+	background: #f8fafc;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+}
+
+.config-guide > summary {
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.config-guide p,
+.config-guide ol {
+	margin: 8px 0 0;
+}
+
+.config-guide li + li {
+	margin-top: 6px;
+}
+
+.config-guide code {
+	padding: 1px 4px;
+	background: #e2e8f0;
+	border-radius: 4px;
+}
+
+.config-inline-button {
+	padding: 1px 8px;
+	font-size: 12px;
+}
+
+.config-trello-result {
+	padding: 8px 12px;
+	font-size: 13px;
+	color: #15803d;
+	background: #f0fdf4;
+	border-radius: var(--radius);
+}
+
+.config-trello-result.error {
+	color: #b91c1c;
+	background: #fef2f2;
+}
+
+.config-trello-result ul {
+	margin: 6px 0 0;
+	padding-left: 18px;
+}
+
 .config-tag-semantics {
 	display: flex;
 	flex-direction: column;
@@ -2169,6 +2223,11 @@ textarea.editor-input {
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
+}
+
+/* the swatches are re-rendered separately from the color input (which must stay attached while its picker is open) */
+.config-color-swatches {
+	display: contents;
 }
 
 .config-icon-choice {

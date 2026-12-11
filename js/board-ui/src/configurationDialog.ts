@@ -13,7 +13,11 @@ import {
   getBoardCatalog,
   getConnectorConfigurations,
   getFieldDefinitions,
+  TrelloBoardInfo,
+  GitHubClassLabelMapping,
+  checkTrelloCredentials,
   getTeams,
+  getTrelloAuthorizeUrl,
   getWorkItemClasses,
   saveConnectorConfiguration,
   testConnectorConfiguration,
@@ -85,6 +89,8 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     sourceColors: [],
     tagColors: [],
     teamName: "",
+    trelloListMapping: "State",
+    classLabelMappings: null,
     hiddenWorkItemClasses: [],
     knownWorkItemClasses: [],
     tagSemantics: [],
@@ -227,6 +233,271 @@ function describeSource(configuration: ConnectorConfiguration): string {
   }
 }
 
+const TrelloPowerUpAdminUrl = "https://trello.com/power-ups/admin";
+
+/**
+ * The inputs and callbacks of the connector editor which are used by the Trello setup rows.
+ */
+interface TrelloSetupContext {
+  configuration: ConnectorConfiguration;
+  apiKeyInput: HTMLInputElement;
+  tokenInput: HTMLInputElement;
+  boardInput: HTMLInputElement;
+  listMappingSelect: HTMLSelectElement;
+  collect: () => ConnectorConfiguration;
+  setStatus: (text: string, isError: boolean) => void;
+  /** Registers the receiver of tokens which are transferred automatically by 'trelloAuthCallback.html'. */
+  setTokenReceiver: (receiver: (token: string) => void) => void;
+}
+
+function createExternalLink(text: string, url: string): HTMLAnchorElement {
+  const link = createElement<HTMLAnchorElement>("a", "", text);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+function appendParts(target: HTMLElement, parts: (string | Node)[]): HTMLElement {
+  for (const part of parts) {
+    target.appendChild(typeof part === "string" ? document.createTextNode(part) : part);
+  }
+  return target;
+}
+
+/**
+ * Trello: the rows of the 'Connection' tab - a step-by-step setup guide, API key, token (with 'Authorize at Trello'),
+ * the credential check and the board selection (filled with the boards of the authorized account).
+ * Trello always needs BOTH: the API key of a Power-Up and a token which was authorized FOR THIS KEY.
+ */
+function createTrelloSetupRows(context: TrelloSetupContext): HTMLElement[] {
+  const rows: HTMLElement[] = [];
+  const isConfigured = context.configuration.hasApiKey && context.configuration.hasAccessToken;
+  // the token can only be returned to an http(s) origin (web host); the desktop app opens Trello in the default browser
+  const canTransferAutomatically = window.location.protocol === "http:" || window.location.protocol === "https:";
+  const origin = window.location.origin;
+
+  // setup guide (open as long as the credentials are not stored)
+  const guide = createElement<HTMLDetailsElement>("details", "config-guide editor-row-wide");
+  guide.open = !isConfigured;
+  guide.appendChild(createElement("summary", "", "Setup guide (one-time, about 3 minutes)"));
+  guide.appendChild(createElement(
+    "p", "",
+    "Trello needs two values: the API key of a Power-Up (identifies this application) and a token (your consent " +
+    "that this application may access your boards). The token is bound to the API key - the 'Secret' of the " +
+    "Power-Up, an Atlassian API token (id.atlassian.com) or a token of another key do NOT work ('invalid app token')."
+  ));
+
+  const steps = createElement("ol", "");
+  steps.appendChild(appendParts(createElement("li", ""), [
+    createElement("b", "", "Create a Power-Up"),
+    " (only once - it can be reused for all your boards): open ",
+    createExternalLink("trello.com/power-ups/admin", TrelloPowerUpAdminUrl),
+    ", click 'New', enter a name (e.g. 'UWI Board'), choose one of your workspaces and fill in the required contact " +
+    "fields (e-mail, support contact, author). The 'Iframe connector URL' stays empty. Click 'Create'."
+  ]));
+
+  const keyStep = appendParts(createElement("li", ""), [
+    createElement("b", "", "Copy the API key"),
+    ": open the Power-Up, tab 'API key' ('API-Schlüssel'), click 'Generate a new API key' if none is shown yet, and " +
+    "copy the value 'API key' (32 characters) into the field 'API key' below. The value 'Secret' is not needed. "
+  ]);
+  if (canTransferAutomatically) {
+    const copyOriginButton = createButton("Copy", "button button-secondary config-inline-button", async () => {
+      try {
+        await navigator.clipboard.writeText(origin);
+        context.setStatus("'" + origin + "' copied - paste it into 'Allowed origins' of the Power-Up and save there.", false);
+      } catch {
+        context.setStatus("Copy failed - please copy '" + origin + "' manually.", true);
+      }
+    });
+    appendParts(keyStep, [
+      "Optional, for the automatic token transfer: add ",
+      createElement("code", "", origin),
+      " ",
+      copyOriginButton,
+      " to 'Allowed origins' and save. Otherwise 'Allowed origins' can stay empty."
+    ]);
+  } else {
+    keyStep.appendChild(document.createTextNode("'Allowed origins' can stay empty."));
+  }
+  steps.appendChild(keyStep);
+
+  steps.appendChild(appendParts(createElement("li", ""), [
+    createElement("b", "", "Authorize"),
+    ": click 'Authorize at Trello'. Trello opens " +
+    (canTransferAutomatically ? "in a new window" : "in your default browser") +
+    " - check the account shown at the top, then click 'Allow'. Trello shows the token (usually starting with 'ATTA'): " +
+    "copy it into the field 'Token'." +
+    (canTransferAutomatically
+      ? " With 'Authorize + transfer' (requires the allowed origin of step 2) the token is filled in automatically."
+      : "")
+  ]));
+  steps.appendChild(appendParts(createElement("li", ""), [
+    createElement("b", "", "Check"),
+    ": click 'Check credentials' - the boards of your account are loaded; choose the board."
+  ]));
+  steps.appendChild(appendParts(createElement("li", ""), [
+    createElement("b", "", "Save"),
+    ". Access can be revoked at any time in Trello: profile > Settings > Applications."
+  ]));
+  guide.appendChild(steps);
+  rows.push(guide);
+
+  rows.push(createRow(
+    "API key",
+    context.apiKeyInput,
+    "32 characters from the tab 'API key' of your Power-Up (NOT the 'Secret'). Stored encrypted, never sent back to the browser.",
+    true
+  ));
+
+  // token + authorization buttons
+  const authorizeHint = createElement("span", "config-hint editor-row-wide");
+  authorizeHint.hidden = true;
+
+  const authorize = async (transferAutomatically: boolean): Promise<void> => {
+    context.setStatus("Opening the Trello authorization page...", false);
+    try {
+      const returnUrl = transferAutomatically ? new URL("trelloAuthCallback.html", window.location.href).href : "";
+      const url = await getTrelloAuthorizeUrl(context.collect(), returnUrl);
+      // the automatic transfer may use 'window.opener' as fallback (the token is primarily sent via BroadcastChannel)
+      window.open(url, "_blank", transferAutomatically ? "" : "noopener");
+      authorizeHint.replaceChildren();
+      appendParts(authorizeHint, ["No Trello page opened? ", createExternalLink("Open the authorization page", url)]);
+      authorizeHint.hidden = false;
+      context.setStatus(
+        transferAutomatically
+          ? "Confirm with 'Allow' at Trello - the token is transferred automatically."
+          : "Confirm with 'Allow' at Trello, then paste the shown token into the field 'Token'.",
+        false
+      );
+    } catch (error) {
+      context.setStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  };
+
+  const tokenField = createElement("div", "config-inline");
+  tokenField.appendChild(context.tokenInput);
+  tokenField.appendChild(createButton("Authorize at Trello", "button button-secondary", () => {
+    authorize(false);
+  }));
+  if (canTransferAutomatically) {
+    tokenField.appendChild(createButton("Authorize + transfer", "button button-secondary", () => {
+      authorize(true);
+    }));
+  }
+  rows.push(createRow(
+    "Token",
+    tokenField,
+    "Requested with scope 'read,write' ('read' for read-only boards) and without expiration. Stored encrypted on the server.",
+    true
+  ));
+  rows.push(authorizeHint);
+
+  // credential check + board selection
+  const result = createElement("div", "config-trello-result editor-row-wide");
+  result.hidden = true;
+  const boardSelect = createElement<HTMLSelectElement>("select", "editor-input");
+  boardSelect.hidden = true;
+
+  const fillBoards = (boards: TrelloBoardInfo[]): void => {
+    boardSelect.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "(choose a board - " + boards.length + " available)";
+    boardSelect.appendChild(placeholder);
+
+    const current = context.boardInput.value.trim();
+    const groups = new Map<string, HTMLElement>();
+    for (const board of boards) {
+      const groupName = board.workspaceName || "Other boards";
+      let group = groups.get(groupName);
+      if (group === undefined) {
+        group = document.createElement("optgroup");
+        group.setAttribute("label", groupName);
+        groups.set(groupName, group);
+        boardSelect.appendChild(group);
+      }
+      const option = document.createElement("option");
+      option.value = board.shortLink;
+      option.textContent = board.name;
+      option.selected = current.length > 0 && (current === board.id || current === board.shortLink || current.indexOf("/b/" + board.shortLink) >= 0);
+      group.appendChild(option);
+    }
+    boardSelect.hidden = boards.length === 0;
+  };
+
+  boardSelect.addEventListener("change", () => {
+    if (boardSelect.value !== "") {
+      context.boardInput.value = boardSelect.value;
+      context.boardInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+
+  const runCheck = async (): Promise<void> => {
+    context.setStatus("Checking the Trello credentials...", false);
+    try {
+      const check = await checkTrelloCredentials(context.collect());
+      result.replaceChildren();
+      result.classList.toggle("error", !check.success);
+      result.appendChild(createElement("div", "", (check.success ? "✔ " : "✖ ") + check.message));
+      if (check.hints.length > 0) {
+        const hintList = createElement("ul", "");
+        for (const hint of check.hints) {
+          hintList.appendChild(createElement("li", "", hint));
+        }
+        result.appendChild(hintList);
+      }
+      result.hidden = false;
+      if (check.success) {
+        fillBoards(check.boards);
+        context.setStatus(
+          context.boardInput.value.trim() === "" ? "✔ Credentials are valid - choose the board." : "✔ Credentials are valid.",
+          false
+        );
+      } else {
+        context.setStatus("✖ The Trello credentials do not work - see the hints above.", true);
+      }
+    } catch (error) {
+      context.setStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  };
+
+  const checkActions = createElement("div", "config-actions");
+  checkActions.appendChild(createButton("Check credentials", "button button-secondary", () => {
+    runCheck();
+  }));
+  rows.push(createRow("", checkActions, undefined, true));
+  rows.push(result);
+
+  const boardField = createElement("div", "config-inline");
+  boardField.appendChild(context.boardInput);
+  boardField.appendChild(boardSelect);
+  rows.push(createRow(
+    "Trello board",
+    boardField,
+    "Choose a board after 'Check credentials' or enter the board url / short link (https://trello.com/b/AbCdEf12/...).",
+    true
+  ));
+
+  rows.push(createRow(
+    "Trello lists as",
+    context.listMappingSelect,
+    "The list of a card is always available as field 'Trello list' (promote it below to use it as Columns / Group by; " +
+    "moving a card into a column moves it into the list). 'Area' / 'Trello list only': the state is Done when the card " +
+    "is marked complete. Custom fields of the board are offered as 'Trello.Custom.<name>' in the promoted fields.",
+    true
+  ));
+
+  context.setTokenReceiver((token: string) => {
+    context.tokenInput.value = token;
+    context.tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
+    runCheck();
+  });
+
+  return rows;
+}
+
 /**
  * Opens the connector configuration (list of connector boards + editor).
  * 'selectBoardId' preselects a board (e.g. to edit its board properties).
@@ -286,6 +557,26 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
     let routingValidationTimer = 0;
     let routingValidationRequest = 0;
 
+    // Trello: tokens handed over by 'trelloAuthCallback.html' (automatic transfer after 'Authorize at Trello');
+    // the receiver is replaced by every rendering of a Trello editor
+    let receiveTrelloToken: ((token: string) => void) | null = null;
+    const onTrelloTokenMessage = (data: unknown): void => {
+      const message = data as { kind?: string; token?: string } | null;
+      if (message && message.kind === "uwi-trello-token" && typeof message.token === "string" && receiveTrelloToken !== null) {
+        receiveTrelloToken(message.token);
+      }
+    };
+    const onWindowMessage = (event: MessageEvent): void => {
+      if (event.origin === window.location.origin) {
+        onTrelloTokenMessage(event.data);
+      }
+    };
+    window.addEventListener("message", onWindowMessage);
+    const trelloChannel: BroadcastChannel | null = typeof BroadcastChannel === "function" ? new BroadcastChannel("uwi-trello-auth") : null;
+    if (trelloChannel !== null) {
+      trelloChannel.onmessage = (event: MessageEvent): void => onTrelloTokenMessage(event.data);
+    }
+
     // unsaved changes of the board shown in the editor (displayed as marker on its item in the board list)
     let isDirty = false;
     let dirtyListItem: HTMLElement | null = null;
@@ -305,6 +596,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
     const renderEditor = (configuration: ConnectorConfiguration): void => {
       const isNew = configuration.boardId === "";
       const info = getConnectorTypeInfo(configuration.connectorType);
+      receiveTrelloToken = null;
 
       // connector type (can only be chosen for new boards)
       const typeSelect = createElement<HTMLSelectElement>("select", "editor-input");
@@ -337,6 +629,18 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       const workItemTypeInput = createTextInput(configuration.workItemType);
       workItemTypeInput.placeholder = "default: Task";
       const trelloBoardInput = createTextInput(configuration.externalBoardId);
+      const listMappingSelect = createElement<HTMLSelectElement>("select", "editor-input");
+      for (const [value, text] of [
+        ["State", "State - every list is a state ('Doing' = Working, 'Done' = Done, ...)"],
+        ["Area", "Area - every list is the root of the area (/List/area label)"],
+        ["TrelloList", "Trello list only - field 'Trello list' (state = 'complete' flag)"]
+      ]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        listMappingSelect.appendChild(option);
+      }
+      listMappingSelect.value = configuration.trelloListMapping || "State";
       trelloBoardInput.placeholder = "https://trello.com/b/AbCdEf12/... or the short link";
       const directoryInput = createTextInput(configuration.directoryPath);
       directoryInput.placeholder = "e.g. C:\\Boards\\MyBoard or %LOCALAPPDATA%\\UWIboard\\MyBoard";
@@ -847,15 +1151,9 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           break;
         case "Trello":
           titleInput.placeholder = "default: Trello: board";
-          tokenPlaceholder = "Trello token (required)";
+          tokenPlaceholder = "Trello token, usually starting with 'ATTA' (required)";
           requiredInputs = [trelloBoardInput];
-          rows.push(createRow("Trello board", trelloBoardInput, "Board url, short link or id.", true));
-          rows.push(createRow(
-            "API key",
-            apiKeyInput,
-            "From https://trello.com/power-ups/admin (API key of your Power-Up). Stored encrypted, never sent back to the browser.",
-            true
-          ));
+          // the rows (setup guide, key, token, board) are added together with the token input below
           break;
         case "FileSystem":
           titleInput.placeholder = "default: Files: directory name";
@@ -935,12 +1233,18 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           true
         ));
       } else if (info.type === "Trello") {
-        rows.push(createRow(
-          "Token",
-          tokenInput,
-          "User token authorized for the API key (scope 'read' or 'read,write'). Stored encrypted on the server.",
-          true
-        ));
+        rows.push(...createTrelloSetupRows({
+          configuration: configuration,
+          apiKeyInput: apiKeyInput,
+          tokenInput: tokenInput,
+          boardInput: trelloBoardInput,
+          listMappingSelect: listMappingSelect,
+          collect: () => collect(),
+          setStatus: setStatus,
+          setTokenReceiver: (receiver) => {
+            receiveTrelloToken = receiver;
+          }
+        }));
       }
 
       if (info.type === "Composite") {
@@ -988,6 +1292,26 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       }
       const fieldLabels = new Map<string, string>();
       const fieldTypes = new Map<string, string>();
+
+      // mandatory fields: always promoted, offered as columns / groups and shown in the details (cannot be removed);
+      // Trello boards which deliver the lists as field only need 'Trello.List' (the server enforces the same)
+      const TrelloListFieldKey = "trello.list";
+      fieldLabels.set(TrelloListFieldKey, "Trello list");
+      const isMandatoryField = (key: string): boolean =>
+        info.type === "Trello" && listMappingSelect.value === "TrelloList" && key === TrelloListFieldKey;
+      const ensureMandatoryFields = (): void => {
+        if (!isMandatoryField(TrelloListFieldKey)) {
+          return;
+        }
+        let entry = fieldLayout.get(TrelloListFieldKey);
+        if (entry === undefined) {
+          entry = { ...createFieldLayoutEntry("Trello.List"), showOnCard: true, autoHide: true };
+          fieldLayout.set(TrelloListFieldKey, entry);
+        }
+        entry.showInColumns = true;
+        entry.showInDetails = true;
+      };
+      ensureMandatoryFields();
       let loadedFields: BoardFieldDefinition[] | null = null;
       let loadingFields: Promise<void> | null = null;
       const fieldLayoutTable = createElement("div", "config-source-table config-field-table editor-row-wide");
@@ -1065,7 +1389,8 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         for (const key of Array.from(fieldLayout.keys())) {
           const entry = fieldLayout.get(key)!;
           const isStandard = isStandardFieldName(entry.fieldName);
-          const line = createElement("tr", isStandard ? "config-field-standard" : "");
+          const isMandatory = isMandatoryField(key);
+          const line = createElement("tr", isStandard || isMandatory ? "config-field-standard" : "");
 
           // drag handle: only the handle starts a drag (the switches stay clickable)
           const handleCell = createElement("td", "config-table-drag");
@@ -1129,6 +1454,8 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           }
           if (isStandard) {
             nameCell.appendChild(createElement("span", "config-promoted-detail", "standard field"));
+          } else if (isMandatory) {
+            nameCell.appendChild(createElement("span", "config-promoted-detail", "required by 'Trello lists as: Trello list only'"));
           } else {
             const typeText = fieldTypes.get(key);
             if (typeText !== undefined) {
@@ -1155,7 +1482,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           );
 
           // standard fields are always offered as columns / groups (if groupable) and always shown in the details
-          if (isStandard) {
+          if (isStandard || isMandatory) {
             columns.disabled = true;
             details.disabled = true;
           }
@@ -1184,7 +1511,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           updateAutoHide();
 
           const removeCell = createElement("td", "config-table-remove");
-          if (!isStandard) {
+          if (!isStandard && !isMandatory) {
             const removeButton = createButton("\u2715", "button button-secondary config-remove-button", () => {
               fieldLayout.delete(key);
               renderFieldLayout();
@@ -1260,6 +1587,11 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         fieldLayoutTable.appendChild(table);
       };
 
+      listMappingSelect.addEventListener("change", () => {
+        ensureMandatoryFields();
+        renderFieldLayout();
+      });
+
       useTab("Schema");
       rows.push(createElement("div", "config-section-title editor-row-wide", "Fields"));
       rows.push(createElement(
@@ -1283,7 +1615,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
 
       let schemaHint = "Optional. Declares/overrides the additional fields " +
         "(label, type, allowed values, hidden, writable=false). Empty = only the fields discovered from " + info.systemName + ".";
-      if (info.type !== "AzureDevOps") {
+      if (info.type !== "AzureDevOps" && info.type !== "Trello") {
         schemaHint = "Optional. Declares the additional fields of the cards (fieldName, label, type, allowedValues, writable).";
       }
 
@@ -1319,7 +1651,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           setStatus("", false);
         }
       }));
-      if (info.type === "AzureDevOps") {
+      if (info.type === "AzureDevOps" || info.type === "Trello") {
         schemaActions.appendChild(createButton("Load schema from " + info.systemName, "button button-secondary", async () => {
           if (!validate()) {
             return;
@@ -1381,9 +1713,45 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       };
       let availableClasses: string[] = getInitialWorkItemClasses();
 
+      // GitHub only knows issues: further types are derived from labels (key = lower case class); the labels are
+      // maintained by the connector and hidden from the tags
+      const GitHubDefaultClass = "GitHub.Issue";
+      const classLabels = new Map<string, { workItemClass: string; labels: string }>();
+      // never configured: the out-of-the-box mappings of the server (GitHubClassLabelMapping.CreateDefaults)
+      const initialClassLabelMappings: GitHubClassLabelMapping[] = configuration.classLabelMappings ||
+        (info.type === "GitHubIssues"
+          ? [{ workItemClass: "GitHub.Bug", labels: ["bug"] }, { workItemClass: "GitHub.FeatureRequest", labels: ["enhancement"] }]
+          : []);
+      for (const mapping of initialClassLabelMappings) {
+        if (mapping && mapping.workItemClass) {
+          classLabels.set(mapping.workItemClass.toLowerCase(), { workItemClass: mapping.workItemClass, labels: (mapping.labels || []).join(", ") });
+        }
+      }
+      const collectClassLabelMappings = (): GitHubClassLabelMapping[] => Array.from(classLabels.values())
+        .map((entry) => ({
+          workItemClass: entry.workItemClass,
+          labels: entry.labels.split(",").map((label) => label.trim()).filter((label) => label.length > 0)
+        }))
+        .filter((mapping) => mapping.labels.length > 0);
+      const getClassesWithoutLabels = (): string[] => {
+        if (info.type !== "GitHubIssues") {
+          return [];
+        }
+        // only newly added types need labels (clearing the labels of an existing type removes its mapping)
+        return Array.from(classLabels.values())
+          .filter((entry) => entry.labels.trim().length === 0 && addedClasses.has(entry.workItemClass))
+          .map((entry) => entry.workItemClass);
+      };
+
       const renderShownTypes = (): void => {
         shownTypesTable.replaceChildren();
         const candidates = new Set<string>(availableClasses);
+        if (info.type === "GitHubIssues") {
+          candidates.add(GitHubDefaultClass);
+          for (const entry of classLabels.values()) {
+            candidates.add(entry.workItemClass);
+          }
+        }
         for (const value of hiddenClasses) {
           candidates.add(value);
         }
@@ -1403,7 +1771,11 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         const table = createElement<HTMLTableElement>("table", "config-table");
         const head = createElement("thead", "");
         const headRow = createElement("tr", "");
-        for (const caption of ["", "Work item type", typeColorsActive ? "Card color" : ""]) {
+        const captions = ["", "Work item type", typeColorsActive ? "Card color" : ""];
+        if (info.type === "GitHubIssues") {
+          captions.push("Derived from labels");
+        }
+        for (const caption of captions) {
           headRow.appendChild(createElement("th", "", caption));
         }
         head.appendChild(headRow);
@@ -1446,6 +1818,24 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
             colorCell.appendChild(resetButton);
           }
           line.appendChild(colorCell);
+          if (info.type === "GitHubIssues") {
+            const labelCell = createElement("td", "");
+            if (value.toLowerCase() === GitHubDefaultClass.toLowerCase()) {
+              labelCell.appendChild(createElement("span", "config-hint", "default - all issues without a type label"));
+            } else {
+              const key = value.toLowerCase();
+              const labelInput = createTextInput(classLabels.has(key) ? classLabels.get(key)!.labels : "");
+              labelInput.placeholder = addedClasses.has(value) ? "label(s), e.g. EPIC (required)" : "no labels = type is not derived";
+              labelInput.title = "Issues with one of these labels (comma separated) get the type '" + value + "'. " +
+                "The first label is set when a card gets this type; the labels are not shown as tags.";
+              labelInput.addEventListener("click", (event) => event.stopPropagation());
+              labelInput.addEventListener("input", () => {
+                classLabels.set(key, { workItemClass: value, labels: labelInput.value });
+              });
+              labelCell.appendChild(labelInput);
+            }
+            line.appendChild(labelCell);
+          }
           line.classList.toggle("selected", checkbox.checked);
 
           // the whole line toggles the checkbox
@@ -1482,6 +1872,10 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       const colorInput = createTextInput(selectedColor, "color");
       colorInput.className = "config-color-input";
       colorInput.title = "Custom color";
+      // the color input is never re-rendered: detaching it from the DOM would close the open picker of the browser
+      const swatchList = createElement("div", "config-color-swatches");
+      colorList.appendChild(swatchList);
+      colorList.appendChild(colorInput);
 
       const renderAppearance = (): void => {
         iconList.replaceChildren();
@@ -1496,7 +1890,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           button.appendChild(createBoardIconSvg(icon));
           iconList.appendChild(button);
         }
-        colorList.replaceChildren();
+        swatchList.replaceChildren();
         for (const color of BoardColors) {
           const swatch = createButton("", "config-color-choice", () => {
             selectedColor = color;
@@ -1506,9 +1900,8 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           swatch.title = color;
           swatch.style.backgroundColor = color;
           swatch.classList.toggle("selected", color.toLowerCase() === selectedColor.toLowerCase());
-          colorList.appendChild(swatch);
+          swatchList.appendChild(swatch);
         }
-        colorList.appendChild(colorInput);
       };
       colorInput.addEventListener("input", () => {
         selectedColor = colorInput.value;
@@ -1532,6 +1925,10 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         const value = addTypeInput.value.trim();
         if (value.length > 0) {
           addedClasses.add(value);
+          if (info.type === "GitHubIssues" && value.toLowerCase() !== GitHubDefaultClass.toLowerCase() && !classLabels.has(value.toLowerCase())) {
+            // the type only survives saving with a label mapping (it is entered in the new line)
+            classLabels.set(value.toLowerCase(), { workItemClass: value, labels: "" });
+          }
           addTypeInput.value = "";
           renderShownTypes();
         }
@@ -1802,6 +2199,8 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         sourceBasedCardColors: info.type === "Composite" && sourceBasedColors.input.checked,
         sourceColors: Array.from(sourceColors.entries()).map((entry) => ({ key: findSourceBoardId(entry[0]), color: entry[1] })),
         teamName: info.type === "AzureDevOps" ? teamSelect.value : "",
+        trelloListMapping: info.type === "Trello" ? listMappingSelect.value : "",
+        classLabelMappings: info.type === "GitHubIssues" ? collectClassLabelMappings() : [],
         hiddenWorkItemClasses: Array.from(hiddenClasses),
         knownWorkItemClasses: info.type === "Composite" ? [] : availableClasses.slice(),
         iconName: selectedIcon,
@@ -1862,6 +2261,12 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
             return false;
 
           }
+        }
+        const classesWithoutLabels = getClassesWithoutLabels();
+        if (classesWithoutLabels.length > 0) {
+          selectTab("General");
+          setStatus("Enter the label(s) for the work item type(s) " + classesWithoutLabels.join(", ") + " (column 'Derived from labels').", true);
+          return false;
         }
         if (info.type === "Composite") {
           const routingErrors = getClientRoutingErrors();
@@ -2066,6 +2471,10 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
 
     dialog.addEventListener("close", () => {
       window.clearTimeout(routingValidationTimer);
+      window.removeEventListener("message", onWindowMessage);
+      if (trelloChannel !== null) {
+        trelloChannel.close();
+      }
       dialog.remove();
       if (changed) {
         resolve(changedBoardId === null ? "" : changedBoardId);

@@ -180,7 +180,7 @@ Open point: invalidation strategy defaults (Q12) - deferred (D11): this is FUSE-
 | --- | --- |
 | `Origin` | `github:<owner>/<repo>` |
 | `OriginRelatedId` | Issue number |
-| `Class` | `GitHub.Issue` |
+| `Class` | Derived from labels (section 8.3): `bug` -> `GitHub.Bug`, `enhancement` -> `GitHub.FeatureRequest` (defaults, configurable), otherwise `GitHub.Issue` |
 | `StorageArea` | `/` (the repository is the store) |
 | `ConcernArea` | Label with prefix `area:` (path segments separated by `/`), default `/` |
 | `ProgressState` | `open` -> `New`, `closed` (completed) -> `Done`, `closed` (not planned) -> `Discontinued`; label prefix `state:` refines sub-states, e.g. `state:Working.Implementation` |
@@ -193,6 +193,36 @@ Open point: invalidation strategy defaults (Q12) - deferred (D11): this is FUSE-
 ### 8.2 Azure DevOps
 
 Already reworked: `DateTime?` timestamps, process and custom fields mirrored into `AdditionalFields`, `ConcernArea` from `System.AreaPath`. For board 1, the tag filter is applied by the mandatory scope decorator and pushed down into WIQL where possible.
+
+### 8.3 Work item type vocabulary (cross-connector types)
+
+A work item type (`WorkItem.Class`) consists of the **connector prefix** and the **type name**: `AzureDevOps.Bug`,
+`GitHub.Bug`, `Trello.Card`. The prefix tells where the card lives, the type name tells what it is.
+
+**Important:** the type names behind the `.` must be chosen from a (nearly) **controlled vocabulary** - for
+connector defaults, label derived GitHub types and every custom type. Cards are moved between connectors (multi-source
+boards: changing the source = copy into the other system + delete) and created on multi-source boards with a type that
+belongs to another source; an `AzureDevOps.Bug` must then become a `GitHub.Bug`. This only works if the same concept
+gets the same type name everywhere (prefer `Bug` over `Defect`, `FeatureRequest` over `Wish`, ...).
+
+Translation (`WorkItemClassVocabulary.Resolve`, applied by both routing decorators when a card enters a source):
+
+1. the exact class (case-insensitive) is available in the target,
+2. the same **normalized** type name: case, blanks, `-` and `_` are ignored (`Product Backlog Item` = `ProductBacklogItem`),
+3. the **well-known fallback order** of synonyms (the first available one wins):
+
+| Synonym group (fallback order) |
+| --- |
+| `Issue` <> `Bug` (no `Issue` in the target -> `Bug`, and vice versa) |
+| `WorkItem` <> `PBI` <> `ProductBacklogItem` |
+| `Enhancement` <> `FeatureRequest` <> `ChangeRequest` |
+
+4. in the worst case the **default type of the target connector** (GitHub: `GitHub.Issue`, Azure DevOps: the configured
+   type of new work items, default `AzureDevOps.Task`, Trello: `Trello.Card`),
+5. connectors without type information (file system) keep the class unchanged.
+
+The available types of a target are its persisted known types plus the types defined by its configuration (e.g. the
+label mappings of GitHub), without the types hidden on that board.
 
 ## 9. MVP
 
@@ -257,6 +287,7 @@ Both hosts share the same UI library (`AddBoardUi` / `UseBoardUi`). The UI talks
 | D12 | Remote coupling: a mounted remote board is a black box. The consumer assigns a new origin per connection (named after the proxy); cards are created only in the remote board, which routes internally by its own rules (Q8). |
 | D13 | GitHub Projects (v2) fields are not used for priority. |
 | D14 | Source routing (Q14) is refined after the MVP, together with authentication and tenancy. For the MVP the routing layer exists as a decorator but is hard-coded on the `ConcernArea`: the **root area segment represents the addressed source repository 1:1** (e.g. `/<repo>/<area-from-labels>`). Reads prepend the root segment, creates are routed by it, and changing the root segment of an existing card is rejected (no card moves in the MVP). |
+| D15 | Work item type names (behind the connector prefix) follow a nearly controlled vocabulary; types are translated between connectors by normalized name, well-known synonym fallbacks and finally the default type of the target connector (section 8.3). |
 
 ## 11. Open Questions
 

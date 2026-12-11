@@ -17,6 +17,8 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 	///   * ProgressState: open -> 'New', closed (completed) -> 'Done', closed (not planned) -> 'Discontinued';
 	///     a label 'state:...' refines the state (e.g. 'state:Working.Implementation')
 	///   * ConcernArea: label 'area:...' (default '/'), Tags: all other labels, AssignedTo: first assignee
+	///   * Class: derived from labels via <see cref="ClassLabelMappings"/> (e.g. label 'EPIC' -> 'GitHub.Epic'); the type
+	///     labels are maintained by the connector and are not part of the tags
 	///   * pull requests are skipped
 	///   Limitations of this first version:
 	///   * the issues are cached for a short time and filtered/sorted/paged in memory
@@ -44,6 +46,12 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		private WorkItem[] _CachedItems = null;
 		private DateTime _CacheTimestamp = DateTime.MinValue;
 		private readonly Dictionary<string, long> _PriorityOverlay = new Dictionary<string, long>(StringComparer.Ordinal);
+		private GitHubClassLabelMapping[] _ClassLabelMappings = GitHubClassLabelMapping.CreateDefaults();
+
+		// issues written by this instance (create / update responses): the issue list endpoint of GitHub lags behind
+		// for a while, so these are laid over the loaded list until GitHub delivers the same (or a newer) version
+		private static readonly TimeSpan _RecentWriteDuration = TimeSpan.FromMinutes(2);
+		private readonly Dictionary<string, KeyValuePair<JObject, DateTime>> _RecentWrites = new Dictionary<string, KeyValuePair<JObject, DateTime>>(StringComparer.Ordinal);
 
 		/// <summary>
 		/// Creates a repository for the issues of the given GitHub repository.
@@ -74,6 +82,20 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		public string Owner {
 			get {
 				return _Owner;
+			}
+		}
+
+		/// <summary>
+		/// Work item types derived from labels (first matching mapping wins; issues without such a label are 'GitHub.Issue').
+		/// Default: 'bug' -> 'GitHub.Bug', 'enhancement' -> 'GitHub.FeatureRequest'; null = the defaults.
+		/// </summary>
+		public GitHubClassLabelMapping[] ClassLabelMappings {
+			get {
+				return _ClassLabelMappings;
+			}
+			set {
+				_ClassLabelMappings = GitHubClassLabelMapping.GetEffective(value);
+				this.InvalidateCache();
 			}
 		}
 
@@ -152,7 +174,66 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 				page++;
 			}
 
-			return result.ToArray();
+			return this.ApplyRecentWrites(result).ToArray();
+		}
+
+		/// <summary>
+		/// Remembers an issue as returned by a write of this instance (see <see cref="ApplyRecentWrites"/>).
+		/// </summary>
+		private void RememberWrite(JObject issue) {
+
+			if (issue == null || issue["number"] == null) {
+				return;
+			}
+
+			lock (_RecentWrites) {
+				_RecentWrites[Convert.ToString(issue.Value<long>("number"), CultureInfo.InvariantCulture)] = new KeyValuePair<JObject, DateTime>(issue, DateTime.UtcNow);
+			}
+
+		}
+
+		/// <summary>
+		/// Lays the recently written issues over the loaded list: missing issues are added (newest first), outdated ones
+		/// are replaced. An entry is dropped as soon as GitHub delivers the same or a newer version (or after 2 minutes).
+		/// </summary>
+		private List<WorkItem> ApplyRecentWrites(List<WorkItem> loaded) {
+
+			lock (_RecentWrites) {
+
+				if (_RecentWrites.Count == 0) {
+					return loaded;
+				}
+
+				List<WorkItem> result = new List<WorkItem>(loaded);
+
+				foreach (string number in _RecentWrites.Keys.ToArray()) {
+
+					KeyValuePair<JObject, DateTime> recent = _RecentWrites[number];
+
+					if (DateTime.UtcNow - recent.Value > _RecentWriteDuration) {
+						_RecentWrites.Remove(number);
+						continue;
+					}
+
+					WorkItem written = this.MapIssue(recent.Key);
+					int index = result.FindIndex((item) => string.Equals(item.OriginRelatedId, number, StringComparison.Ordinal));
+
+					if (index < 0) {
+						result.Insert(0, written);
+					}
+					else if (result[index].ModifiedTimestamp.HasValue && written.ModifiedTimestamp.HasValue && result[index].ModifiedTimestamp.Value >= written.ModifiedTimestamp.Value) {
+						// GitHub delivers the written version (or a newer one) itself
+						_RecentWrites.Remove(number);
+					}
+					else {
+						result[index] = written;
+					}
+
+				}
+
+				return result;
+			}
+
 		}
 
 		private WorkItem MapIssue(JObject issue) {
@@ -176,7 +257,8 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			item.ConcernArea = NormalizeArea(areaLabel);
 			item.ProgressState = MapState(GetString(issue, "state"), GetString(issue, "state_reason"), stateLabel);
-			item.Tags = labels.Where((label) => !IsReservedLabel(label)).ToArray();
+			item.Class = this.GetClassFromLabels(labels);
+			item.Tags = labels.Where((label) => !this.IsReservedLabel(label)).ToArray();
 
 			JArray assignees = issue["assignees"] as JArray;
 
@@ -295,12 +377,67 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return null;
 		}
 
-		private static bool IsReservedLabel(string label) {
+		private bool IsReservedLabel(string label) {
 
 			return (
 				label.StartsWith(_AreaLabelPrefix, StringComparison.OrdinalIgnoreCase) ||
-				label.StartsWith(_StateLabelPrefix, StringComparison.OrdinalIgnoreCase)
+				label.StartsWith(_StateLabelPrefix, StringComparison.OrdinalIgnoreCase) ||
+				this.IsClassLabel(label)
 			);
+		}
+
+		/// <summary>
+		/// True for the labels which mark a derived work item type (see <see cref="ClassLabelMappings"/>).
+		/// </summary>
+		private bool IsClassLabel(string label) {
+
+			string trimmed = label.Trim();
+
+			return _ClassLabelMappings.Any(
+				(mapping) => mapping.Labels.Any((candidate) => string.Equals(candidate, trimmed, StringComparison.OrdinalIgnoreCase))
+			);
+		}
+
+		private string GetClassFromLabels(string[] labels) {
+
+			foreach (GitHubClassLabelMapping mapping in _ClassLabelMappings) {
+
+				bool matches = labels.Any(
+					(label) => mapping.Labels.Any((candidate) => string.Equals(candidate, label.Trim(), StringComparison.OrdinalIgnoreCase))
+				);
+
+				if (matches) {
+					return mapping.WorkItemClass;
+				}
+
+			}
+
+			return IssueClass;
+		}
+
+		/// <summary>
+		/// The type labels of the given class: the labels of the current issue which already mark the class are kept,
+		/// otherwise the first label of the mapping is used ('GitHub.Issue' / unknown classes: none).
+		/// </summary>
+		private string[] GetClassLabels(string workItemClass, string[] currentLabels) {
+
+			GitHubClassLabelMapping mapping = _ClassLabelMappings.FirstOrDefault(
+				(candidate) => string.Equals(candidate.WorkItemClass, (workItemClass ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
+			);
+
+			if (mapping == null) {
+				return new string[0];
+			}
+
+			string[] kept = (currentLabels ?? new string[0]).Where(
+				(label) => mapping.Labels.Any((candidate) => string.Equals(candidate, label.Trim(), StringComparison.OrdinalIgnoreCase))
+			).ToArray();
+
+			if (kept.Length > 0) {
+				return kept;
+			}
+
+			return new string[] { mapping.Labels[0] };
 		}
 
 		private static string NormalizeArea(string area) {
@@ -870,10 +1007,10 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			WorkItem currentItem = this.MapIssue(current);
 			Dictionary<string, object> updatedFields = new Dictionary<string, object>();
-			JObject patch = this.BuildPatch(currentItem, fields, updatedFields);
+			JObject patch = this.BuildPatch(currentItem, GetLabelNames(current), fields, updatedFields);
 
 			if (patch.Count > 0) {
-				_Client.PatchIssue(number, patch);
+				this.RememberWrite(_Client.PatchIssue(number, patch));
 			}
 
 			this.InvalidateCache();
@@ -881,12 +1018,13 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return updatedFields;
 		}
 
-		private JObject BuildPatch(WorkItem currentItem, Dictionary<string, object> fields, Dictionary<string, object> updatedFields) {
+		private JObject BuildPatch(WorkItem currentItem, string[] currentLabels, Dictionary<string, object> fields, Dictionary<string, object> updatedFields) {
 
 			JObject patch = new JObject();
 			string area = currentItem.ConcernArea;
 			string state = currentItem.ProgressState;
 			string[] tags = currentItem.Tags;
+			string workItemClass = currentItem.Class;
 			bool labelsChanged = false;
 
 			foreach (KeyValuePair<string, object> field in fields) {
@@ -894,6 +1032,19 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 				string fieldName = field.Key;
 
 				if (IsField(fieldName, nameof(WorkItem.Origin)) || IsField(fieldName, nameof(WorkItem.OriginRelatedId))) {
+					continue;
+				}
+
+				if (IsField(fieldName, nameof(WorkItem.Class))) {
+
+					string newClass = ToText(field.Value).Trim();
+
+					if (newClass.Length > 0 && !string.Equals(newClass, workItemClass, StringComparison.OrdinalIgnoreCase)) {
+						workItemClass = newClass;
+						labelsChanged = true;
+					}
+
+					updatedFields[fieldName] = field.Value;
 					continue;
 				}
 
@@ -940,7 +1091,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			}
 
 			if (labelsChanged) {
-				patch["labels"] = new JArray(BuildLabels(area, state, tags));
+				patch["labels"] = new JArray(this.BuildLabels(area, state, tags, workItemClass, currentLabels));
 			}
 
 			return patch;
@@ -964,15 +1115,17 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 		}
 
-		private static string[] BuildLabels(string area, string state, string[] tags) {
+		private string[] BuildLabels(string area, string state, string[] tags, string workItemClass, string[] currentLabels) {
 
 			List<string> labels = new List<string>();
 
 			foreach (string tag in tags) {
-				if (!string.IsNullOrWhiteSpace(tag) && !IsReservedLabel(tag)) {
+				if (!string.IsNullOrWhiteSpace(tag) && !this.IsReservedLabel(tag)) {
 					labels.Add(tag.Trim());
 				}
 			}
+
+			labels.AddRange(this.GetClassLabels(workItemClass, currentLabels));
 
 			string normalizedArea = NormalizeArea(area);
 
@@ -1079,6 +1232,10 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			fields[nameof(WorkItem.AssignedTo)] = entity.AssignedTo;
 			fields[nameof(WorkItem.ManualReorderedPriority)] = entity.ManualReorderedPriority;
 
+			if (!string.IsNullOrWhiteSpace(entity.Class)) {
+				fields[nameof(WorkItem.Class)] = entity.Class;
+			}
+
 			if (this.TryUpdateEntityFields(fields) == null) {
 				return null;
 			}
@@ -1101,10 +1258,12 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 				tags = new string[0];
 			}
 
+			string[] labels = this.BuildLabels(entity.ConcernArea, entity.ProgressState, tags, entity.Class, new string[0]);
+
 			JObject body = new JObject();
 			body["title"] = entity.Title;
 			body["body"] = entity.BodyContent;
-			body["labels"] = new JArray(BuildLabels(entity.ConcernArea, entity.ProgressState, tags));
+			body["labels"] = new JArray(labels);
 
 			if (!string.IsNullOrWhiteSpace(entity.AssignedTo)) {
 				body["assignees"] = new JArray(entity.AssignedTo.Trim());
@@ -1114,13 +1273,42 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			int number = created.Value<int>("number");
 			string numberText = Convert.ToString(number, CultureInfo.InvariantCulture);
 
+			// GitHub silently drops the labels of a new issue in some cases (e.g. missing push access) - the labels carry
+			// the type, area and state, so they are added explicitly if they are missing
+			string[] createdLabels = GetLabelNames(created);
+			string[] missingLabels = labels.Where(
+				(label) => !createdLabels.Any((createdLabel) => string.Equals(createdLabel, label, StringComparison.OrdinalIgnoreCase))
+			).ToArray();
+
+			if (missingLabels.Length > 0) {
+
+				JArray assignedLabels = _Client.AddLabels(number, missingLabels);
+				created["labels"] = assignedLabels;
+
+				string[] stillMissing = missingLabels.Where(
+					(label) => !GetLabelNames(created).Any((assigned) => string.Equals(assigned, label, StringComparison.OrdinalIgnoreCase))
+				).ToArray();
+
+				if (stillMissing.Length > 0) {
+					this.RememberWrite(created);
+					this.InvalidateCache();
+					throw new InvalidOperationException(
+						"The issue #" + numberText + " was created, but the label(s) '" + string.Join("', '", stillMissing) + "' could not be " +
+						"assigned. The token needs write access to the issues of the repository (fine-grained PAT: 'Issues: Read and write')."
+					);
+				}
+
+			}
+
 			string rootState = GetRootState(entity.ProgressState);
 
 			if (rootState == "Done" || rootState == "Discontinued") {
 				JObject patch = new JObject();
 				ApplyState(patch, entity.ProgressState);
-				_Client.PatchIssue(number, patch);
+				created = _Client.PatchIssue(number, patch);
 			}
+
+			this.RememberWrite(created);
 
 			if (entity.ManualReorderedPriority != 0) {
 				lock (_PriorityOverlay) {

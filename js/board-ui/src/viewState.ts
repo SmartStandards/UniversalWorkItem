@@ -327,6 +327,11 @@ export function formatDimensionValue(dimension: Dimension, value: string): strin
   if (dimension === "status") {
     return getSubStateLabel(value);
   }
+  if (dimension === "area" || dimension === "areaRoot") {
+    // area labels never start with '/' (the root itself has no name)
+    const trimmed = value.replace(/^\/+/, "");
+    return trimmed.length > 0 ? trimmed : "(no area)";
+  }
   return value;
 }
 

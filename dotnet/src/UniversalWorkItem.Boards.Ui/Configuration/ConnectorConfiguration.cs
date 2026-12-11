@@ -1,3 +1,5 @@
+using Collaboration.WorkTracking.Connectors.GitHubIssues;
+
 namespace Collaboration.WorkTracking.Boards {
 
   /// <summary>
@@ -44,6 +46,8 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _KnownWorkItemClasses = new string[0];
     private BoardTagSemantic[] _TagSemantics = new BoardTagSemantic[0];
     private string _TeamName = string.Empty;
+    private string _TrelloListMapping = string.Empty;
+    private GitHubClassLabelMapping[] _ClassLabelMappings = null;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
     private string[] _SourceBoardIds = new string[0];
@@ -228,6 +232,33 @@ namespace Collaboration.WorkTracking.Boards {
       }
       set {
         _TeamName = value;
+      }
+    }
+
+    /// <summary>
+    /// Trello: how the Trello lists are delivered - 'State' (default: the list is the progress state), 'Area' (the list
+    /// is the root of the area) or 'TrelloList' (only as field 'Trello.List'). The field 'Trello.List' is always available.
+    /// </summary>
+    public string TrelloListMapping {
+      get {
+        return _TrelloListMapping;
+      }
+      set {
+        _TrelloListMapping = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub: work item types derived from issue labels (e.g. 'GitHub.Epic' for the label 'EPIC'); issues without
+    /// such a label are 'GitHub.Issue'. The labels are maintained by the connector and hidden from the tags.
+    /// Null = never configured: the defaults apply ('bug' -> 'GitHub.Bug', 'enhancement' -> 'GitHub.FeatureRequest').
+    /// </summary>
+    public GitHubClassLabelMapping[] ClassLabelMappings {
+      get {
+        return _ClassLabelMappings;
+      }
+      set {
+        _ClassLabelMappings = value;
       }
     }
 
@@ -494,6 +525,8 @@ namespace Collaboration.WorkTracking.Boards {
     private string[] _KnownWorkItemClasses = new string[0];
     private BoardTagSemantic[] _TagSemantics = new BoardTagSemantic[0];
     private string _TeamName = string.Empty;
+    private string _TrelloListMapping = string.Empty;
+    private GitHubClassLabelMapping[] _ClassLabelMappings = null;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
     private string[] _SourceBoardIds = new string[0];
@@ -636,6 +669,32 @@ namespace Collaboration.WorkTracking.Boards {
       }
       set {
         _TeamName = value;
+      }
+    }
+
+    /// <summary>
+    /// Trello: 'State' (default), 'Area' or 'TrelloList' (see ConnectorConfiguration.TrelloListMapping).
+    /// </summary>
+    public string TrelloListMapping {
+      get {
+        return _TrelloListMapping;
+      }
+      set {
+        _TrelloListMapping = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub: work item types derived from issue labels (e.g. 'GitHub.Epic' for the label 'EPIC'); issues without
+    /// such a label are 'GitHub.Issue'. The labels are maintained by the connector and hidden from the tags.
+    /// Null = never configured: the defaults apply ('bug' -> 'GitHub.Bug', 'enhancement' -> 'GitHub.FeatureRequest').
+    /// </summary>
+    public GitHubClassLabelMapping[] ClassLabelMappings {
+      get {
+        return _ClassLabelMappings;
+      }
+      set {
+        _ClassLabelMappings = value;
       }
     }
 

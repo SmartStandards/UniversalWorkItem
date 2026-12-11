@@ -69,6 +69,14 @@ namespace Collaboration.WorkTracking.Boards {
     /// <param name="origin">The 'Origin' value of the work items provided by this source (used for key routing).</param>
     /// <param name="repository">The source repository.</param>
     public void AddSource(string rootSegment, string origin, IWorkItemRepository repository) {
+      this.AddSource(rootSegment, origin, repository, null);
+    }
+
+    /// <summary>
+    /// Adds a source repository which is addressed by the given root area segment; 'classTarget' (optional) translates
+    /// the type of cards which are moved / created into this source (see <see cref="WorkItemClassVocabulary"/>).
+    /// </summary>
+    public void AddSource(string rootSegment, string origin, IWorkItemRepository repository, WorkItemClassTarget classTarget) {
 
       string normalizedRoot = NormalizeRootSegment(rootSegment);
 
@@ -84,7 +92,7 @@ namespace Collaboration.WorkTracking.Boards {
           }
         }
 
-        _Sources.Add(new RoutedSource(normalizedRoot, origin, repository));
+        _Sources.Add(new RoutedSource(normalizedRoot, origin, repository, classTarget));
       }
 
     }
@@ -603,6 +611,7 @@ namespace Collaboration.WorkTracking.Boards {
 
       WorkItem sourceEntity = CopyEntity(entity);
       sourceEntity.ConcernArea = sourceArea;
+      sourceEntity.Class = targetSource.ResolveClass(sourceEntity.Class);
 
       return targetSource.Repository.TryAddEntity(sourceEntity);
     }
@@ -880,6 +889,7 @@ namespace Collaboration.WorkTracking.Boards {
 
       movedEntity.Origin = target.Origin;
       movedEntity.ConcernArea = targetSourceArea;
+      movedEntity.Class = target.ResolveClass(movedEntity.Class);
 
       if (target.Repository.ContainsKey(CopyKey(movedEntity))) {
         movedEntity.OriginRelatedId = key.OriginRelatedId + "-from-" + source.RootSegment;
@@ -954,6 +964,7 @@ namespace Collaboration.WorkTracking.Boards {
               WorkItem movedEntity = CopyEntity(item);
               movedEntity.ConcernArea = targetSourceArea;
               movedEntity.Origin = targetSource.Origin;
+              movedEntity.Class = targetSource.ResolveClass(movedEntity.Class);
 
               return targetSource.Repository.Validate(movedEntity, true);
             }
@@ -1045,11 +1056,25 @@ namespace Collaboration.WorkTracking.Boards {
       private readonly string _RootSegment;
       private readonly string _Origin;
       private readonly IWorkItemRepository _Repository;
+      private readonly WorkItemClassTarget _ClassTarget;
 
-      public RoutedSource(string rootSegment, string origin, IWorkItemRepository repository) {
+      public RoutedSource(string rootSegment, string origin, IWorkItemRepository repository, WorkItemClassTarget classTarget) {
         _RootSegment = rootSegment;
         _Origin = origin;
         _Repository = repository;
+        _ClassTarget = classTarget;
+      }
+
+      /// <summary>
+      /// Translates the type of a card which enters this source (unchanged without type information).
+      /// </summary>
+      public string ResolveClass(string workItemClass) {
+
+        if (_ClassTarget == null || string.IsNullOrWhiteSpace(workItemClass)) {
+          return workItemClass;
+        }
+
+        return _ClassTarget.Resolve(workItemClass);
       }
 
       public string RootSegment {

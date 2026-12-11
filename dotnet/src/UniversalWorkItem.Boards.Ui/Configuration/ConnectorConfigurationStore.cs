@@ -1,3 +1,4 @@
+using Collaboration.WorkTracking.Connectors.GitHubIssues;
 using Microsoft.AspNetCore.DataProtection;
 using Newtonsoft.Json;
 using System;
@@ -140,6 +141,8 @@ namespace Collaboration.WorkTracking.Boards {
         copy.ProjectName = configuration.ProjectName;
         copy.WorkItemType = configuration.WorkItemType;
         copy.TeamName = configuration.TeamName;
+        copy.TrelloListMapping = configuration.TrelloListMapping;
+        copy.ClassLabelMappings = (configuration.ClassLabelMappings == null) ? null : GitHubClassLabelMapping.Normalize(configuration.ClassLabelMappings);
         copy.ExternalBoardId = configuration.ExternalBoardId;
         copy.ApiKey = this.Protect(configuration.ApiKey);
         copy.DirectoryPath = configuration.DirectoryPath;

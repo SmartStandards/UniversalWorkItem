@@ -155,7 +155,8 @@ function buildAreaLevel(
   const result: ColumnNode[] = [];
 
   if (direct.length > 0) {
-    const label = parentPath === "/" ? "/" : "(direct)";
+    // area labels never start with '/' (the root itself has no name)
+    const label = parentPath === "/" ? "(no area)" : "(direct)";
     result.push(createNode(
       context, dimensionIndex, parent, keyPrefix + "area=" + parentPath + "!", label,
       { dimension: "area", value: parentPath, subtree: false }, direct, depth, null
@@ -165,7 +166,7 @@ function buildAreaLevel(
   for (const childPath of Array.from(childCards.keys()).sort((a, b) => a.localeCompare(b))) {
     const nodeCards = childCards.get(childPath) as WorkItem[];
     const hasSubAreas = nodeCards.some((card) => normalizeArea(card.concernArea) !== childPath);
-    const label = parentPath === "/" ? childPath : childPath.substring(childPath.lastIndexOf("/") + 1);
+    const label = childPath.substring(childPath.lastIndexOf("/") + 1);
     const key = keyPrefix + "area=" + childPath;
     let buildSubAreas: ((self: ColumnNode) => ColumnNode[]) | null = null;
 

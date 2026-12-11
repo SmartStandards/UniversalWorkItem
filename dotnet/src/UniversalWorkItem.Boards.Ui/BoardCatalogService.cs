@@ -106,7 +106,32 @@ namespace Collaboration.WorkTracking.Boards {
         catalog.Tags = ApplyTagColors(catalog.Tags, board.ConfiguredTagColors);
       }
 
+      if (board.AvailableWorkItemClasses.Length > 0 || board.HiddenWorkItemClasses.Length > 0) {
+        catalog.WorkItemClasses = ApplyAvailableClasses(catalog.WorkItemClasses, board.AvailableWorkItemClasses, board.HiddenWorkItemClasses);
+      }
+
       return catalog;
+    }
+
+    /// <summary>
+    /// Adds the available types of the board which are unknown to the type catalog (e.g. configured types which no card
+    /// has yet) and removes the types which are hidden on the board.
+    /// </summary>
+    private static BoardCatalogEntry[] ApplyAvailableClasses(BoardCatalogEntry[] workItemClasses, string[] availableClasses, string[] hiddenClasses) {
+
+      List<BoardCatalogEntry> result = workItemClasses.Where((entry) => entry != null).ToList();
+
+      foreach (string availableClass in availableClasses) {
+
+        if (!result.Any((entry) => string.Equals(entry.Value, availableClass, StringComparison.OrdinalIgnoreCase))) {
+          result.Add(new BoardCatalogEntry(availableClass, string.Empty, string.Empty));
+        }
+
+      }
+
+      result.RemoveAll((entry) => hiddenClasses.Any((hidden) => string.Equals(hidden, entry.Value, StringComparison.OrdinalIgnoreCase)));
+
+      return result.OrderBy((entry) => entry.Value, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     /// <summary>
