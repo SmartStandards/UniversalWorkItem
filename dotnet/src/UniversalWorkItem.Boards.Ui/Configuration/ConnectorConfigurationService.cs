@@ -55,6 +55,11 @@ namespace Collaboration.WorkTracking.Boards {
     string[] GetTeams(ConnectorConfigurationDto configuration);
 
     /// <summary>
+    /// GitHub: lists the repositories which are visible to the token of the given (unsaved) settings (incl. private ones).
+    /// </summary>
+    GitHubRepositoryInfo[] GetGitHubRepositories(ConnectorConfigurationDto configuration);
+
+    /// <summary>
     /// Trello: returns the url of the Trello authorization page for the API key of the given (unsaved) settings
     /// (scope 'read,write', or 'read' for read-only boards). Without 'returnUrl' Trello shows the token to be copied;
     /// with 'returnUrl' (absolute http(s) url whose origin is an 'Allowed origin' of the key) Trello redirects to it
@@ -218,6 +223,11 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.TeamName = configuration.TeamName;
 				dto.TrelloListMapping = TrelloWorkItemRepository.NormalizeListMapping(configuration.TrelloListMapping);
 				dto.ClassLabelMappings = GitHubClassLabelMapping.GetEffective(configuration.ClassLabelMappings);
+				dto.GitHubRepositories = GetGitHubRepositoryNames(configuration);
+				dto.GitHubExcludedRepositories = GitHubMultiRepositoryWorkItemRepository.NormalizeRepositoryNames(configuration.GitHubExcludedRepositories);
+				dto.GitHubAutoIncludeRepositories = configuration.GitHubAutoIncludeRepositories;
+				dto.GitHubRepositoryMapping = GitHubMultiRepositoryWorkItemRepository.NormalizeMapping(configuration.GitHubRepositoryMapping);
+				dto.GitHubAllowRepositoryMoves = configuration.GitHubAllowRepositoryMoves;
 				dto.ExternalBoardId = configuration.ExternalBoardId;
 				dto.DirectoryPath = configuration.DirectoryPath;
 				dto.IsReadOnly = configuration.IsReadOnly;
@@ -325,6 +335,17 @@ namespace Collaboration.WorkTracking.Boards {
 
 			ConnectorConfiguration effective = this.Merge(configuration);
 
+			if (IsGitHubMultiRepository(effective)) {
+				foreach (ConnectorConfiguration composite in _Store.LoadAll()) {
+					if (IsComposite(composite) && ReferencesSource(composite, effective.BoardId)) {
+						throw new ArgumentException(
+							"The board is a source of the multi-source board '" + composite.Title + "' - it can only have one repository " +
+							"(without automatic inclusion) as long as it is used there."
+						);
+					}
+				}
+			}
+
 			List<ConnectorConfiguration> all = _Store.LoadAll().Where(
 				(candidate) => !string.Equals(candidate.BoardId, effective.BoardId, StringComparison.OrdinalIgnoreCase)
 			).ToList();
@@ -395,16 +416,37 @@ namespace Collaboration.WorkTracking.Boards {
 
 			if (connectorType == ConnectorTypes.GitHubIssues) {
 
-				result.Owner = Trim(dto.Owner);
 				result.ClassLabelMappings = (dto.ClassLabelMappings == null) ? null : GitHubClassLabelMapping.Normalize(dto.ClassLabelMappings);
-				result.RepositoryName = Trim(dto.RepositoryName);
 
-				if (result.Owner.Length == 0 || result.RepositoryName.Length == 0) {
-					throw new ArgumentException("Owner and repository must be specified.");
+				// the selected repositories (legacy: owner + repository name)
+				string[] repositories = GitHubMultiRepositoryWorkItemRepository.NormalizeRepositoryNames(dto.GitHubRepositories);
+
+				if (repositories.Length == 0 && Trim(dto.Owner).Length > 0 && Trim(dto.RepositoryName).Length > 0) {
+					repositories = new string[] { Trim(dto.Owner) + "/" + Trim(dto.RepositoryName) };
 				}
 
-				defaultTitle = "GitHub: " + result.Owner + "/" + result.RepositoryName;
-				boardIdSeed = "github-" + result.Owner + "-" + result.RepositoryName;
+				if (repositories.Length == 0) {
+					throw new ArgumentException("Select at least one repository (or enter owner and repository).");
+				}
+
+				result.GitHubRepositories = repositories;
+				result.GitHubExcludedRepositories = GitHubMultiRepositoryWorkItemRepository.NormalizeRepositoryNames(dto.GitHubExcludedRepositories);
+				result.GitHubAutoIncludeRepositories = dto.GitHubAutoIncludeRepositories;
+				result.GitHubRepositoryMapping = GitHubMultiRepositoryWorkItemRepository.NormalizeMapping(dto.GitHubRepositoryMapping);
+				result.GitHubAllowRepositoryMoves = dto.GitHubAllowRepositoryMoves;
+
+				// the first repository stays in the legacy fields (board id, descriptions)
+				result.Owner = repositories[0].Split('/')[0];
+				result.RepositoryName = repositories[0].Split('/')[1];
+
+				if (repositories.Length == 1) {
+					defaultTitle = "GitHub: " + result.Owner + "/" + result.RepositoryName;
+					boardIdSeed = "github-" + result.Owner + "-" + result.RepositoryName;
+				}
+				else {
+					defaultTitle = "GitHub: " + repositories.Length + " repositories";
+					boardIdSeed = "github-" + result.Owner + "-repositories";
+				}
 			}
 			else if (connectorType == ConnectorTypes.AzureDevOps) {
 
@@ -689,6 +731,36 @@ namespace Collaboration.WorkTracking.Boards {
 		}
 
 		/// <summary>
+		/// GitHub: the repositories visible to the token of the given (unsaved) settings (see <see cref="IConnectorConfigurationService.GetGitHubRepositories"/>).
+		/// </summary>
+		public GitHubRepositoryInfo[] GetGitHubRepositories(ConnectorConfigurationDto configuration) {
+
+			if (configuration == null) {
+				throw new ArgumentException("No configuration was provided.");
+			}
+
+			ConnectorConfiguration stored = null;
+
+			if (Trim(configuration.BoardId).Length > 0) {
+
+				stored = this.FindStored(Trim(configuration.BoardId));
+
+				if (stored != null && !string.Equals(stored.ConnectorType, ConnectorTypes.GitHubIssues, StringComparison.OrdinalIgnoreCase)) {
+					stored = null;
+				}
+
+			}
+
+			string token = MergeSecret(configuration.AccessToken, false, stored, false);
+
+			if (token.Length == 0) {
+				throw new ArgumentException("Enter the personal access token first - without token only public repositories can be added by name.");
+			}
+
+			return GitHubMultiRepositoryWorkItemRepository.ListRepositories(token);
+		}
+
+		/// <summary>
 		/// Trello: the url of the authorization page (see <see cref="IConnectorConfigurationService.GetTrelloAuthorizeUrl"/>).
 		/// </summary>
 		public string GetTrelloAuthorizeUrl(ConnectorConfigurationDto configuration, string returnUrl) {
@@ -924,6 +996,25 @@ namespace Collaboration.WorkTracking.Boards {
 
 			if (trelloRepository != null) {
 				return trelloRepository.GetFieldDefinitions().Select((fieldInfo) => ConvertFieldInfo(fieldInfo)).ToArray();
+			}
+
+			GitHubMultiRepositoryWorkItemRepository gitHubMultiRepository = repository as GitHubMultiRepositoryWorkItemRepository;
+
+			if (gitHubMultiRepository != null) {
+
+				if (gitHubMultiRepository.RepositoryMapping != GitHubMultiRepositoryWorkItemRepository.MappingField) {
+					return new BoardFieldDefinition[0];
+				}
+
+				BoardFieldDefinition repositoryField = new BoardFieldDefinition();
+				repositoryField.FieldName = GitHubMultiRepositoryWorkItemRepository.RepositoryFieldName;
+				repositoryField.Label = "Repo";
+				repositoryField.FieldType = BoardFieldTypes.String;
+				repositoryField.AllowedValues = gitHubMultiRepository.GetRepositoryLabels();
+				repositoryField.IsGroupable = true;
+				repositoryField.IsWritable = true;
+
+				return new BoardFieldDefinition[] { repositoryField };
 			}
 
 			AzureDevOpsWorkItemRepository azureDevOpsRepository = repository as AzureDevOpsWorkItemRepository;
@@ -1355,6 +1446,12 @@ namespace Collaboration.WorkTracking.Boards {
 				return new string[] { TrelloWorkItemRepository.ListFieldName };
 			}
 
+			// multi-repository GitHub boards with the representation 'field': the repository is required for new cards
+			if (IsGitHubMultiRepository(configuration) &&
+				GitHubMultiRepositoryWorkItemRepository.NormalizeMapping(configuration.GitHubRepositoryMapping) == GitHubMultiRepositoryWorkItemRepository.MappingField) {
+				return new string[] { GitHubMultiRepositoryWorkItemRepository.RepositoryFieldName };
+			}
+
 			return new string[0];
 		}
 
@@ -1556,6 +1653,11 @@ namespace Collaboration.WorkTracking.Boards {
 						throw new ArgumentException("The board '" + sourceBoardId + "' is a multi-source board itself - only single-source boards can be combined.");
 					}
 
+					// D-GR10: the cards of a multi-repository board have several origins - not supported as source yet
+					if (IsGitHubMultiRepository(candidate)) {
+						throw new ArgumentException("The board '" + sourceBoardId + "' combines several GitHub repositories - it cannot be the source of a multi-source board yet.");
+					}
+
 					return candidate;
 				}
 
@@ -1670,6 +1772,13 @@ namespace Collaboration.WorkTracking.Boards {
 				return;
 			}
 
+			GitHubMultiRepositoryWorkItemRepository gitHubMultiRepository = repository as GitHubMultiRepositoryWorkItemRepository;
+
+			if (gitHubMultiRepository != null) {
+				gitHubMultiRepository.TestConnection();
+				return;
+			}
+
 			AzureDevOpsWorkItemRepository azureDevOpsRepository = repository as AzureDevOpsWorkItemRepository;
 
 			if (azureDevOpsRepository != null) {
@@ -1694,12 +1803,46 @@ namespace Collaboration.WorkTracking.Boards {
 			repository.CountAll();
 		}
 
-		private static GitHubIssuesWorkItemRepository CreateGitHubRepository(ConnectorConfiguration configuration) {
+		/// <summary>
+		/// GitHub: the selected repositories ('owner/repo'); legacy configurations: their single repository.
+		/// </summary>
+		internal static string[] GetGitHubRepositoryNames(ConnectorConfiguration configuration) {
+
+			string[] repositories = GitHubMultiRepositoryWorkItemRepository.NormalizeRepositoryNames(configuration.GitHubRepositories);
+
+			if (repositories.Length == 0 && Trim(configuration.Owner).Length > 0 && Trim(configuration.RepositoryName).Length > 0) {
+				repositories = new string[] { Trim(configuration.Owner) + "/" + Trim(configuration.RepositoryName) };
+			}
+
+			return repositories;
+		}
+
+		/// <summary>
+		/// GitHub: true for multi-repository boards (more than one repository or automatic inclusion).
+		/// </summary>
+		internal static bool IsGitHubMultiRepository(ConnectorConfiguration configuration) {
+
+			if (!string.Equals(configuration.ConnectorType, ConnectorTypes.GitHubIssues, StringComparison.OrdinalIgnoreCase)) {
+				return false;
+			}
+
+			return configuration.GitHubAutoIncludeRepositories || GetGitHubRepositoryNames(configuration).Length > 1;
+		}
+
+		private static IWorkItemRepository CreateGitHubRepository(ConnectorConfiguration configuration) {
 
 			string accessToken = null;
 
 			if (!string.IsNullOrEmpty(configuration.AccessToken)) {
 				accessToken = configuration.AccessToken;
+			}
+
+			if (IsGitHubMultiRepository(configuration)) {
+				return new GitHubMultiRepositoryWorkItemRepository(
+					accessToken, GetGitHubRepositoryNames(configuration), configuration.MaxIssues, configuration.GitHubRepositoryMapping,
+					configuration.GitHubAutoIncludeRepositories, configuration.GitHubExcludedRepositories, configuration.GitHubAllowRepositoryMoves,
+					configuration.ClassLabelMappings
+				);
 			}
 
 			GitHubIssuesWorkItemRepository repository = new GitHubIssuesWorkItemRepository(

@@ -48,6 +48,11 @@ namespace Collaboration.WorkTracking.Boards {
     private string _TeamName = string.Empty;
     private string _TrelloListMapping = string.Empty;
     private GitHubClassLabelMapping[] _ClassLabelMappings = null;
+    private string[] _GitHubRepositories = new string[0];
+    private string[] _GitHubExcludedRepositories = new string[0];
+    private bool _GitHubAutoIncludeRepositories = false;
+    private string _GitHubRepositoryMapping = string.Empty;
+    private bool _GitHubAllowRepositoryMoves = false;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
     private string[] _SourceBoardIds = new string[0];
@@ -259,6 +264,68 @@ namespace Collaboration.WorkTracking.Boards {
       }
       set {
         _ClassLabelMappings = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub: the selected repositories ('owner/repo'). Empty = the legacy single repository ('Owner' / 'RepositoryName').
+    /// More than one repository (or the automatic inclusion) = multi-repository board (doc/epics/epic-github-multi-repository.md).
+    /// </summary>
+    public string[] GitHubRepositories {
+      get {
+        return _GitHubRepositories;
+      }
+      set {
+        _GitHubRepositories = value ?? new string[0];
+      }
+    }
+
+    /// <summary>
+    /// GitHub: repositories which are never included automatically ('owner/repo').
+    /// </summary>
+    public string[] GitHubExcludedRepositories {
+      get {
+        return _GitHubExcludedRepositories;
+      }
+      set {
+        _GitHubExcludedRepositories = value ?? new string[0];
+      }
+    }
+
+    /// <summary>
+    /// GitHub: include new repositories of the owners of the selected repositories automatically (no forks / archived).
+    /// </summary>
+    public bool GitHubAutoIncludeRepositories {
+      get {
+        return _GitHubAutoIncludeRepositories;
+      }
+      set {
+        _GitHubAutoIncludeRepositories = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub (multi-repository): how the repository is shown on the board - 'Field' (field 'GitHub.Repo', default),
+    /// 'Area' (area root) or 'Tag' (emulated tag 'repo:...').
+    /// </summary>
+    public string GitHubRepositoryMapping {
+      get {
+        return _GitHubRepositoryMapping;
+      }
+      set {
+        _GitHubRepositoryMapping = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub (multi-repository): issues may be moved between the repositories (GitHub issue transfer).
+    /// </summary>
+    public bool GitHubAllowRepositoryMoves {
+      get {
+        return _GitHubAllowRepositoryMoves;
+      }
+      set {
+        _GitHubAllowRepositoryMoves = value;
       }
     }
 
@@ -527,6 +594,11 @@ namespace Collaboration.WorkTracking.Boards {
     private string _TeamName = string.Empty;
     private string _TrelloListMapping = string.Empty;
     private GitHubClassLabelMapping[] _ClassLabelMappings = null;
+    private string[] _GitHubRepositories = new string[0];
+    private string[] _GitHubExcludedRepositories = new string[0];
+    private bool _GitHubAutoIncludeRepositories = false;
+    private string _GitHubRepositoryMapping = string.Empty;
+    private bool _GitHubAllowRepositoryMoves = false;
     private string _IconName = string.Empty;
     private string _Color = string.Empty;
     private string[] _SourceBoardIds = new string[0];
@@ -695,6 +767,68 @@ namespace Collaboration.WorkTracking.Boards {
       }
       set {
         _ClassLabelMappings = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub: the selected repositories ('owner/repo'). Empty = the legacy single repository ('Owner' / 'RepositoryName').
+    /// More than one repository (or the automatic inclusion) = multi-repository board (doc/epics/epic-github-multi-repository.md).
+    /// </summary>
+    public string[] GitHubRepositories {
+      get {
+        return _GitHubRepositories;
+      }
+      set {
+        _GitHubRepositories = value ?? new string[0];
+      }
+    }
+
+    /// <summary>
+    /// GitHub: repositories which are never included automatically ('owner/repo').
+    /// </summary>
+    public string[] GitHubExcludedRepositories {
+      get {
+        return _GitHubExcludedRepositories;
+      }
+      set {
+        _GitHubExcludedRepositories = value ?? new string[0];
+      }
+    }
+
+    /// <summary>
+    /// GitHub: include new repositories of the owners of the selected repositories automatically (no forks / archived).
+    /// </summary>
+    public bool GitHubAutoIncludeRepositories {
+      get {
+        return _GitHubAutoIncludeRepositories;
+      }
+      set {
+        _GitHubAutoIncludeRepositories = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub (multi-repository): how the repository is shown on the board - 'Field' (field 'GitHub.Repo', default),
+    /// 'Area' (area root) or 'Tag' (emulated tag 'repo:...').
+    /// </summary>
+    public string GitHubRepositoryMapping {
+      get {
+        return _GitHubRepositoryMapping;
+      }
+      set {
+        _GitHubRepositoryMapping = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub (multi-repository): issues may be moved between the repositories (GitHub issue transfer).
+    /// </summary>
+    public bool GitHubAllowRepositoryMoves {
+      get {
+        return _GitHubAllowRepositoryMoves;
+      }
+      set {
+        _GitHubAllowRepositoryMoves = value;
       }
     }
 

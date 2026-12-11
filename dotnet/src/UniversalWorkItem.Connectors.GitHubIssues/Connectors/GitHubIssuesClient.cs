@@ -119,6 +119,36 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
     }
 
     /// <summary>
+    /// Lists the repositories the token can see (owned, collaborator, organization member - including private ones).
+    /// </summary>
+    public static JArray GetVisibleRepositories(string accessToken) {
+
+      JArray result = new JArray();
+
+      using (GitHubIssuesClient client = new GitHubIssuesClient("-", "-", accessToken)) {
+
+        for (int page = 1; page <= 20; page++) {
+
+          JArray repositories = JArray.Parse(client.Send(
+            HttpMethod.Get, "user/repos?affiliation=owner,collaborator,organization_member&sort=full_name&per_page=100&page=" + page, null, false
+          ));
+
+          foreach (JToken repository in repositories) {
+            result.Add(repository);
+          }
+
+          if (repositories.Count < 100) {
+            break;
+          }
+
+        }
+
+      }
+
+      return result;
+    }
+
+    /// <summary>
     /// Removes one label from an issue (a label which is not assigned is ignored).
     /// </summary>
     public void RemoveLabel(int number, string label) {

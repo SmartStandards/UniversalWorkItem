@@ -63,6 +63,12 @@ single select field **Status** of a GitHub project (Projects v2) which is linked
   update responses) are therefore laid over the loaded list until GitHub delivers the same or a newer version
   (at most 2 minutes).
 
+## Several repositories
+
+A GitHub board can combine several repositories (repository list of the token incl. private ones, automatic inclusion
+of new repositories, repository shown as field / area root / emulated tag, opt-in moves via issue transfer) - see
+`doc/epics/epic-github-multi-repository.md`.
+
 ## Configuration
 
 **Connectors > GitHub board > General > Shown work item types**: enter the type (e.g. `GitHub.Epic`) and click

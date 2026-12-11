@@ -45,6 +45,16 @@ export interface ConnectorConfiguration {
   trelloListMapping: string;
   /** GitHub: work item types derived from issue labels (e.g. 'GitHub.Epic' <- label 'EPIC'); the labels are hidden from the tags. */
   classLabelMappings: GitHubClassLabelMapping[] | null;
+  /** GitHub: the selected repositories ('owner/repo'); more than one (or automatic inclusion) = multi-repository board. */
+  gitHubRepositories: string[] | null;
+  /** GitHub: repositories which are never included automatically. */
+  gitHubExcludedRepositories: string[] | null;
+  /** GitHub: include new repositories of the owners of the selected repositories automatically. */
+  gitHubAutoIncludeRepositories: boolean;
+  /** GitHub (multi-repository): 'Field' | 'Area' | 'Tag'. */
+  gitHubRepositoryMapping: string;
+  /** GitHub (multi-repository): issues may be moved between the repositories (GitHub issue transfer). */
+  gitHubAllowRepositoryMoves: boolean;
   /** Work item classes (e.g. 'AzureDevOps.Epic') which are never shown on this board. */
   hiddenWorkItemClasses: string[] | null;
   /** The ever discovered work item classes of a single-source board (stable type selection; empty for multi-source boards). */
@@ -163,6 +173,28 @@ export interface BoardTagSemantic {
 export async function getTeams(configuration: ConnectorConfiguration): Promise<string[]> {
   const teams = await invokeUjmw<string[] | null>(configurationServiceUrl, "GetTeams", { configuration: configuration });
   return teams || [];
+}
+
+/**
+ * GitHub: a repository which is visible to the access token.
+ */
+export interface GitHubRepositoryInfo {
+  fullName: string;
+  owner: string;
+  name: string;
+  /** '{name} ({owner})' - the name of the repository on the board. */
+  label: string;
+  isPrivate: boolean;
+  isArchived: boolean;
+  isFork: boolean;
+}
+
+/**
+ * GitHub: the repositories visible to the token of the given (unsaved) settings (incl. private ones).
+ */
+export async function getGitHubRepositories(configuration: ConnectorConfiguration): Promise<GitHubRepositoryInfo[]> {
+  const repositories = await invokeUjmw<GitHubRepositoryInfo[] | null>(configurationServiceUrl, "GetGitHubRepositories", { configuration: configuration });
+  return repositories || [];
 }
 
 /**
@@ -353,6 +385,19 @@ export async function addCard(boardId: string, card: Partial<WorkItem>): Promise
   return await invokeUjmw<{ origin: string; originRelatedId: string } | null>(getWorkItemServiceUrl(boardId), "TryAddEntity", {
     entity: card
   });
+}
+
+/**
+ * IWorkItemRepository.Validate() of the given board: the error messages (empty = valid).
+ */
+export async function validateCard(boardId: string, card: Partial<WorkItem>, isNew: boolean): Promise<string[]> {
+  const result = await invokeUjmw<{ messages: { severity: string; fieldName: string; message: string }[] | null } | null>(
+    getWorkItemServiceUrl(boardId), "Validate", { item: card, isNew: isNew }
+  );
+  if (result === null || !result.messages) {
+    return [];
+  }
+  return result.messages.filter((message) => message.severity === "Error").map((message) => message.message);
 }
 
 /**

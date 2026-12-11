@@ -105,6 +105,46 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			}
 		}
 
+		/// <summary>
+		/// All (cached) issues of the repository (used by the multi-repository connector).
+		/// </summary>
+		internal WorkItem[] GetAllCachedItems() {
+			return this.GetAllItems();
+		}
+
+		/// <summary>
+		/// The GraphQL node id of the repository (used for issue transfers).
+		/// </summary>
+		internal string GetRepositoryNodeId() {
+			return GetString(_Client.GetRepository(), "node_id");
+		}
+
+		/// <summary>
+		/// Transfers an issue of this repository into the given repository (GraphQL 'transferIssue'); returns the new
+		/// issue number within the target repository.
+		/// </summary>
+		internal int TransferIssue(int number, string targetRepositoryNodeId) {
+
+			JObject issue = _Client.TryGetIssue(number);
+
+			if (issue == null) {
+				throw new InvalidOperationException("The issue #" + number + " does not exist anymore.");
+			}
+
+			JObject variables = new JObject();
+			variables["issue"] = GetString(issue, "node_id");
+			variables["repository"] = targetRepositoryNodeId;
+
+			JObject data = _Client.PostGraphQL(
+				"mutation($issue:ID!,$repository:ID!){transferIssue(input:{issueId:$issue,repositoryId:$repository}){issue{number}}}",
+				variables
+			);
+
+			this.InvalidateCache();
+
+			return data.SelectToken("transferIssue.issue.number").Value<int>();
+		}
+
 		public string RepositoryName {
 			get {
 				return _RepositoryName;
@@ -474,7 +514,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return new string[] { mapping.Labels[0] };
 		}
 
-		private static string NormalizeArea(string area) {
+		internal static string NormalizeArea(string area) {
 
 			if (string.IsNullOrWhiteSpace(area)) {
 				return "/";
@@ -489,7 +529,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return "/" + trimmed;
 		}
 
-		private static string GetString(JObject source, string propertyName) {
+		internal static string GetString(JObject source, string propertyName) {
 
 			JToken token = source[propertyName];
 
@@ -556,7 +596,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 		#region " Filtering, Sorting & Projection (in memory) "
 
-		private static bool Matches(WorkItem item, ExpressionTree filter) {
+		internal static bool Matches(WorkItem item, ExpressionTree filter) {
 
 			if (filter == null) {
 				return true;
@@ -810,7 +850,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return token.ToString();
 		}
 
-		private static string[] ParseSearchTerms(string searchExpression) {
+		internal static string[] ParseSearchTerms(string searchExpression) {
 
 			if (string.IsNullOrWhiteSpace(searchExpression)) {
 				return new string[0];
@@ -819,14 +859,14 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return searchExpression.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
 		}
 
-		private static bool MatchesSearch(WorkItem item, string[] terms) {
+		internal static bool MatchesSearch(WorkItem item, string[] terms) {
 
 			string text = item.Title + " " + item.BodyContent + " " + string.Join(" ", item.Tags) + " " + item.OriginRelatedId;
 
 			return terms.All((term) => text.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0);
 		}
 
-		private static WorkItem[] SortAndPage(IEnumerable<WorkItem> items, string[] sortedBy, int limit, int skip) {
+		internal static WorkItem[] SortAndPage(IEnumerable<WorkItem> items, string[] sortedBy, int limit, int skip) {
 
 			IEnumerable<WorkItem> sorted = items;
 
@@ -845,7 +885,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return sorted.ToArray();
 		}
 
-		private static Dictionary<string, object> ToFieldDictionary(WorkItem item, string[] includedFieldNames) {
+		internal static Dictionary<string, object> ToFieldDictionary(WorkItem item, string[] includedFieldNames) {
 
 			if (item == null) {
 				return null;
@@ -864,7 +904,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return fields;
 		}
 
-		private static EntityRef<WorkItemIdentity> ToEntityRef(WorkItem item) {
+		internal static EntityRef<WorkItemIdentity> ToEntityRef(WorkItem item) {
 
 			if (item == null) {
 				return null;
@@ -1190,7 +1230,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return labels.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 		}
 
-		private static string ToText(object value) {
+		internal static string ToText(object value) {
 
 			if (value == null) {
 				return string.Empty;
@@ -1199,7 +1239,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return Convert.ToString(value, CultureInfo.InvariantCulture);
 		}
 
-		private static string[] ToStringArray(object value) {
+		internal static string[] ToStringArray(object value) {
 
 			if (value == null) {
 				return new string[0];
@@ -1220,11 +1260,11 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return new string[] { ToText(value) };
 		}
 
-		private static bool IsField(string fieldName, string expectedName) {
+		internal static bool IsField(string fieldName, string expectedName) {
 			return string.Equals(fieldName, expectedName, StringComparison.OrdinalIgnoreCase);
 		}
 
-		private static WorkItemIdentity GetKeyFromFields(Dictionary<string, object> fields) {
+		internal static WorkItemIdentity GetKeyFromFields(Dictionary<string, object> fields) {
 
 			object origin = null;
 			object id = null;

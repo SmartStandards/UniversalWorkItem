@@ -143,6 +143,11 @@ namespace Collaboration.WorkTracking.Boards {
         copy.TeamName = configuration.TeamName;
         copy.TrelloListMapping = configuration.TrelloListMapping;
         copy.ClassLabelMappings = (configuration.ClassLabelMappings == null) ? null : GitHubClassLabelMapping.Normalize(configuration.ClassLabelMappings);
+        copy.GitHubRepositories = configuration.GitHubRepositories;
+        copy.GitHubExcludedRepositories = configuration.GitHubExcludedRepositories;
+        copy.GitHubAutoIncludeRepositories = configuration.GitHubAutoIncludeRepositories;
+        copy.GitHubRepositoryMapping = configuration.GitHubRepositoryMapping;
+        copy.GitHubAllowRepositoryMoves = configuration.GitHubAllowRepositoryMoves;
         copy.ExternalBoardId = configuration.ExternalBoardId;
         copy.ApiKey = this.Protect(configuration.ApiKey);
         copy.DirectoryPath = configuration.DirectoryPath;

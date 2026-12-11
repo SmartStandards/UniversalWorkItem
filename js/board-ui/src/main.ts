@@ -8,7 +8,8 @@ import {
   getCards,
   removeRoutingKey,
   renameRoutingKey,
-  tryUpdateCardFields
+  tryUpdateCardFields,
+  validateCard
 } from "./boardApi";
 import { getKnownPersons, getKnownValues, setCatalog } from "./catalog";
 import { BoardDescriptor, BoardFieldDefinition, RootStates, StandardFields, WorkItem, getAreaRoot, getRootState } from "./model";
@@ -16,7 +17,7 @@ import { DropTarget, renderBoard, renderMobileBoard } from "./boardRenderer";
 import { openCardEditor } from "./cardEditor";
 import { ContextMenuItem, showContextMenu } from "./contextMenu";
 import { openConfigurationDialog } from "./configurationDialog";
-import { PendingCardEntry, PendingCardOutbox } from "./pendingCards";
+import { PendingCardEntry, PendingCardOutbox, isTemporaryFailure } from "./pendingCards";
 import { FilterBar } from "./filterBar";
 import { FilterChip, buildFilterTree, getFilterableFields } from "./filters";
 import { Assignment, ColumnNode, countHiddenColumns, isAreaWithin } from "./columns";
@@ -1074,6 +1075,19 @@ class BoardApp {
       }
       for (const fieldName of Object.keys(values)) {
         newCard[toWireFieldName(fieldName)] = values[fieldName];
+      }
+
+      // the card is validated before it is queued (e.g. a multi-repository GitHub board needs the repository); if the
+      // backend is not reachable, the card is queued anyway (the create validates again)
+      let errors: string[] = [];
+      try {
+        errors = await validateCard(this.currentBoardId, newCard as Partial<WorkItem>, true);
+      } catch (error) {
+        // only reported validation errors stop the card - a failing validation call must not prevent creating it
+        console.warn("Validating the new card failed" + (isTemporaryFailure(error) ? " (not reachable)" : "") + ":", error);
+      }
+      if (errors.length > 0) {
+        throw new Error("The card cannot be created: " + errors.join(" "));
       }
 
       // the card is shown immediately (marked as pending) and created in the background

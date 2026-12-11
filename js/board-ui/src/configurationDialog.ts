@@ -15,6 +15,8 @@ import {
   getFieldDefinitions,
   TrelloBoardInfo,
   GitHubClassLabelMapping,
+  GitHubRepositoryInfo,
+  getGitHubRepositories,
   checkTrelloCredentials,
   getTeams,
   getTrelloAuthorizeUrl,
@@ -91,6 +93,11 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     teamName: "",
     trelloListMapping: "State",
     classLabelMappings: null,
+    gitHubRepositories: [],
+    gitHubExcludedRepositories: [],
+    gitHubAutoIncludeRepositories: false,
+    gitHubRepositoryMapping: "Field",
+    gitHubAllowRepositoryMoves: false,
     hiddenWorkItemClasses: [],
     knownWorkItemClasses: [],
     tagSemantics: [],
@@ -228,9 +235,228 @@ function describeSource(configuration: ConnectorConfiguration): string {
       return configuration.directoryPath;
     case "Composite":
       return (configuration.sourceBoardIds || []).length + " source boards";
-    default:
+    default: {
+      const repositories = configuration.gitHubRepositories || [];
+      if (repositories.length > 1 || configuration.gitHubAutoIncludeRepositories) {
+        return repositories.length + " repositories" + (configuration.gitHubAutoIncludeRepositories ? " (+ new ones)" : "");
+      }
       return configuration.owner + "/" + configuration.repositoryName;
+    }
   }
+}
+
+/**
+ * GitHub: the repository selection of a connector board (several repositories, automatic inclusion, representation).
+ */
+interface GitHubRepositorySelection {
+  rows: HTMLElement[];
+  getRepositories: () => string[];
+  getExcluded: () => string[];
+  isAutoInclude: () => boolean;
+  getMapping: () => string;
+  isMovesAllowed: () => boolean;
+  /** More than one repository or automatic inclusion. */
+  isMultiRepository: () => boolean;
+}
+
+function formatRepositoryLabel(fullName: string): string {
+  const parts = fullName.split("/");
+  return parts.length === 2 ? parts[1] + " (" + parts[0] + ")" : fullName;
+}
+
+function createGitHubRepositorySelection(
+  configuration: ConnectorConfiguration,
+  collect: () => ConnectorConfiguration,
+  setStatus: (text: string, isError: boolean) => void,
+  onChanged: () => void
+): GitHubRepositorySelection {
+  // keys: lower case 'owner/repo'
+  const selected = new Map<string, string>();
+  for (const name of configuration.gitHubRepositories || []) {
+    selected.set(name.toLowerCase(), name);
+  }
+  if (selected.size === 0 && configuration.owner && configuration.repositoryName) {
+    const legacy = configuration.owner + "/" + configuration.repositoryName;
+    selected.set(legacy.toLowerCase(), legacy);
+  }
+  const excluded = new Map<string, string>();
+  for (const name of configuration.gitHubExcludedRepositories || []) {
+    excluded.set(name.toLowerCase(), name);
+  }
+  let loaded: GitHubRepositoryInfo[] | null = null;
+
+  const autoInclude = createCheckbox(
+    configuration.gitHubAutoIncludeRepositories === true,
+    "include new repositories automatically (of the owners of the ticked repositories; no forks, not archived)"
+  );
+  const mappingSelect = createElement<HTMLSelectElement>("select", "editor-input");
+  for (const [value, text] of [
+    ["Field", "Field 'Repo' (column / group / filter dimension)"],
+    ["Area", "Area root (/<repo (owner)>/<area>)"],
+    ["Tag", "Emulated tag 'repo:<repo (owner)>' (never written to GitHub)"]
+  ]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    mappingSelect.appendChild(option);
+  }
+  mappingSelect.value = configuration.gitHubRepositoryMapping || "Field";
+  const moves = createCheckbox(
+    configuration.gitHubAllowRepositoryMoves === true,
+    "allow moving issues between the repositories (GitHub issue transfer - same owner only, not private -> public)"
+  );
+
+  const filterInput = createTextInput("");
+  filterInput.placeholder = "filter...";
+  const table = createElement("div", "config-source-table config-repository-table editor-row-wide");
+
+  const getOwners = (): Set<string> => new Set<string>(Array.from(selected.values()).map((name) => name.split("/")[0].toLowerCase()));
+  const isAutoIncluded = (info: GitHubRepositoryInfo): boolean =>
+    autoInclude.input.checked && !info.isFork && !info.isArchived && getOwners().has(info.owner.toLowerCase()) &&
+    !excluded.has(info.fullName.toLowerCase());
+
+  const render = (): void => {
+    table.replaceChildren();
+    const filter = filterInput.value.trim().toLowerCase();
+    const entries: GitHubRepositoryInfo[] = (loaded || []).slice();
+    // selected repositories which are not part of the loaded list (not loaded yet / not visible anymore)
+    for (const name of selected.values()) {
+      if (!entries.some((info) => info.fullName.toLowerCase() === name.toLowerCase())) {
+        const parts = name.split("/");
+        entries.push({
+          fullName: name, owner: parts[0], name: parts[1], label: formatRepositoryLabel(name),
+          isPrivate: false, isArchived: false, isFork: false
+        });
+      }
+    }
+    if (entries.length === 0) {
+      table.appendChild(createElement("span", "config-hint", "Enter the token and click 'Load repositories' (or add a public repository by name below)."));
+      return;
+    }
+    const tableElement = createElement<HTMLTableElement>("table", "config-table");
+    const body = createElement("tbody", "");
+    for (const info of entries) {
+      if (filter && info.fullName.toLowerCase().indexOf(filter) < 0) {
+        continue;
+      }
+      const key = info.fullName.toLowerCase();
+      const isSelected = selected.has(key);
+      const isAuto = !isSelected && isAutoIncluded(info);
+      const line = createElement("tr", isSelected || isAuto ? "selected" : "");
+      const checkbox = createElement<HTMLInputElement>("input", "");
+      checkbox.type = "checkbox";
+      checkbox.checked = isSelected || isAuto;
+      const checkCell = createElement("td", "config-table-check");
+      checkCell.appendChild(checkbox);
+      line.appendChild(checkCell);
+      const nameCell = createElement("td", "");
+      nameCell.appendChild(createElement("span", "", formatRepositoryLabel(info.fullName)));
+      const badges: string[] = [];
+      if (info.isPrivate) {
+        badges.push("private");
+      }
+      if (info.isArchived) {
+        badges.push("archived");
+      }
+      if (info.isFork) {
+        badges.push("fork");
+      }
+      if (isAuto) {
+        badges.push("included automatically");
+      }
+      if (loaded !== null && !loaded.some((candidate) => candidate.fullName.toLowerCase() === key)) {
+        badges.push("not visible to the token");
+      }
+      if (badges.length > 0) {
+        nameCell.appendChild(createElement("span", "config-promoted-detail", badges.join(", ")));
+      }
+      line.appendChild(nameCell);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) {
+          selected.set(key, info.fullName);
+          excluded.delete(key);
+        } else {
+          selected.delete(key);
+          // unticked repositories of the included owners must not be re-added automatically
+          if (autoInclude.input.checked && getOwners().has(info.owner.toLowerCase())) {
+            excluded.set(key, info.fullName);
+          }
+        }
+        render();
+        onChanged();
+      });
+      body.appendChild(line);
+    }
+    tableElement.appendChild(body);
+    table.appendChild(tableElement);
+  };
+
+  const loadButton = createButton("Load repositories", "button button-secondary", async () => {
+    setStatus("Loading the repositories...", false);
+    try {
+      loaded = await getGitHubRepositories(collect());
+      setStatus(loaded.length + " repositories loaded.", false);
+      render();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  });
+
+  const manualInput = createTextInput("");
+  manualInput.placeholder = "owner/repository (e.g. a public repository without token)";
+  const manualField = createElement("div", "config-inline");
+  manualField.appendChild(manualInput);
+  manualField.appendChild(createButton("Add", "button button-secondary", () => {
+    const name = manualInput.value.trim().replace(/^https:\/\/github\.com\//i, "").replace(/\/+$/, "");
+    if (!/^[^/\s]+\/[^/\s]+$/.test(name)) {
+      setStatus("Enter the repository as 'owner/repository'.", true);
+      return;
+    }
+    selected.set(name.toLowerCase(), name);
+    excluded.delete(name.toLowerCase());
+    manualInput.value = "";
+    render();
+    onChanged();
+  }));
+
+  const listHeader = createElement("div", "config-inline editor-row-wide");
+  listHeader.appendChild(loadButton);
+  listHeader.appendChild(filterInput);
+  filterInput.addEventListener("input", render);
+
+  autoInclude.input.addEventListener("change", () => {
+    render();
+    onChanged();
+  });
+  mappingSelect.addEventListener("change", onChanged);
+
+  render();
+
+  const rows: HTMLElement[] = [
+    createElement("div", "config-section-title editor-row-wide", "Repositories"),
+    listHeader,
+    table,
+    createRow("Add repository by name", manualField, undefined, true),
+    autoInclude.row,
+    createRow(
+      "Repository on the board as",
+      mappingSelect,
+      "Only for more than one repository: every card shows its repository this way, and new cards need a valid value " +
+      "(there is no default repository). With exactly one repository the cards are simply created there.",
+      true
+    ),
+    moves.row
+  ];
+
+  return {
+    rows: rows,
+    getRepositories: () => Array.from(selected.values()),
+    getExcluded: () => Array.from(excluded.values()),
+    isAutoInclude: () => autoInclude.input.checked,
+    getMapping: () => mappingSelect.value,
+    isMovesAllowed: () => moves.input.checked,
+    isMultiRepository: () => autoInclude.input.checked || selected.size > 1
+  };
 }
 
 const TrelloPowerUpAdminUrl = "https://trello.com/power-ups/admin";
@@ -1201,9 +1427,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         default:
           titleInput.placeholder = "default: GitHub: owner/repository";
           tokenPlaceholder = "ghp_... / github_pat_... (empty = anonymous, public repos only)";
-          requiredInputs = [ownerInput, repositoryInput];
-          rows.push(createRow("Owner (user / organization)", ownerInput));
-          rows.push(createRow("Repository", repositoryInput));
+          // the repositories are chosen within the repository selection (below the token)
           break;
       }
 
@@ -1212,6 +1436,10 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       }
 
       const tokenInput = createSecretInput(configuration.hasAccessToken, tokenPlaceholder);
+      const gitHubSelection = createGitHubRepositorySelection(configuration, () => collect(), setStatus, () => {
+        ensureMandatoryFields();
+        renderFieldLayout();
+      });
 
       useTab("General");
       rows.push(createRow("Title", titleInput, undefined, true));
@@ -1221,10 +1449,12 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         rows.push(createRow(
           "Personal access token",
           tokenInput,
-          "Fine-grained PAT with 'Issues: Read' (or 'Read and write' for editing). Stored encrypted on the server, never sent back to the browser.",
+          "Fine-grained PAT with 'Issues: Read' (or 'Read and write' for editing) and 'Metadata: Read' to list the repositories. " +
+          "Stored encrypted on the server, never sent back to the browser.",
           true
         ));
-        rows.push(createRow("Max. issues", maxIssuesInput));
+        rows.push(...gitHubSelection.rows);
+        rows.push(createRow("Max. issues (per repository)", maxIssuesInput));
       } else if (info.type === "AzureDevOps") {
         rows.push(createRow(
           "Personal access token",
@@ -1295,21 +1525,31 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
 
       // mandatory fields: always promoted, offered as columns / groups and shown in the details (cannot be removed);
       // Trello boards which deliver the lists as field only need 'Trello.List' (the server enforces the same)
-      const TrelloListFieldKey = "trello.list";
-      fieldLabels.set(TrelloListFieldKey, "Trello list");
-      const isMandatoryField = (key: string): boolean =>
-        info.type === "Trello" && listMappingSelect.value === "TrelloList" && key === TrelloListFieldKey;
+      // multi-repository GitHub boards with the representation 'field' need 'GitHub.Repo' (the repository of new cards)
+      fieldLabels.set("trello.list", "Trello list");
+      fieldLabels.set("github.repo", "Repo");
+      const getMandatoryFieldNames = (): string[] => {
+        const names: string[] = [];
+        if (info.type === "Trello" && listMappingSelect.value === "TrelloList") {
+          names.push("Trello.List");
+        }
+        if (info.type === "GitHubIssues" && gitHubSelection.isMultiRepository() && gitHubSelection.getMapping() === "Field") {
+          names.push("GitHub.Repo");
+        }
+        return names;
+      };
+      const isMandatoryField = (key: string): boolean => getMandatoryFieldNames().some((name) => name.toLowerCase() === key);
       const ensureMandatoryFields = (): void => {
-        if (!isMandatoryField(TrelloListFieldKey)) {
-          return;
+        for (const fieldName of getMandatoryFieldNames()) {
+          const key = fieldName.toLowerCase();
+          let entry = fieldLayout.get(key);
+          if (entry === undefined) {
+            entry = { ...createFieldLayoutEntry(fieldName), showOnCard: true, autoHide: true };
+            fieldLayout.set(key, entry);
+          }
+          entry.showInColumns = true;
+          entry.showInDetails = true;
         }
-        let entry = fieldLayout.get(TrelloListFieldKey);
-        if (entry === undefined) {
-          entry = { ...createFieldLayoutEntry("Trello.List"), showOnCard: true, autoHide: true };
-          fieldLayout.set(TrelloListFieldKey, entry);
-        }
-        entry.showInColumns = true;
-        entry.showInDetails = true;
       };
       ensureMandatoryFields();
       let loadedFields: BoardFieldDefinition[] | null = null;
@@ -1455,7 +1695,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           if (isStandard) {
             nameCell.appendChild(createElement("span", "config-promoted-detail", "standard field"));
           } else if (isMandatory) {
-            nameCell.appendChild(createElement("span", "config-promoted-detail", "required by 'Trello lists as: Trello list only'"));
+            nameCell.appendChild(createElement("span", "config-promoted-detail", "required by the connection settings"));
           } else {
             const typeText = fieldTypes.get(key);
             if (typeText !== undefined) {
@@ -2174,8 +2414,13 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         boardId: configuration.boardId,
         title: titleInput.value.trim(),
         connectorType: info.type,
-        owner: ownerInput.value.trim(),
-        repositoryName: repositoryInput.value.trim(),
+        owner: info.type === "GitHubIssues" && gitHubSelection.getRepositories().length > 0 ? gitHubSelection.getRepositories()[0].split("/")[0] : ownerInput.value.trim(),
+        repositoryName: info.type === "GitHubIssues" && gitHubSelection.getRepositories().length > 0 ? gitHubSelection.getRepositories()[0].split("/")[1] : repositoryInput.value.trim(),
+        gitHubRepositories: info.type === "GitHubIssues" ? gitHubSelection.getRepositories() : [],
+        gitHubExcludedRepositories: info.type === "GitHubIssues" ? gitHubSelection.getExcluded() : [],
+        gitHubAutoIncludeRepositories: info.type === "GitHubIssues" && gitHubSelection.isAutoInclude(),
+        gitHubRepositoryMapping: info.type === "GitHubIssues" ? gitHubSelection.getMapping() : "",
+        gitHubAllowRepositoryMoves: info.type === "GitHubIssues" && gitHubSelection.isMovesAllowed(),
         serverUrl: serverUrlInput.value.trim(),
         projectName: projectInput.value.trim(),
         workItemType: workItemTypeInput.value.trim(),
@@ -2261,6 +2506,11 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
             return false;
 
           }
+        }
+        if (info.type === "GitHubIssues" && gitHubSelection.getRepositories().length === 0) {
+          selectTab("Connection");
+          setStatus("Select at least one repository (load the repositories with the token or add one by name).", true);
+          return false;
         }
         const classesWithoutLabels = getClassesWithoutLabels();
         if (classesWithoutLabels.length > 0) {
