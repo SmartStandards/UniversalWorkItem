@@ -1,6 +1,6 @@
 import { BoardFieldDefinition, StandardFields, WorkItem, getRootState, getSubStateLabel } from "./model";
 import { getCardColor, getClassLabel, getContrastTextColor, getTagColor } from "./catalog";
-import { EmptyFieldLabel, ViewState, formatDimensionValue, formatFieldValue, getDimensionValue, getDistinctValues, getHiddenColumnKey, getStateColorKey, moveColumn, readCardField, toggle } from "./viewState";
+import { Dimension, EmptyFieldLabel, ViewState, formatDimensionValue, formatFieldValue, getDimensionValue, getDistinctValues, getHiddenColumnKey, getStateColorKey, isEmptyDimensionValue, moveColumn, moveColumnTo, readCardField, toggle } from "./viewState";
 import { ContextMenuItem, showContextMenu } from "./contextMenu";
 import {
   Assignment,
@@ -42,6 +42,8 @@ export interface BoardCallbacks {
   onCardContextMenu?: (card: WorkItem, event: MouseEvent, startTitleEdit: (() => void) | null) => void;
   /** Additional entries of the context menu of a column header (e.g. adding / removing board columns). */
   getColumnMenuItems?: (node: ColumnNode) => ContextMenuItem[];
+  /** Known values for a group dimension, including values which currently have no cards. */
+  getGroupValues?: (dimension: Dimension) => string[];
   /**
    * Creates a new card within a column ('zoneCards' = cards of the column in display order, 'atTop' = above or below them);
    * undefined = no card creation (read-only board).
@@ -716,11 +718,19 @@ function createCard(card: WorkItem, originalCallbacks: BoardCallbacks): HTMLElem
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData("text/plain", card.origin + "#" + card.originRelatedId);
       }
+      const boardGrid = element.closest(".board-grid, .mobile-board");
+      if (boardGrid !== null) {
+        boardGrid.classList.add("dragging-card");
+      }
       // defer, otherwise the drag image would be rendered semi-transparent as well
       window.setTimeout(() => element.classList.add("dragging"), 0);
     });
     element.addEventListener("dragend", () => {
       element.classList.remove("dragging");
+      // the board may have been re-rendered meanwhile (mobile column switch) - reset every board container
+      document.querySelectorAll(".board-grid.dragging-card, .mobile-board.dragging-card").forEach((boardGrid) => {
+        boardGrid.classList.remove("dragging-card");
+      });
       draggedCard = null;
       draggedElement = null;
       clearDropHighlights();
@@ -865,16 +875,32 @@ function markHiddenDescendants(node: ColumnNode): void {
   }
 }
 
+function getGroupValues(cards: WorkItem[], dimension: Dimension, callbacks: BoardCallbacks): string[] {
+  const values = getDistinctValues(cards, dimension);
+  if (callbacks.getGroupValues !== undefined) {
+    for (const value of callbacks.getGroupValues(dimension)) {
+      if (values.indexOf(value) < 0) {
+        values.push(value);
+      }
+    }
+  }
+  return values;
+}
+
 function renderWithinColumnGroups(cell: HTMLElement, leaf: ColumnNode, view: ViewState, callbacks: BoardCallbacks): void {
-  for (const group of getDistinctValues(leaf.cards, view.groupBy)) {
+  for (const group of getGroupValues(leaf.cards, view.groupBy, callbacks)) {
     const groupKey = "within|" + leaf.key + "|" + group;
     const groupCards = leaf.cards.filter((card) => getDimensionValue(card, view.groupBy) === group);
     const collapsed = view.collapsedGroups.has(groupKey);
+    const isDropOnly = groupCards.length === 0;
 
-    const section = createElement("section", "group-section");
+    const section = createElement("section", isDropOnly ? "group-section drop-only-group" : "group-section");
     const header = createElement("div", collapsed ? "group-header within collapsed" : "group-header within");
+    if (isEmptyDimensionValue(view.groupBy, group)) {
+      header.classList.add("empty-value");
+    }
     header.appendChild(createElement("span", "group-chevron", collapsed ? "\u25B8" : "\u25BE"));
-    header.appendChild(createElement("span", "group-title", formatDimensionValue(view.groupBy, group)));
+    header.appendChild(createElement("span", "group-title", formatDimensionValue(view.groupBy, group, view)));
     header.appendChild(createElement("span", "count-pill", String(groupCards.length)));
     header.addEventListener("click", () => {
       toggle(view.collapsedGroups, groupKey);
@@ -911,6 +937,9 @@ function createColumnHeader(node: ColumnNode, column: number, maxDepth: number, 
   }
   if (node.hidden || hiddenAncestorKeys.has(node.key)) {
     header.classList.add("hidden-column");
+  }
+  if (node.isEmptyValue) {
+    header.classList.add("empty-value");
   }
   if (node.hidden) {
     markHiddenDescendants(node);
@@ -960,8 +989,46 @@ function createColumnHeader(node: ColumnNode, column: number, maxDepth: number, 
             moveColumn(view, node.dimension, siblings, node.value, 1);
             callbacks.onViewChanged();
           }
+        },
+        {
+          label: "Move column to first",
+          disabled: index <= 0,
+          onClick: () => {
+            moveColumnTo(view, node.dimension, siblings, node.value, 0);
+            callbacks.onViewChanged();
+          }
+        },
+        {
+          label: "Move column to last",
+          disabled: index < 0 || index >= siblings.length - 1,
+          onClick: () => {
+            moveColumnTo(view, node.dimension, siblings, node.value, siblings.length - 1);
+            callbacks.onViewChanged();
+          }
         }
       );
+    }
+    if (node.isEmptyValue) {
+      const currentLabel = formatDimensionValue(node.dimension, node.value, view);
+      items.push({
+        label: "Rename unknown / unassigned column...",
+        onClick: () => {
+          const label = window.prompt("Display label for unknown / unassigned values", currentLabel);
+          if (label !== null && label.trim().length > 0) {
+            view.emptyValueLabels[node.dimension] = label.trim();
+            callbacks.onViewChanged();
+          }
+        }
+      });
+      if (view.emptyValueLabels[node.dimension] !== undefined) {
+        items.push({
+          label: "Reset unknown / unassigned label",
+          onClick: () => {
+            delete view.emptyValueLabels[node.dimension];
+            callbacks.onViewChanged();
+          }
+        });
+      }
     }
     items.push({
       label: "Hide column",
@@ -1071,19 +1138,29 @@ export function renderBoard(host: HTMLElement, cards: WorkItem[], view: ViewStat
   let row = maxDepth + 1;
 
   if (view.groupBy !== "none" && view.groupingMode === "crossColumn") {
-    for (const group of getDistinctValues(sortedCards, view.groupBy)) {
+    for (const group of getGroupValues(sortedCards, view.groupBy, callbacks)) {
       const groupKey = "cross|" + view.groupBy + "|" + group;
       const groupCards = sortedCards.filter((card) => getDimensionValue(card, view.groupBy) === group);
       const groupAssignment = createGroupAssignment(view.groupBy, group);
       const collapsed = view.collapsedGroups.has(groupKey);
+      const isDropOnly = groupCards.length === 0;
 
-      const groupHeader = createElement("div", collapsed ? "group-header cross collapsed" : "group-header cross");
+      const groupHeader = createElement("div", "group-header cross");
+      if (isDropOnly) {
+        groupHeader.classList.add("drop-only-group");
+      }
+      if (collapsed) {
+        groupHeader.classList.add("collapsed");
+      }
+      if (isEmptyDimensionValue(view.groupBy, group)) {
+        groupHeader.classList.add("empty-value");
+      }
       const groupStateKey = getStateColorKey(view.groupBy, group);
       if (groupStateKey !== null) {
         groupHeader.classList.add("state-header-" + groupStateKey);
       }
       groupHeader.appendChild(createElement("span", "group-chevron", collapsed ? "\u25B8" : "\u25BE"));
-      groupHeader.appendChild(createElement("span", "group-title", formatDimensionValue(view.groupBy, group)));
+      groupHeader.appendChild(createElement("span", "group-title", formatDimensionValue(view.groupBy, group, view)));
       groupHeader.appendChild(createElement("span", "count-pill", String(groupCards.length)));
       groupHeader.style.gridColumn = "1 / -1";
       groupHeader.style.gridRow = String(row);
@@ -1099,6 +1176,9 @@ export function renderBoard(host: HTMLElement, cards: WorkItem[], view: ViewStat
         leaves.forEach((leaf, index) => {
           const cell = createCell(leaf, index + 1, row);
           const cellCards = leaf.cards.filter((card) => getDimensionValue(card, view.groupBy) === group);
+          if (isDropOnly) {
+            cell.classList.add("drop-only-group");
+          }
           if (leaf.collapsed) {
             // collapsed columns show the number of cards per group
             cell.appendChild(createElement("div", cellCards.length > 0 ? "collapsed-count" : "collapsed-count empty", String(cellCards.length)));

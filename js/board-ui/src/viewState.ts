@@ -51,6 +51,8 @@ export interface ViewState {
   hiddenColumns: Set<string>;
   /** True = hidden columns are displayed anyway (dimmed). */
   showHiddenColumns: boolean;
+  /** Optional per-dimension display labels for unknown, empty, or unassigned values. */
+  emptyValueLabels: Record<string, string>;
 }
 
 /**
@@ -316,14 +318,37 @@ export function createDefaultViewState(): ViewState {
     cardLimit: DefaultCardLimit,
     newestFirst: true,
     hiddenColumns: new Set<string>(),
-    showHiddenColumns: false
+    showHiddenColumns: false,
+    emptyValueLabels: {}
   };
+}
+
+/**
+ * True when a dimension value represents an empty, unknown, or unassigned value.
+ */
+export function isEmptyDimensionValue(dimension: Dimension, value: string): boolean {
+  if (isFieldDimension(dimension)) {
+    return value === EmptyFieldLabel;
+  }
+  if (dimension === "assignedTo") {
+    return value === UnassignedLabel;
+  }
+  if (dimension === "area" || dimension === "areaRoot") {
+    return value === "/";
+  }
+  return (dimension === "workItemType" || dimension === "origin") && value === "(none)";
 }
 
 /**
  * The text which is displayed for a column / group value (e.g. 'Working.Signed-Off' -> 'Signed-Off').
  */
-export function formatDimensionValue(dimension: Dimension, value: string): string {
+export function formatDimensionValue(dimension: Dimension, value: string, view?: ViewState): string {
+  if (isEmptyDimensionValue(dimension, value)) {
+    const customLabel = view === undefined ? undefined : view.emptyValueLabels[dimension];
+    if (customLabel !== undefined && customLabel.trim().length > 0) {
+      return customLabel;
+    }
+  }
   if (dimension === "status") {
     return getSubStateLabel(value);
   }
@@ -368,7 +393,7 @@ const viewStorageKeyPrefix = "uwi-board-view:";
 export function saveViewState(boardId: string, view: ViewState): void {
   try {
     const stored = {
-      version: 2,
+      version: 3,
       cardLimit: view.cardLimit,
       newestFirst: view.newestFirst,
       columns: view.columns,
@@ -381,7 +406,8 @@ export function saveViewState(boardId: string, view: ViewState): void {
       collapsedGroups: Array.from(view.collapsedGroups),
       columnOrders: view.columnOrders,
       hiddenColumns: Array.from(view.hiddenColumns),
-      showHiddenColumns: view.showHiddenColumns
+      showHiddenColumns: view.showHiddenColumns,
+      emptyValueLabels: view.emptyValueLabels
     };
     window.localStorage.setItem(viewStorageKeyPrefix + boardId, JSON.stringify(stored));
   } catch (error) {
@@ -426,6 +452,15 @@ export function loadViewState(boardId: string): ViewState {
     view.collapsedGroups = readSet(stored["collapsedGroups"]);
     view.hiddenColumns = readSet(stored["hiddenColumns"]);
     view.showHiddenColumns = stored["showHiddenColumns"] === true;
+
+    const emptyValueLabels = stored["emptyValueLabels"];
+    if (emptyValueLabels !== null && typeof emptyValueLabels === "object" && !Array.isArray(emptyValueLabels)) {
+      for (const [dimension, label] of Object.entries(emptyValueLabels as Record<string, unknown>)) {
+        if (typeof label === "string" && label.trim().length > 0) {
+          view.emptyValueLabels[migrateDimension(dimension, version)] = label.trim();
+        }
+      }
+    }
 
     const orders = stored["columnOrders"];
     if (orders !== null && typeof orders === "object" && !Array.isArray(orders)) {
@@ -473,6 +508,28 @@ export function moveColumn(view: ViewState, dimension: Dimension, displayedValue
   values[target] = value;
 
   // keep the positions of values which are currently not displayed
+  const previous = view.columnOrders[dimension] || [];
+  for (const known of previous) {
+    if (values.indexOf(known) < 0) {
+      values.push(known);
+    }
+  }
+  view.columnOrders[dimension] = values;
+}
+
+/**
+ * Moves a displayed column value to the requested index and preserves previously ordered hidden values.
+ */
+export function moveColumnTo(view: ViewState, dimension: Dimension, displayedValues: string[], value: string, targetIndex: number): void {
+  const values = displayedValues.slice();
+  const currentIndex = values.indexOf(value);
+  if (currentIndex < 0 || targetIndex < 0 || targetIndex >= values.length || currentIndex === targetIndex) {
+    return;
+  }
+
+  values.splice(currentIndex, 1);
+  values.splice(targetIndex, 0, value);
+
   const previous = view.columnOrders[dimension] || [];
   for (const known of previous) {
     if (values.indexOf(known) < 0) {

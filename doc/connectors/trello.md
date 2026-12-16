@@ -6,7 +6,7 @@ The Trello connector (`TrelloWorkItemRepository`) needs **two** values for every
 
 | Value | Where it comes from | Secret? |
 |---|---|---|
-| **API key** (32 hex characters) | A Power-Up of the user: https://trello.com/power-ups/admin > Power-Up > tab *API key* | no (public by design) |
+| **API key** (32 hex characters) | A Power-Up of the user: https://trello.com/power-ups/admin > Power-Up > tab *API key* (f618b23d8baca2498bc6a44035a32390) | no (public by design) |
 | **Token** (usually `ATTA...`) | The user authorizes the key on `https://trello.com/1/authorize?key=<API key>&...` | yes |
 
 A token is **bound to the key it was authorized for**. Using a token with another key results in
@@ -24,7 +24,7 @@ the connector do not need them. Reference: https://developer.atlassian.com/cloud
 **Connectors > Add board > Trello**, tab *Connection*. The tab contains a step-by-step guide:
 
 1. Create a Power-Up (once, reusable for all boards): name, workspace, required contact fields; the *Iframe connector URL* stays empty.
-2. Copy the *API key* of the Power-Up into the field **API key** (not the *Secret*).
+2. The board pre-fills the documented public UWI Power-Up API key; replace it if using your own Power-Up. Never enter the *Secret*.
 3. Click **Authorize at Trello**: the authorization page opens (desktop app: in the default browser), the user clicks
    *Allow* and pastes the shown token into **Token**. The token is requested without expiration, scope `read,write`
    (`read` for read-only boards), application name `UWI Board` (shown in Trello > Settings > Applications).

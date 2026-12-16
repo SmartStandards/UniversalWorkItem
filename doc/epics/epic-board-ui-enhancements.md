@@ -40,7 +40,7 @@ There is no global "new card" button. Every column shows a `+` icon at its **top
 | U8 | The field values that define the column (all combined column levels, e.g. state and area) are preset in the create dialog. |
 | U9 | The `+` at the top places the new card above the first card of the column (highest `ManualReorderedPriority`), the `+` at the bottom below the last card. |
 | U10 | If the column level is not the routing field, the create dialog requires a routing key, preset with the first available key or `""` (DR3 of [epic-origin-routing.md](epic-origin-routing.md)). |
-| U11 | The dialog calls `Validate` before "Save" is enabled. |
+| U11 | The dialog calls `Validate` on submit; validation errors keep the dialog and all entered values open, and errors with `FieldName` highlight that field. |
 
 ## 4. Card Colors (implemented)
 
@@ -145,13 +145,25 @@ seconds), (b) **robustness** and limited **offline capability** (retry while the
 * The selected board in the board rail looks like a tab: a white line around the icon on the left, the top and bottom
   lines run up to the right edge of the rail, no line on the right.
 
-## 7. Further Candidates
+## 7. Board Navigation, Empty Values and Creation Feedback
+
+| Requirement | Behavior |
+| --- | --- |
+| U29 | Connector boards can be moved up/down in the connector configuration; the order is persisted and retained when an individual configuration is edited. |
+| U30 | Column context menus can move a value directly to the first or last position. |
+| U31 | Empty, unknown and unassigned column/group values can have a per-view display label; their titles remain italic so they are recognizable. |
+| U32 | Known groups with no cards are hidden normally and shown as drop targets only while a card is being dragged. |
+| U33 | New-card validation returns optional field names; field errors are displayed inline in red and the editor stays open with its values intact. Temporary validation outages retain the existing outbox behavior. |
+| U34 | The fields that select the destination store (`BoardDescriptor.StorageFieldNames`: the routing field of a routing table and the repository field - `Repo`, `ConcernArea` or `Tags` by mapping - of every GitHub source spanning several repositories) are placed first and highlighted with a neutral (black) frame, bold caption and `!` marker; an available work-item type selector receives the same emphasis. |
+| U35 | Areas configured by the connectors count as known areas even without any card: the board catalog adds the areas of tag semantics (`ConcernArea`), the root segments of area routing, the `ConcernArea=` binding filters of routing tables and the repository roots (`/owner/repo` or the override) of GitHub sources mapped to areas. Filter dropdowns and the new-card editor offer them; filter value lists are refreshed after the cards are loaded. |
+
+## 8. Further Candidates
 
 | Candidate | Notes |
 | --- | --- |
 | Card color rules per field values | Extension of section 4 (e.g. color by severity). |
 
-## 8. Decisions
+## 9. Decisions
 
 | # | Decision |
 | --- | --- |

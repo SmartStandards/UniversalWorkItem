@@ -13,8 +13,10 @@ import {
   getBoardCatalog,
   getConnectorConfigurations,
   getFieldDefinitions,
+  moveConnectorConfiguration,
   TrelloBoardInfo,
   GitHubClassLabelMapping,
+  GitHubRepositoryAreaMapping,
   GitHubRepositoryInfo,
   getGitHubRepositories,
   checkTrelloCredentials,
@@ -95,6 +97,7 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
     classLabelMappings: null,
     gitHubRepositories: [],
     gitHubExcludedRepositories: [],
+    gitHubRepositoryAreaMappings: [],
     gitHubAutoIncludeRepositories: false,
     gitHubRepositoryMapping: "Field",
     gitHubAllowRepositoryMoves: false,
@@ -116,6 +119,7 @@ function createNewConfiguration(connectorType: ConnectorType): ConnectorConfigur
  * The magic routing key which catches all otherwise unmatched cards (mapped to the wildcard row of the routing definition).
  */
 const WildcardRoutingKey = "*";
+const DefaultTrelloApiKey = "f618b23d8baca2498bc6a44035a32390";
 
 /**
  * One key mapping of a source board within the routing editor.
@@ -255,6 +259,7 @@ interface GitHubRepositorySelection {
   getExcluded: () => string[];
   isAutoInclude: () => boolean;
   getMapping: () => string;
+  getAreaMappings: () => GitHubRepositoryAreaMapping[];
   isMovesAllowed: () => boolean;
   /** More than one repository or automatic inclusion. */
   isMultiRepository: () => boolean;
@@ -284,6 +289,10 @@ function createGitHubRepositorySelection(
   for (const name of configuration.gitHubExcludedRepositories || []) {
     excluded.set(name.toLowerCase(), name);
   }
+  const areaMappings = new Map<string, GitHubRepositoryAreaMapping>();
+  for (const mapping of configuration.gitHubRepositoryAreaMappings || []) {
+    areaMappings.set(mapping.repository.toLowerCase(), mapping);
+  }
   let loaded: GitHubRepositoryInfo[] | null = null;
 
   const autoInclude = createCheckbox(
@@ -293,7 +302,7 @@ function createGitHubRepositorySelection(
   const mappingSelect = createElement<HTMLSelectElement>("select", "editor-input");
   for (const [value, text] of [
     ["Field", "Field 'Repo' (column / group / filter dimension)"],
-    ["Area", "Area root (/<repo (owner)>/<area>)"],
+    ["Area", "Area root (default: owner/repo; editable per repository)"],
     ["Tag", "Emulated tag 'repo:<repo (owner)>' (never written to GitHub)"]
   ]) {
     const option = document.createElement("option");
@@ -372,6 +381,23 @@ function createGitHubRepositorySelection(
         nameCell.appendChild(createElement("span", "config-promoted-detail", badges.join(", ")));
       }
       line.appendChild(nameCell);
+      const areaCell = createElement("td", "config-repository-area");
+      if (mappingSelect.value === "Area" && isSelected) {
+        const areaInput = createTextInput(areaMappings.get(key)?.areaRoot || "");
+        areaInput.placeholder = "default: " + info.fullName;
+        areaInput.title = "Area-root override; leave empty to use " + info.fullName;
+        areaInput.addEventListener("change", () => {
+          const areaRoot = areaInput.value.trim();
+          if (areaRoot.length === 0) {
+            areaMappings.delete(key);
+          } else {
+            areaMappings.set(key, { repository: info.fullName, areaRoot: areaRoot });
+          }
+          onChanged();
+        });
+        areaCell.appendChild(areaInput);
+      }
+      line.appendChild(areaCell);
       checkbox.addEventListener("change", () => {
         if (checkbox.checked) {
           selected.set(key, info.fullName);
@@ -429,7 +455,10 @@ function createGitHubRepositorySelection(
     render();
     onChanged();
   });
-  mappingSelect.addEventListener("change", onChanged);
+  mappingSelect.addEventListener("change", () => {
+    render();
+    onChanged();
+  });
 
   render();
 
@@ -455,6 +484,7 @@ function createGitHubRepositorySelection(
     getExcluded: () => Array.from(excluded.values()),
     isAutoInclude: () => autoInclude.input.checked,
     getMapping: () => mappingSelect.value,
+    getAreaMappings: () => Array.from(areaMappings.values()).filter((mapping) => selected.has(mapping.repository.toLowerCase())),
     isMovesAllowed: () => moves.input.checked,
     isMultiRepository: () => autoInclude.input.checked || selected.size > 1
   };
@@ -737,6 +767,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
     let changedBoardId: string | null = null;
     let changed = false;
     let allConfigurations: ConnectorConfiguration[] = [];
+    let selectedBoardId: string | null = null;
 
     const dialog = createElement<HTMLDialogElement>("dialog", "editor-dialog config-dialog");
     const form = createElement<HTMLFormElement>("form", "editor-form");
@@ -872,6 +903,9 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
       const directoryInput = createTextInput(configuration.directoryPath);
       directoryInput.placeholder = "e.g. C:\\Boards\\MyBoard or %LOCALAPPDATA%\\UWIboard\\MyBoard";
       const apiKeyInput = createSecretInput(configuration.hasApiKey, "API key of your Trello Power-Up");
+      if (info.type === "Trello" && !configuration.hasApiKey && !configuration.apiKey) {
+        apiKeyInput.value = DefaultTrelloApiKey;
+      }
       const closedDaysInput = createTextInput(String(configuration.gitHubClosedIssueDays ?? 90), "number");
       closedDaysInput.min = "0";
       closedDaysInput.max = "3650";
@@ -2429,6 +2463,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         repositoryName: info.type === "GitHubIssues" && gitHubSelection.getRepositories().length > 0 ? gitHubSelection.getRepositories()[0].split("/")[1] : repositoryInput.value.trim(),
         gitHubRepositories: info.type === "GitHubIssues" ? gitHubSelection.getRepositories() : [],
         gitHubExcludedRepositories: info.type === "GitHubIssues" ? gitHubSelection.getExcluded() : [],
+        gitHubRepositoryAreaMappings: info.type === "GitHubIssues" ? gitHubSelection.getAreaMappings() : [],
         gitHubAutoIncludeRepositories: info.type === "GitHubIssues" && gitHubSelection.isAutoInclude(),
         gitHubRepositoryMapping: info.type === "GitHubIssues" ? gitHubSelection.getMapping() : "",
         gitHubAllowRepositoryMoves: info.type === "GitHubIssues" && gitHubSelection.isMovesAllowed(),
@@ -2666,6 +2701,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
     editor.addEventListener("click", scheduleDirtyCheck);
 
     const reloadList = async (selectBoardId: string | null): Promise<void> => {
+      selectedBoardId = selectBoardId;
       const configurations = await getConnectorConfigurations();
       allConfigurations = configurations;
       list.replaceChildren();
@@ -2680,6 +2716,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           list.querySelectorAll(".config-list-item").forEach((element) => element.classList.remove("active", "dirty"));
           item.classList.add("active");
           dirtyListItem = item;
+          selectedBoardId = configuration.boardId;
           setStatus("", false);
           renderEditor(configuration);
         });
@@ -2698,7 +2735,39 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
           selected = configuration;
           dirtyListItem = item;
         }
-        list.appendChild(item);
+        const orderControls = createElement("span", "config-list-order");
+        const moveUpButton = createButton("↑", "config-list-order-button", async () => {
+          if (!confirmDiscard()) {
+            return;
+          }
+          try {
+            await moveConnectorConfiguration(configuration.boardId, -1);
+            await reloadList(selectedBoardId);
+          } catch (error) {
+            setStatus(error instanceof Error ? error.message : String(error), true);
+          }
+        });
+        moveUpButton.title = "Move board up";
+        moveUpButton.disabled = configurations.indexOf(configuration) === 0;
+        const moveDownButton = createButton("↓", "config-list-order-button", async () => {
+          if (!confirmDiscard()) {
+            return;
+          }
+          try {
+            await moveConnectorConfiguration(configuration.boardId, 1);
+            await reloadList(selectedBoardId);
+          } catch (error) {
+            setStatus(error instanceof Error ? error.message : String(error), true);
+          }
+        });
+        moveDownButton.title = "Move board down";
+        moveDownButton.disabled = configurations.indexOf(configuration) === configurations.length - 1;
+        orderControls.appendChild(moveUpButton);
+        orderControls.appendChild(moveDownButton);
+        const entry = createElement("div", "config-list-entry");
+        entry.appendChild(item);
+        entry.appendChild(orderControls);
+        list.appendChild(entry);
       }
 
       const addItem = createButton("+ Add board", "config-list-item config-list-add", () => {
@@ -2708,6 +2777,7 @@ export function openConfigurationDialog(selectBoardId: string | null = null): Pr
         list.querySelectorAll(".config-list-item").forEach((element) => element.classList.remove("active", "dirty"));
         addItem.classList.add("active");
         dirtyListItem = addItem;
+        selectedBoardId = null;
         setStatus("", false);
         renderEditor(createNewConfiguration("GitHubIssues"));
       });

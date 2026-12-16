@@ -59,6 +59,7 @@ namespace Collaboration.WorkTracking.Boards {
     private string _Color = string.Empty;
     private bool _IsHiddenInNavigation = false;
     private string _RoutingFieldName = string.Empty;
+    private string[] _StorageFieldNames = new string[0];
     private BoardFieldLayoutEntry[] _FieldLayout = new BoardFieldLayoutEntry[0];
 
     /// <summary>
@@ -95,6 +96,19 @@ namespace Collaboration.WorkTracking.Boards {
       }
       set {
         _RoutingFieldName = value;
+      }
+    }
+
+    /// <summary>
+    /// The fields which decide in which store (source connection / repository) a new card is persisted
+    /// (e.g. the routing field of a routing table or the 'Repo' field of a multi-repository GitHub board).
+    /// </summary>
+    public string[] StorageFieldNames {
+      get {
+        return _StorageFieldNames;
+      }
+      set {
+        _StorageFieldNames = value ?? new string[0];
       }
     }
 

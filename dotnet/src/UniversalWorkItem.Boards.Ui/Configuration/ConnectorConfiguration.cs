@@ -49,6 +49,7 @@ namespace Collaboration.WorkTracking.Boards {
     private string _TrelloListMapping = string.Empty;
     private GitHubClassLabelMapping[] _ClassLabelMappings = null;
     private string[] _GitHubRepositories = new string[0];
+    private GitHubRepositoryAreaMapping[] _GitHubRepositoryAreaMappings = new GitHubRepositoryAreaMapping[0];
     private string[] _GitHubExcludedRepositories = new string[0];
     private bool _GitHubAutoIncludeRepositories = false;
     private string _GitHubRepositoryMapping = string.Empty;
@@ -552,6 +553,18 @@ namespace Collaboration.WorkTracking.Boards {
       }
     }
 
+    /// <summary>
+    /// GitHub: optional Area-root overrides for selected repositories (empty = 'owner/repo').
+    /// </summary>
+    public GitHubRepositoryAreaMapping[] GitHubRepositoryAreaMappings {
+      get {
+        return _GitHubRepositoryAreaMappings;
+      }
+      set {
+        _GitHubRepositoryAreaMappings = value ?? new GitHubRepositoryAreaMapping[0];
+      }
+    }
+
     public bool IsReadOnly {
       get {
         return _IsReadOnly;
@@ -609,6 +622,7 @@ namespace Collaboration.WorkTracking.Boards {
     private string _TrelloListMapping = string.Empty;
     private GitHubClassLabelMapping[] _ClassLabelMappings = null;
     private string[] _GitHubRepositories = new string[0];
+    private GitHubRepositoryAreaMapping[] _GitHubRepositoryAreaMappings = new GitHubRepositoryAreaMapping[0];
     private string[] _GitHubExcludedRepositories = new string[0];
     private bool _GitHubAutoIncludeRepositories = false;
     private string _GitHubRepositoryMapping = string.Empty;
@@ -1079,6 +1093,18 @@ namespace Collaboration.WorkTracking.Boards {
       }
       set {
         _MaxIssues = value;
+      }
+    }
+
+    /// <summary>
+    /// GitHub: optional Area-root overrides for selected repositories (empty = 'owner/repo').
+    /// </summary>
+    public GitHubRepositoryAreaMapping[] GitHubRepositoryAreaMappings {
+      get {
+        return _GitHubRepositoryAreaMappings;
+      }
+      set {
+        _GitHubRepositoryAreaMappings = value ?? new GitHubRepositoryAreaMapping[0];
       }
     }
 

@@ -28,6 +28,15 @@ export interface CardEditorOptions {
 	workItemClasses?: string[];
 	/** New cards: the preselected work item type. */
 	workItemClass?: string;
+	/** New cards: the field whose value determines the destination store. */
+	routingFieldNames?: string[];
+	/** New cards: validates the complete candidate and returns field-specific errors without closing the editor. */
+	validateNewCard?: (values: Record<string, unknown>) => Promise<CardEditorValidationMessage[]>;
+}
+
+export interface CardEditorValidationMessage {
+	fieldName?: string | null;
+	message: string;
 }
 
 interface EditorField {
@@ -383,19 +392,36 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 
 		const body = document.createElement("div");
 		body.className = "editor-body";
+		const validationSummary = document.createElement("div");
+		validationSummary.className = "editor-validation-summary";
+		validationSummary.hidden = true;
+		body.appendChild(validationSummary);
+		const validationRows = new Map<string, HTMLElement>();
 		const controls = new Map<EditorField, FieldControl>();
 		let richTextEditor: RichTextEditor | null = null;
 		const allFields: EditorField[] = editorFields.slice();
 		for (const definition of options.fields) {
 			allFields.push(createDynamicField(definition));
 		}
+		const routingFieldNames = (options.routingFieldNames || []).map((name) => name.toLowerCase());
+		const isRoutingField = (field: EditorField): boolean => routingFieldNames.indexOf(field.fieldName.toLowerCase()) >= 0;
+		if (routingFieldNames.length > 0) {
+			const routingFields = allFields.filter(isRoutingField);
+			routingFields.sort((a, b) => routingFieldNames.indexOf(a.fieldName.toLowerCase()) - routingFieldNames.indexOf(b.fieldName.toLowerCase()));
+			const otherFields = allFields.filter((field) => !isRoutingField(field));
+			allFields.length = 0;
+			allFields.push(...routingFields, ...otherFields);
+		}
 
 		// new cards: the type is chosen first (only if the board offers more than one type)
 		let typeSelect: HTMLSelectElement | null = null;
 		const workItemClasses = options.workItemClasses || [];
+		let typeRow: HTMLLabelElement | null = null;
 		if (isNew && workItemClasses.length > 1) {
-			const typeRow = document.createElement("label");
-			typeRow.className = "editor-row editor-row-wide";
+			typeRow = document.createElement("label");
+			typeRow.className = "editor-row editor-row-wide editor-row-type";
+			typeRow.dataset.fieldName = "Class";
+			validationRows.set("class", typeRow);
 			const typeCaption = document.createElement("span");
 			typeCaption.className = "editor-caption";
 			typeCaption.textContent = "Type";
@@ -433,6 +459,11 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 			// 'div' instead of 'label': a label would forward clicks into the first control (e.g. toolbar buttons)
 			const row = document.createElement(field.kind === "richText" || field.kind === "tags" ? "div" : "label");
 			row.className = isWide ? "editor-row editor-row-wide" : "editor-row";
+			row.dataset.fieldName = field.fieldName;
+			validationRows.set(field.fieldName.toLowerCase(), row);
+			if (isRoutingField(field)) {
+				row.classList.add("editor-row-routing", "editor-row-wide");
+			}
 			const caption = document.createElement("span");
 			caption.className = "editor-caption";
 			caption.textContent = field.label;
@@ -448,7 +479,19 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 			}
 			body.appendChild(row);
 		}
+		if (typeRow !== null) {
+			for (const routingFieldName of routingFieldNames) {
+				const routingRow = validationRows.get(routingFieldName);
+				if (routingRow !== undefined) {
+					body.insertBefore(routingRow, typeRow);
+				}
+			}
+		}
 		form.appendChild(body);
+
+		let result: Record<string, unknown> | null = null;
+		let saveButton: HTMLButtonElement | null = null;
+		let isSubmitting = false;
 
 		const buttons = document.createElement("div");
 		buttons.className = "confirm-buttons";
@@ -460,7 +503,7 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 		buttons.appendChild(cancelButton);
 
 		if (!options.readOnly) {
-			const saveButton = document.createElement("button");
+			saveButton = document.createElement("button");
 			saveButton.type = "submit";
 			saveButton.className = "button";
 			saveButton.textContent = isNew ? "Create card" : "Save";
@@ -471,7 +514,57 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 		dialog.appendChild(form);
 		document.body.appendChild(dialog);
 
-		let result: Record<string, unknown> | null = null;
+		const clearValidationErrors = (): void => {
+			validationSummary.hidden = true;
+			validationSummary.textContent = "";
+			for (const row of validationRows.values()) {
+				row.classList.remove("invalid");
+				const error = row.querySelector(".editor-field-error");
+				if (error !== null) {
+					error.remove();
+				}
+			}
+		};
+
+		const showValidationErrors = (messages: CardEditorValidationMessage[]): void => {
+			clearValidationErrors();
+			const unassignedMessages: string[] = [];
+			let firstInvalidRow: HTMLElement | null = null;
+			for (const validationMessage of messages) {
+				const fieldName = validationMessage.fieldName;
+				const row = fieldName ? validationRows.get(fieldName.toLowerCase()) : undefined;
+				if (row === undefined) {
+					unassignedMessages.push(validationMessage.message);
+					continue;
+				}
+				row.classList.add("invalid");
+				if (firstInvalidRow === null) {
+					firstInvalidRow = row;
+				}
+				const errorElement = document.createElement("span");
+				errorElement.className = "editor-field-error";
+				errorElement.textContent = validationMessage.message;
+				row.appendChild(errorElement);
+			}
+			if (unassignedMessages.length > 0) {
+				validationSummary.textContent = unassignedMessages.join(" ");
+				validationSummary.hidden = false;
+			}
+			if (firstInvalidRow !== null) {
+				const fieldName = firstInvalidRow.dataset.fieldName;
+				if (fieldName === "Class" && typeSelect !== null) {
+					typeSelect.focus();
+				} else {
+					const field = allFields.find((candidate) => candidate.fieldName.toLowerCase() === (fieldName || "").toLowerCase());
+					if (field !== undefined) {
+						const control = controls.get(field);
+						if (control !== undefined) {
+							control.focus();
+						}
+					}
+				}
+			}
+		};
 
 		cancelButton.addEventListener("click", () => dialog.close());
 
@@ -483,28 +576,38 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 			}
 		});
 
-		form.addEventListener("submit", (event) => {
-			if (options.readOnly) {
+		form.addEventListener("submit", async (event) => {
+			event.preventDefault();
+			if (options.readOnly || isSubmitting) {
 				return;
 			}
-			if (isNew) {
-				const values = collectNewCardValues(controls, richTextEditor);
-				if (typeSelect !== null) {
-					values["Class"] = typeSelect.value;
-				}
-				if (!values["Title"]) {
-					// a card without title cannot be created - keep the dialog open
-					event.preventDefault();
-					const titleControl = controls.get(editorFields[0]);
-					if (titleControl !== undefined) {
-						titleControl.focus();
+			isSubmitting = true;
+			if (saveButton !== null) {
+				saveButton.disabled = true;
+			}
+			try {
+				if (isNew) {
+					const values = collectNewCardValues(controls, richTextEditor);
+					if (typeSelect !== null) {
+						values["Class"] = typeSelect.value;
 					}
+					if (!values["Title"]) {
+						showValidationErrors([{ fieldName: "Title", message: "Title is required." }]);
+						return;
+					}
+					clearValidationErrors();
+					if (options.validateNewCard !== undefined) {
+						const errors = await options.validateNewCard(values);
+						if (errors.length > 0) {
+							showValidationErrors(errors);
+							return;
+						}
+					}
+					result = values;
+					dialog.close();
 					return;
 				}
-				result = values;
-				return;
-			}
-			const changes: Record<string, unknown> = {};
+				const changes: Record<string, unknown> = {};
 			for (const [field, control] of controls) {
 				const newText = control.read();
 				if (newText === field.getValue(card)) {
@@ -537,6 +640,16 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 			}
 			if (Object.keys(changes).length > 0) {
 				result = changes;
+			}
+			dialog.close();
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				showValidationErrors([{ message: message }]);
+			} finally {
+				isSubmitting = false;
+				if (saveButton !== null) {
+					saveButton.disabled = false;
+				}
 			}
 		});
 

@@ -60,11 +60,12 @@ Every card belongs to exactly one repository. The configured representation deci
 | Mode | Value on the card | Columns / groups | Create / move |
 | --- | --- | --- | --- |
 | **Field `Repo`** | additional field `GitHub.Repo` (picklist of the selected repositories), mandatory promoted like `Trello.List` | yes, as field dimension | the field value selects the repository |
-| **Area root** | `ConcernArea = /<repo>/<area label>` | via the area dimension (tree) | the area root selects the repository; the rest of the area is stored as `area:` label |
+| **Area root** | `ConcernArea = /<owner>/<repo>/<area label>` by default | via the area dimension (tree) | the configured (or overridden) root selects the repository; the rest of the area is stored as `area:` label |
 | **Emulated tag** | a virtual tag `repo:<repo>` in `Tags` (never written to GitHub as label) | via tag filters / tag semantics | the tag selects the repository; exactly one `repo:` tag is allowed |
 
-The repository identifier on the board is always **`<repo> (<owner>)`**, e.g. `UnifiedJsonMessageWrapper (SmartStandards)`
-(D-GR2); `<owner>/<repo>` is accepted as input as well.
+The repository identifier in Field and Tag mode is **`<repo> (<owner>)`**, e.g. `UnifiedJsonMessageWrapper (SmartStandards)`
+(D-GR2); `<owner>/<repo>` is accepted as input as well. In Area mode, the root defaults to `<owner>/<repo>` and can be overridden
+per selected repository; existing roots in the earlier `<repo> (<owner>)` format remain readable.
 
 **No default repository** (deliberately, unlike other connectors): a new card without a valid repository value
 (field / area root / tag) is **rejected** with a validation error that lists the valid values - creating an issue in
@@ -142,7 +143,7 @@ behavior does not change (Q7).
 | D-GR3 | Q9: moves only via GitHub issue transfer; moves GitHub does not allow are rejected with the reason (no copy fallback). |
 | D-GR4 | Q7: a board with exactly ONE selected repository and without automatic inclusion keeps the safe default (cards can be created without repository value); every other board requires the repository value. |
 | D-GR5 | Q3: emulated tag format `repo:<repo> (<owner>)`; exactly one such tag per card, never written to GitHub. |
-| D-GR6 | Q4: area mode = `/<repo> (<owner>)/<area label>`. |
+| D-GR6 | Q4: Area mode defaults to `/<owner>/<repo>/<area label>`; the area root can be overridden per selected repository. Earlier roots `/<repo> (<owner>)` remain accepted for existing cards. |
 | D-GR7 | Q5: `MaxIssues` applies per repository. |
 | D-GR8 | Q6: a repository which cannot be loaded does not fail the board (its cards are missing, the problem is traced). |
 | D-GR9 | Q8: new cards are validated before they are queued (outbox); a card without valid repository is not queued. |
@@ -154,8 +155,8 @@ behavior does not change (Q7).
   repository; it is used for boards with more than one repository or automatic inclusion - boards with exactly one
   repository keep using `GitHubIssuesWorkItemRepository` directly (unchanged behavior, no representation).
 * Configuration: `GitHubRepositories`, `GitHubExcludedRepositories`, `GitHubAutoIncludeRepositories`,
-  `GitHubRepositoryMapping` (`Field` / `Area` / `Tag`), `GitHubAllowRepositoryMoves`; legacy `Owner` /
-  `RepositoryName` = first repository. `IConnectorConfigurationService.GetGitHubRepositories` lists the repositories
+  `GitHubRepositoryMapping` (`Field` / `Area` / `Tag`), optional `GitHubRepositoryAreaMappings`, `GitHubAllowRepositoryMoves`;
+  Area roots default to `owner/repo`. Legacy `Owner` / `RepositoryName` = first repository. `IConnectorConfigurationService.GetGitHubRepositories` lists the repositories
   of the token (`GET /user/repos`, also used for the automatic inclusion - cached 10 minutes, failures ignored).
 * Mode `Field`: `GitHub.Repo` is a mandatory promoted field (picklist = repositories of the board, also the empty ones).
 * New cards are validated (`Validate`) before they are queued in the outbox; the multi-repository connector reports a

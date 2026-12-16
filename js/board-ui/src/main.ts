@@ -93,6 +93,23 @@ function getRoutingFieldName(board: BoardDescriptor | undefined): string {
   return BoardRoutingFieldName;
 }
 
+function getCreationRoutingFieldNames(board: BoardDescriptor): string[] {
+
+  if (board.storageFieldNames !== null && board.storageFieldNames !== undefined && board.storageFieldNames.length > 0) {
+    return board.storageFieldNames;
+  }
+
+  if (board.routingFieldName && board.routingFieldName !== BoardRoutingFieldName) {
+    return [board.routingFieldName];
+  }
+
+  if (board.sources !== null && board.sources !== undefined && board.sources.length > 1) {
+    return ["ConcernArea"];
+  }
+
+  return [];
+}
+
 /**
  * Fills a dimension selector with the dimensions in the order of the field layout of the board (built-in dimensions
  * of the standard fields and the groupable promoted fields); the routing field is always on top.
@@ -806,6 +823,8 @@ class BoardApp {
       this.cards = cards;
       this.loadedBoardId = boardId;
       this.boardLoadState = "none";
+      // the value dropdowns of the filters also offer the values of the loaded cards
+      this.refreshFilterFields(false);
       this.render();
       let statusText = cards.length + " cards";
       if (cards.length >= view.cardLimit) {
@@ -898,6 +917,16 @@ class BoardApp {
     this.catalogBoardId = boardId;
   }
 
+  /**
+   * Updates the filterable fields and their known values (catalog incl. configured areas plus the loaded cards).
+   */
+  private refreshFilterFields(rerenderOpenForm: boolean): void {
+    const board = this.currentBoard;
+    // the board column field is stored by the board itself - the connected systems cannot filter it
+    const filterableFields = (board === undefined ? [] : (board.fields || [])).filter((field) => field.fieldName !== currentRoutingFieldName);
+    this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)), rerenderOpenForm);
+  }
+
   private syncViewControls(): void {
     const board = this.currentBoard;
     this.readOnlyBadge.hidden = !(board && board.isReadOnly);
@@ -908,9 +937,7 @@ class BoardApp {
     currentRoutingFieldName = getRoutingFieldName(board);
     setFieldDefinitions(board === undefined ? [] : board.fields);
     setFieldLayout(board === undefined ? [] : board.fieldLayout);
-    // the board column field is stored by the board itself - the connected systems cannot filter it
-    const filterableFields = (board === undefined ? [] : (board.fields || [])).filter((field) => field.fieldName !== currentRoutingFieldName);
-    this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)));
+    this.refreshFilterFields(true);
     if (this.filteredBoardId !== this.currentBoardId) {
       this.filteredBoardId = this.currentBoardId;
       this.filterBar.setChips(this.filterStates.get(this.currentBoardId) || [], false);
@@ -997,6 +1024,7 @@ class BoardApp {
         onCardOpened: (card) => this.editCard(card),
         onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
         onCreateCard: isReadOnly ? undefined : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
+        getGroupValues: (dimension) => this.getKnownGroupValues(dimension),
         cardFields: getCardFields(this.currentView),
         cardStandardFields: getCardStandardFields(this.currentView),
         onFieldChanged: isReadOnly ? undefined : (card, field, value) => this.updateCardField(card, field, value),
@@ -1019,6 +1047,7 @@ class BoardApp {
       onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly),
       getColumnMenuItems: isReadOnly ? undefined : (node) => this.getRoutingColumnMenuItems(node),
       onCreateCard: isReadOnly ? undefined : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
+      getGroupValues: (dimension) => this.getKnownGroupValues(dimension),
       onAddColumn: this.isRoutingColumnView(isReadOnly) ? () => this.addRoutingColumn() : undefined,
       cardFields: getCardFields(this.currentView),
       cardStandardFields: getCardStandardFields(this.currentView),
@@ -1090,6 +1119,34 @@ class BoardApp {
       }
 
       const workItemClasses = this.getKnownValues("Class");
+      const routingFieldNames = getCreationRoutingFieldNames(board);
+      const editorFields = getDetailFields();
+      for (const routingFieldName of routingFieldNames.slice().reverse()) {
+        if (editorFields.some((field) => field.fieldName.toLowerCase() === routingFieldName.toLowerCase())) {
+          continue;
+        }
+        const routingField = (board.fields || []).find((field) => field.fieldName.toLowerCase() === routingFieldName.toLowerCase());
+        if (routingField !== undefined) {
+          editorFields.unshift(routingField);
+        }
+      }
+      const createCandidate = (values: Record<string, unknown>): Record<string, unknown> => {
+        const candidate: Record<string, unknown> = {
+          concernArea: pending.concernArea,
+          progressState: pending.progressState,
+          assignedTo: pending.assignedTo,
+          tags: pending.tags,
+          manualReorderedPriority: this.getNewCardPriority(zoneCards, atTop)
+        };
+        for (const fieldName of Object.keys(fieldChanges)) {
+          candidate[fieldName] = fieldChanges[fieldName];
+        }
+        for (const fieldName of Object.keys(values)) {
+          candidate[toWireFieldName(fieldName)] = values[fieldName];
+        }
+        return candidate;
+      };
+
       const values = await openCardEditor(pending, {
         workItemClasses: workItemClasses,
         workItemClass: preselectedClass !== undefined ? preselectedClass : this.getMostUsedClass(workItemClasses),
@@ -1098,39 +1155,26 @@ class BoardApp {
         areas: this.getKnownValues("ConcernArea"),
         assignees: this.getKnownValues("AssignedTo"),
         tags: this.getKnownValues("Tags"),
-        fields: getDetailFields(),
-        isNew: true
+        fields: editorFields,
+        isNew: true,
+        routingFieldNames: routingFieldNames,
+        validateNewCard: async (candidateValues) => {
+          try {
+            return await validateCard(this.currentBoardId, createCandidate(candidateValues) as Partial<WorkItem>, true);
+          } catch (error) {
+            console.warn("Validating the new card failed" + (isTemporaryFailure(error) ? " (not reachable)" : ""), error);
+            if (isTemporaryFailure(error)) {
+              return [];
+            }
+            return [{ message: "The card could not be validated: " + (error instanceof Error ? error.message : String(error)) }];
+          }
+        }
       });
       if (values === null) {
         return;
       }
 
-      const newCard: Record<string, unknown> = {
-        concernArea: pending.concernArea,
-        progressState: pending.progressState,
-        assignedTo: pending.assignedTo,
-        tags: pending.tags,
-        manualReorderedPriority: this.getNewCardPriority(zoneCards, atTop)
-      };
-      for (const fieldName of Object.keys(fieldChanges)) {
-        newCard[fieldName] = fieldChanges[fieldName];
-      }
-      for (const fieldName of Object.keys(values)) {
-        newCard[toWireFieldName(fieldName)] = values[fieldName];
-      }
-
-      // the card is validated before it is queued (e.g. a multi-repository GitHub board needs the repository); if the
-      // backend is not reachable, the card is queued anyway (the create validates again)
-      let errors: string[] = [];
-      try {
-        errors = await validateCard(this.currentBoardId, newCard as Partial<WorkItem>, true);
-      } catch (error) {
-        // only reported validation errors stop the card - a failing validation call must not prevent creating it
-        console.warn("Validating the new card failed" + (isTemporaryFailure(error) ? " (not reachable)" : "") + ":", error);
-      }
-      if (errors.length > 0) {
-        throw new Error("The card cannot be created: " + errors.join(" "));
-      }
+      const newCard = createCandidate(values);
 
       // the card is shown immediately (marked as pending) and created in the background
       this.outbox.add(this.currentBoardId, newCard);
@@ -1392,6 +1436,37 @@ class BoardApp {
   /**
    * Known values of a universal field: the catalog of the backend merged with the values of the loaded cards.
    */
+  private getKnownGroupValues(dimension: Dimension): string[] {
+    if (dimension.startsWith("field:")) {
+      const definition = getFieldDefinition(dimension);
+      return definition !== undefined && definition.allowedValues !== null ? definition.allowedValues.slice() : [];
+    }
+
+    switch (dimension) {
+      case "statusCategory":
+        return Array.from(new Set(this.getKnownValues("ProgressState").map((state) => getRootState(state))));
+      case "status":
+        return this.getKnownValues("ProgressState");
+      case "area":
+        return this.getKnownValues("ConcernArea");
+      case "areaRoot":
+        return Array.from(new Set(this.getKnownValues("ConcernArea").map((area) => getAreaRoot(area))));
+      case "assignedTo": {
+        const values = this.getKnownValues("AssignedTo");
+        if (values.indexOf(UnassignedLabel) < 0) {
+          values.unshift(UnassignedLabel);
+        }
+        return values;
+      }
+      case "workItemType":
+        return this.getKnownValues("Class");
+      case "origin":
+        return this.collectDistinct((card) => card.origin || "", []);
+      default:
+        return [];
+    }
+  }
+
   private getKnownValues(fieldName: string): string[] {
     switch (fieldName) {
       case "ConcernArea":

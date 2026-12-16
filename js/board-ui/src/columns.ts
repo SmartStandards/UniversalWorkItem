@@ -10,6 +10,7 @@ import {
   getDistinctValues,
   getHiddenColumnKey,
   isAreaWithin,
+  isEmptyDimensionValue,
   isFieldDimension,
   normalizeArea
 } from "./viewState";
@@ -49,6 +50,8 @@ export interface ColumnNode {
   areaExpanded: boolean | null;
   /** True, if the column is permanently hidden (only rendered if the view shows hidden columns). */
   hidden: boolean;
+  /** True for the special empty / unassigned value of a dimension. */
+  isEmptyValue: boolean;
 }
 
 interface LevelContext {
@@ -91,7 +94,8 @@ function createNode(
     collapsed: view.collapsedColumns.has(key),
     merged: null,
     areaExpanded: null,
-    hidden: view.hiddenColumns.has(getHiddenColumnKey(assignment.dimension, assignment.value))
+    hidden: view.hiddenColumns.has(getHiddenColumnKey(assignment.dimension, assignment.value)),
+    isEmptyValue: isEmptyDimensionValue(assignment.dimension, assignment.value)
   };
 
   if (node.collapsed) {
@@ -156,7 +160,7 @@ function buildAreaLevel(
 
   if (direct.length > 0) {
     // area labels never start with '/' (the root itself has no name)
-    const label = parentPath === "/" ? "(no area)" : "(direct)";
+    const label = parentPath === "/" ? formatDimensionValue("area", parentPath, context.view) : "(direct)";
     result.push(createNode(
       context, dimensionIndex, parent, keyPrefix + "area=" + parentPath + "!", label,
       { dimension: "area", value: parentPath, subtree: false }, direct, depth, null
@@ -204,7 +208,7 @@ function buildLevel(context: LevelContext, dimensionIndex: number, parent: Colum
 
   return values.map((value) => {
     const node = createNode(
-      context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, formatDimensionValue(dimension, value),
+      context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, formatDimensionValue(dimension, value, context.view),
       { dimension: dimension, value: value, subtree: false },
       cards.filter((card) => getDimensionValue(card, dimension) === value),
       depth, null

@@ -112,6 +112,7 @@ namespace Collaboration.WorkTracking.Boards {
 
         routingField.IsWritable = !board.IsReadOnly;
         descriptor.RoutingFieldName = routingField.FieldName;
+        descriptor.StorageFieldNames = GetStorageFieldNames(board.Repository, routingRepository);
         descriptor.Fields = descriptor.Fields.Where(
           (field) => !string.Equals(field.FieldName, routingField.FieldName, StringComparison.OrdinalIgnoreCase)
         ).Append(routingField).ToArray();
@@ -164,6 +165,46 @@ namespace Collaboration.WorkTracking.Boards {
       }
 
       return repository as RoutingWorkItemRepository;
+    }
+
+    /// <summary>
+    /// Collects the fields which decide the target store of a new card: the routing field of a routing table
+    /// and the repository field of every GitHub source which spans more than one repository.
+    /// </summary>
+    private static string[] GetStorageFieldNames(IWorkItemRepository repository, RoutingWorkItemRepository routingRepository) {
+
+      List<string> result = new List<string>();
+      IWorkItemRepository[] sources;
+
+      if (routingRepository != null) {
+        result.Add(routingRepository.RoutingFieldName);
+        sources = routingRepository.GetSourceRepositories();
+      }
+      else {
+        sources = new IWorkItemRepository[] { repository };
+      }
+
+      foreach (IWorkItemRepository source in sources) {
+
+        IWorkItemRepository inner = source;
+
+        while (inner is BoardScopeWorkItemRepository) {
+          inner = ((BoardScopeWorkItemRepository)inner).Inner;
+        }
+
+        Collaboration.WorkTracking.Connectors.GitHubIssues.GitHubMultiRepositoryWorkItemRepository gitHub =
+          inner as Collaboration.WorkTracking.Connectors.GitHubIssues.GitHubMultiRepositoryWorkItemRepository;
+
+        if (gitHub != null && gitHub.RequiresRepositoryValue) {
+          string fieldName = gitHub.RepositoryValueFieldName;
+          if (!result.Contains(fieldName, StringComparer.OrdinalIgnoreCase)) {
+            result.Add(fieldName);
+          }
+        }
+
+      }
+
+      return result.ToArray();
     }
 
     /// <summary>

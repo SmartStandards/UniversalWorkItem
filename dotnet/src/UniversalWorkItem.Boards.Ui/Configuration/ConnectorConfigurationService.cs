@@ -37,6 +37,11 @@ namespace Collaboration.WorkTracking.Boards {
     bool DeleteConnectorConfiguration(string boardId);
 
     /// <summary>
+    /// Moves a connector board one position up (-1) or down (+1) in the configuration list.
+    /// </summary>
+    bool MoveConnectorConfiguration(string boardId, int direction);
+
+    /// <summary>
     /// Discovers the additional fields of the connected system (e.g. Azure DevOps custom fields) and returns them as
     /// field schema JSON, which can be used as starting point for an own field schema overlay.
     /// </summary>
@@ -225,6 +230,9 @@ namespace Collaboration.WorkTracking.Boards {
 				dto.TrelloListMapping = TrelloWorkItemRepository.NormalizeListMapping(configuration.TrelloListMapping);
 				dto.ClassLabelMappings = GitHubClassLabelMapping.GetEffective(configuration.ClassLabelMappings);
 				dto.GitHubRepositories = GetGitHubRepositoryNames(configuration);
+				dto.GitHubRepositoryAreaMappings = GitHubRepositoryAreaMapping.Normalize(
+					configuration.GitHubRepositoryAreaMappings, dto.GitHubRepositories
+				);
 				dto.GitHubExcludedRepositories = GitHubMultiRepositoryWorkItemRepository.NormalizeRepositoryNames(configuration.GitHubExcludedRepositories);
 				dto.GitHubAutoIncludeRepositories = configuration.GitHubAutoIncludeRepositories;
 				dto.GitHubRepositoryMapping = GitHubMultiRepositoryWorkItemRepository.NormalizeMapping(configuration.GitHubRepositoryMapping);
@@ -392,6 +400,11 @@ namespace Collaboration.WorkTracking.Boards {
 			return deleted;
 		}
 
+		public bool MoveConnectorConfiguration(string boardId, int direction) {
+
+			return _Store.Move(boardId, direction);
+		}
+
 		/// <summary>
 		/// Combines the settings of the UI with the stored ones (secrets are write-only, see <see cref="ConnectorConfigurationDto"/>)
 		/// and validates the connector specific settings.
@@ -432,6 +445,7 @@ namespace Collaboration.WorkTracking.Boards {
 				}
 
 				result.GitHubRepositories = repositories;
+				result.GitHubRepositoryAreaMappings = GitHubRepositoryAreaMapping.Normalize(dto.GitHubRepositoryAreaMappings, repositories);
 				result.GitHubExcludedRepositories = GitHubMultiRepositoryWorkItemRepository.NormalizeRepositoryNames(dto.GitHubExcludedRepositories);
 				result.GitHubAutoIncludeRepositories = dto.GitHubAutoIncludeRepositories;
 				result.GitHubRepositoryMapping = GitHubMultiRepositoryWorkItemRepository.NormalizeMapping(dto.GitHubRepositoryMapping);
@@ -1856,7 +1870,7 @@ namespace Collaboration.WorkTracking.Boards {
 				GitHubMultiRepositoryWorkItemRepository multiRepository = new GitHubMultiRepositoryWorkItemRepository(
 					accessToken, GetGitHubRepositoryNames(configuration), configuration.MaxIssues, configuration.GitHubRepositoryMapping,
 					configuration.GitHubAutoIncludeRepositories, configuration.GitHubExcludedRepositories, configuration.GitHubAllowRepositoryMoves,
-					configuration.ClassLabelMappings
+					configuration.ClassLabelMappings, configuration.GitHubRepositoryAreaMappings
 				);
 				multiRepository.ClosedIssueDays = configuration.GitHubClosedIssueDays;
 

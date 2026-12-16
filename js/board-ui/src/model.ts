@@ -60,6 +60,8 @@ export interface BoardDescriptor {
   isLoadingInBackground?: boolean;
   /** The name of the virtual routing field (routing table boards, empty = legacy routing). */
   routingFieldName: string | null;
+  /** The fields which decide in which store a new card is persisted (highlighted on top of the create dialog). */
+  storageFieldNames?: string[] | null;
   /** The complete, ordered field layout (standard fields with reserved names like '$State' and promoted fields). */
   fieldLayout?: FieldLayoutEntry[] | null;
 }

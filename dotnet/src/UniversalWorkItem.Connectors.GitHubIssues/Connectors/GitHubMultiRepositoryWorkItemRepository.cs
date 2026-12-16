@@ -41,8 +41,9 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 	///   * one <see cref="GitHubIssuesWorkItemRepository"/> per repository internally (origin per card stays
 	///     'github:owner/repo'), loaded in parallel; a repository which cannot be loaded does not fail the board,
 	///   * the repository of a card is represented as field 'GitHub.Repo', as area root or as emulated tag 'repo:...'
-	///     (<see cref="RepositoryMapping"/>), always as '{name} ({owner})'; this value selects the repository of new cards
-	///     - there is NO default repository (except for exactly one repository without automatic inclusion),
+	///     (<see cref="RepositoryMapping"/>); Area roots default to 'owner/repo' and may be overridden per selected repository,
+	///     while field / tag labels use '{name} ({owner})'; the value selects the repository of new cards - there is NO default
+	///     repository (except for exactly one repository without automatic inclusion),
 	///   * 'include new repositories automatically': repositories of the owners of the selected repositories (no forks,
 	///     not archived, not excluded) are added at runtime,
 	///   * moving issues between repositories (opt-in) uses the GitHub issue transfer only.
@@ -87,6 +88,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		private readonly string _Mapping;
 		private readonly bool _AllowMoves;
 		private readonly GitHubClassLabelMapping[] _ClassLabelMappings;
+		private readonly Dictionary<string, string> _RepositoryAreaRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		private int _ClosedIssueDays = GitHubIssuesWorkItemRepository.DefaultClosedIssueDays;
 
 		private readonly object _Sync = new object();
@@ -108,9 +110,11 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		/// <param name="excludedRepositories">Repositories which are never included automatically ('owner/repo').</param>
 		/// <param name="allowMoves">Allow moving issues between the repositories (GitHub issue transfer).</param>
 		/// <param name="classLabelMappings">Work item types derived from labels (null = defaults).</param>
+		/// <param name="areaMappings">Optional area-root overrides for selected repositories.</param>
 		public GitHubMultiRepositoryWorkItemRepository(
 			string accessToken, string[] repositories, int maxIssues, string repositoryMapping, bool autoInclude,
-			string[] excludedRepositories, bool allowMoves, GitHubClassLabelMapping[] classLabelMappings
+			string[] excludedRepositories, bool allowMoves, GitHubClassLabelMapping[] classLabelMappings,
+			GitHubRepositoryAreaMapping[] areaMappings = null
 		) {
 
 			_AccessToken = accessToken;
@@ -121,6 +125,10 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			_Mapping = NormalizeMapping(repositoryMapping);
 			_AllowMoves = allowMoves;
 			_ClassLabelMappings = GitHubClassLabelMapping.GetEffective(classLabelMappings);
+			GitHubRepositoryAreaMapping[] normalizedAreaMappings = GitHubRepositoryAreaMapping.Normalize(areaMappings, _ExplicitRepositories);
+			foreach (GitHubRepositoryAreaMapping mapping in normalizedAreaMappings) {
+				_RepositoryAreaRoots[mapping.Repository] = mapping.AreaRoot;
+			}
 
 			if (_ExplicitRepositories.Length == 0) {
 				throw new ArgumentException("At least one repository must be selected.", nameof(repositories));
@@ -205,11 +213,42 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		}
 
 		/// <summary>
+		/// The card field which represents the repository according to the mapping ('ConcernArea', 'Tags' or 'GitHub.Repo').
+		/// </summary>
+		public string RepositoryValueFieldName {
+			get {
+				if (_Mapping == MappingArea) {
+					return nameof(WorkItem.ConcernArea);
+				}
+				if (_Mapping == MappingTag) {
+					return nameof(WorkItem.Tags);
+				}
+				return RepositoryFieldName;
+			}
+		}
+
+		/// <summary>
 		/// The names ('{name} ({owner})') of the current repositories of the board (incl. automatically included ones).
 		/// </summary>
 		public string[] GetRepositoryLabels() {
 			return this.GetRepositories().Select((repository) => FormatLabel(repository.Owner, repository.RepositoryName))
 				.OrderBy((label) => label, StringComparer.CurrentCultureIgnoreCase).ToArray();
+		}
+
+		/// <summary>
+		/// The area roots ('/owner/repo' or the configured override) of all current repositories (incl. automatically
+		/// included ones) - only if the repositories are mapped to 'ConcernArea', otherwise empty.
+		/// </summary>
+		public string[] GetRepositoryAreaRoots() {
+
+			if (_Mapping != MappingArea) {
+				return new string[0];
+			}
+
+			return this.GetRepositories().Select((repository) => this.GetRepositoryAreaRoot(repository))
+				.Distinct(StringComparer.OrdinalIgnoreCase)
+				.OrderBy((areaRoot) => areaRoot, StringComparer.OrdinalIgnoreCase)
+				.ToArray();
 		}
 
 		/// <summary>
@@ -402,7 +441,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			if (_Mapping == MappingArea) {
 				string area = GitHubIssuesWorkItemRepository.NormalizeArea(result.ConcernArea);
-				result.ConcernArea = "/" + label + (area == "/" ? string.Empty : area);
+				result.ConcernArea = this.GetRepositoryAreaRoot(repository) + (area == "/" ? string.Empty : area);
 			}
 			else if (_Mapping == MappingTag) {
 				result.Tags = (result.Tags ?? new string[0]).Concat(new string[] { RepositoryTagPrefix + label }).ToArray();
@@ -422,7 +461,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			string value = null;
 
 			if (_Mapping == MappingArea) {
-				value = GetAreaRoot(entity.ConcernArea);
+				return this.ResolveAreaRepository(entity.ConcernArea);
 			}
 			else if (_Mapping == MappingTag) {
 				value = GetRepositoryTag(entity.Tags);
@@ -443,7 +482,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			foreach (KeyValuePair<string, object> field in fields) {
 
 				if (_Mapping == MappingArea && GitHubIssuesWorkItemRepository.IsField(field.Key, nameof(WorkItem.ConcernArea))) {
-					value = GetAreaRoot(GitHubIssuesWorkItemRepository.ToText(field.Value));
+					value = GitHubIssuesWorkItemRepository.ToText(field.Value);
 					isGiven = true;
 				}
 				else if (_Mapping == MappingTag && GitHubIssuesWorkItemRepository.IsField(field.Key, nameof(WorkItem.Tags))) {
@@ -457,7 +496,13 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			}
 
-			return isGiven ? this.ResolveRepresentedValue(value) : null;
+			if (!isGiven) {
+				return null;
+			}
+			if (_Mapping == MappingArea) {
+				return this.ResolveAreaRepository(value);
+			}
+			return this.ResolveRepresentedValue(value);
 		}
 
 		private GitHubIssuesWorkItemRepository ResolveRepresentedValue(string value) {
@@ -475,25 +520,72 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return repository;
 		}
 
-		private static string GetAreaRoot(string area) {
+		private GitHubIssuesWorkItemRepository ResolveAreaRepository(string area) {
 
 			string normalized = GitHubIssuesWorkItemRepository.NormalizeArea(area);
+			GitHubIssuesWorkItemRepository bestMatch = null;
+			int bestRootLength = -1;
 
-			if (normalized == "/") {
-				return null;
+			foreach (GitHubIssuesWorkItemRepository repository in this.GetRepositories()) {
+
+				string areaRoot = this.GetRepositoryAreaRoot(repository);
+				if (IsAreaWithinRoot(normalized, areaRoot) && areaRoot.Length == bestRootLength && bestMatch != null && !ReferenceEquals(bestMatch, repository)) {
+					throw new ArgumentException("'" + normalized + "' matches more than one GitHub repository Area root.");
+				}
+				if (IsAreaWithinRoot(normalized, areaRoot) && areaRoot.Length > bestRootLength) {
+					bestMatch = repository;
+					bestRootLength = areaRoot.Length;
+				}
+
+				string legacyRoot = "/" + FormatLabel(repository.Owner, repository.RepositoryName);
+				if (IsAreaWithinRoot(normalized, legacyRoot) && legacyRoot.Length == bestRootLength && bestMatch != null && !ReferenceEquals(bestMatch, repository)) {
+					throw new ArgumentException("'" + normalized + "' matches more than one GitHub repository Area root.");
+				}
+				if (IsAreaWithinRoot(normalized, legacyRoot) && legacyRoot.Length > bestRootLength) {
+					bestMatch = repository;
+					bestRootLength = legacyRoot.Length;
+				}
 			}
 
-			int separatorIndex = normalized.IndexOf('/', 1);
+			if (bestMatch == null && normalized != "/") {
+				throw new ArgumentException("'" + normalized + "' does not identify a GitHub repository area root. Valid roots: " +
+					string.Join(", ", this.GetRepositories().Select((repository) => this.GetRepositoryAreaRoot(repository))) + ".");
+			}
 
-			return (separatorIndex < 0) ? normalized.Substring(1) : normalized.Substring(1, separatorIndex - 1);
+			return bestMatch;
 		}
 
-		private static string StripAreaRoot(string area) {
+		private string GetRepositoryAreaRoot(GitHubIssuesWorkItemRepository repository) {
+
+			string fullName = repository.Owner + "/" + repository.RepositoryName;
+			string areaRoot;
+			if (!_RepositoryAreaRoots.TryGetValue(fullName, out areaRoot)) {
+				areaRoot = fullName;
+			}
+
+			return "/" + areaRoot.Trim('/');
+		}
+
+		private static bool IsAreaWithinRoot(string area, string areaRoot) {
+
+			return string.Equals(area, areaRoot, StringComparison.OrdinalIgnoreCase) ||
+				area.StartsWith(areaRoot + "/", StringComparison.OrdinalIgnoreCase);
+		}
+
+		private string StripAreaRoot(string area, GitHubIssuesWorkItemRepository repository) {
 
 			string normalized = GitHubIssuesWorkItemRepository.NormalizeArea(area);
-			int separatorIndex = normalized.IndexOf('/', 1);
+			string areaRoot = this.GetRepositoryAreaRoot(repository);
+			if (!IsAreaWithinRoot(normalized, areaRoot)) {
+				areaRoot = "/" + FormatLabel(repository.Owner, repository.RepositoryName);
+			}
 
-			return (normalized == "/" || separatorIndex < 0) ? "/" : normalized.Substring(separatorIndex);
+			if (!IsAreaWithinRoot(normalized, areaRoot)) {
+				return normalized;
+			}
+
+			string rest = normalized.Substring(areaRoot.Length);
+			return rest.Length == 0 ? "/" : rest;
 		}
 
 		private static string GetRepositoryTag(string[] tags) {
@@ -520,12 +612,12 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 		/// <summary>
 		/// Removes the representation from a (copied) card before it is passed to its repository.
 		/// </summary>
-		private WorkItem Strip(WorkItem entity) {
+		private WorkItem Strip(WorkItem entity, GitHubIssuesWorkItemRepository repository) {
 
 			WorkItem result = Copy(entity);
 
 			if (_Mapping == MappingArea) {
-				result.ConcernArea = StripAreaRoot(result.ConcernArea);
+				result.ConcernArea = this.StripAreaRoot(result.ConcernArea, repository);
 			}
 			else if (_Mapping == MappingTag) {
 				result.Tags = StripRepositoryTags(result.Tags);
@@ -538,7 +630,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			return result;
 		}
 
-		private Dictionary<string, object> Strip(Dictionary<string, object> fields) {
+		private Dictionary<string, object> Strip(Dictionary<string, object> fields, GitHubIssuesWorkItemRepository repository) {
 
 			Dictionary<string, object> result = new Dictionary<string, object>();
 
@@ -549,7 +641,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 				}
 
 				if (_Mapping == MappingArea && GitHubIssuesWorkItemRepository.IsField(field.Key, nameof(WorkItem.ConcernArea))) {
-					result[field.Key] = StripAreaRoot(GitHubIssuesWorkItemRepository.ToText(field.Value));
+					result[field.Key] = this.StripAreaRoot(GitHubIssuesWorkItemRepository.ToText(field.Value), repository);
 				}
 				else if (_Mapping == MappingTag && GitHubIssuesWorkItemRepository.IsField(field.Key, nameof(WorkItem.Tags))) {
 					result[field.Key] = StripRepositoryTags(GitHubIssuesWorkItemRepository.ToStringArray(field.Value));
@@ -773,7 +865,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			}
 			catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException) {
-				result.AddError(_Mapping == MappingArea ? nameof(WorkItem.ConcernArea) : (_Mapping == MappingTag ? nameof(WorkItem.Tags) : RepositoryFieldName), ex.Message);
+				result.AddError(this.RepositoryValueFieldName, ex.Message);
 			}
 
 			return result;
@@ -950,7 +1042,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			bool isGiven;
 			GitHubIssuesWorkItemRepository target = this.GetRepresentedRepository(fields, out isGiven);
-			Dictionary<string, object> providerFields = this.Strip(fields);
+			Dictionary<string, object> providerFields = this.Strip(fields, target ?? current);
 			Dictionary<string, object> result;
 
 			if (target != null && !ReferenceEquals(target, current)) {
@@ -991,7 +1083,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			}
 
 			GitHubIssuesWorkItemRepository target = this.GetRepresentedRepository(entity);
-			WorkItem providerEntity = this.Strip(entity);
+			WorkItem providerEntity = this.Strip(entity, target ?? current);
 
 			if (target != null && !ReferenceEquals(target, current)) {
 				WorkItemIdentity newKey = this.Move(entity, current, target);
@@ -1011,7 +1103,7 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 
 			GitHubIssuesWorkItemRepository target = this.GetTargetForNewCard(entity);
 
-			return target.TryAddEntity(this.Strip(entity));
+			return target.TryAddEntity(this.Strip(entity, target));
 		}
 
 		public WorkItem AddOrUpdateEntity(WorkItem entity) {

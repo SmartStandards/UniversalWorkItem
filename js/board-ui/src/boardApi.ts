@@ -49,6 +49,8 @@ export interface ConnectorConfiguration {
   gitHubRepositories: string[] | null;
   /** GitHub: repositories which are never included automatically. */
   gitHubExcludedRepositories: string[] | null;
+  /** GitHub: optional Area-root overrides per selected repository (default: owner/repo). */
+  gitHubRepositoryAreaMappings: GitHubRepositoryAreaMapping[] | null;
   /** GitHub: include new repositories of the owners of the selected repositories automatically. */
   gitHubAutoIncludeRepositories: boolean;
   /** GitHub (multi-repository): 'Field' | 'Area' | 'Tag'. */
@@ -95,6 +97,11 @@ export interface ConnectorConfiguration {
 export interface GitHubClassLabelMapping {
   workItemClass: string;
   labels: string[];
+}
+
+export interface GitHubRepositoryAreaMapping {
+  repository: string;
+  areaRoot: string;
 }
 
 /**
@@ -288,6 +295,11 @@ export async function deleteConnectorConfiguration(boardId: string): Promise<boo
   return deleted === true;
 }
 
+export async function moveConnectorConfiguration(boardId: string, direction: number): Promise<boolean> {
+  const moved = await invokeUjmw<boolean | null>(configurationServiceUrl, "MoveConnectorConfiguration", { boardId: boardId, direction: direction });
+  return moved === true;
+}
+
 /**
  * Discovers the fields of the connected system and returns them as field schema JSON (template for an own overlay).
  */
@@ -392,14 +404,21 @@ export async function addCard(boardId: string, card: Partial<WorkItem>): Promise
 /**
  * IWorkItemRepository.Validate() of the given board: the error messages (empty = valid).
  */
-export async function validateCard(boardId: string, card: Partial<WorkItem>, isNew: boolean): Promise<string[]> {
-  const result = await invokeUjmw<{ messages: { severity: string; fieldName: string; message: string }[] | null } | null>(
+export interface CardValidationMessage {
+  fieldName: string | null;
+  message: string;
+}
+
+export async function validateCard(boardId: string, card: Partial<WorkItem>, isNew: boolean): Promise<CardValidationMessage[]> {
+  const result = await invokeUjmw<{ messages: { severity: string; fieldName: string | null; message: string }[] | null } | null>(
     getWorkItemServiceUrl(boardId), "Validate", { item: card, isNew: isNew }
   );
   if (result === null || !result.messages) {
     return [];
   }
-  return result.messages.filter((message) => message.severity === "Error").map((message) => message.message);
+  return result.messages
+    .filter((message) => message.severity === "Error")
+    .map((message) => ({ fieldName: message.fieldName, message: message.message }));
 }
 
 /**

@@ -139,6 +139,12 @@
 	async function deleteConnectorConfiguration(boardId) {
 		return await invokeUjmw(configurationServiceUrl, "DeleteConnectorConfiguration", { boardId }) === true;
 	}
+	async function moveConnectorConfiguration(boardId, direction) {
+		return await invokeUjmw(configurationServiceUrl, "MoveConnectorConfiguration", {
+			boardId,
+			direction
+		}) === true;
+	}
 	/**
 	* Discovers the fields of the connected system and returns them as field schema JSON (template for an own overlay).
 	*/
@@ -228,16 +234,16 @@
 	async function addCard(boardId, card) {
 		return await invokeUjmw(getWorkItemServiceUrl(boardId), "TryAddEntity", { entity: card });
 	}
-	/**
-	* IWorkItemRepository.Validate() of the given board: the error messages (empty = valid).
-	*/
 	async function validateCard(boardId, card, isNew) {
 		const result = await invokeUjmw(getWorkItemServiceUrl(boardId), "Validate", {
 			item: card,
 			isNew
 		});
 		if (result === null || !result.messages) return [];
-		return result.messages.filter((message) => message.severity === "Error").map((message) => message.message);
+		return result.messages.filter((message) => message.severity === "Error").map((message) => ({
+			fieldName: message.fieldName,
+			message: message.message
+		}));
 	}
 	/**
 	* IWorkItemRepository.TryUpdateEntityFields() of the given board.
@@ -390,6 +396,7 @@
 	function getHiddenColumnKey(dimension, value) {
 		return dimension + "=" + value;
 	}
+	var UnassignedLabel = "(unassigned)";
 	var DimensionLabels = {
 		none: "(none)",
 		status: "State (incl. sub-states)",
@@ -574,13 +581,27 @@
 			cardLimit: DefaultCardLimit,
 			newestFirst: true,
 			hiddenColumns: /* @__PURE__ */ new Set(),
-			showHiddenColumns: false
+			showHiddenColumns: false,
+			emptyValueLabels: {}
 		};
+	}
+	/**
+	* True when a dimension value represents an empty, unknown, or unassigned value.
+	*/
+	function isEmptyDimensionValue(dimension, value) {
+		if (isFieldDimension(dimension)) return value === EmptyFieldLabel;
+		if (dimension === "assignedTo") return value === UnassignedLabel;
+		if (dimension === "area" || dimension === "areaRoot") return value === "/";
+		return (dimension === "workItemType" || dimension === "origin") && value === "(none)";
 	}
 	/**
 	* The text which is displayed for a column / group value (e.g. 'Working.Signed-Off' -> 'Signed-Off').
 	*/
-	function formatDimensionValue(dimension, value) {
+	function formatDimensionValue(dimension, value, view) {
+		if (isEmptyDimensionValue(dimension, value)) {
+			const customLabel = view === void 0 ? void 0 : view.emptyValueLabels[dimension];
+			if (customLabel !== void 0 && customLabel.trim().length > 0) return customLabel;
+		}
 		if (dimension === "status") return getSubStateLabel(value);
 		if (dimension === "area" || dimension === "areaRoot") {
 			const trimmed = value.replace(/^\/+/, "");
@@ -612,7 +633,7 @@
 	function saveViewState(boardId, view) {
 		try {
 			const stored = {
-				version: 2,
+				version: 3,
 				cardLimit: view.cardLimit,
 				newestFirst: view.newestFirst,
 				columns: view.columns,
@@ -625,7 +646,8 @@
 				collapsedGroups: Array.from(view.collapsedGroups),
 				columnOrders: view.columnOrders,
 				hiddenColumns: Array.from(view.hiddenColumns),
-				showHiddenColumns: view.showHiddenColumns
+				showHiddenColumns: view.showHiddenColumns,
+				emptyValueLabels: view.emptyValueLabels
 			};
 			window.localStorage.setItem(viewStorageKeyPrefix + boardId, JSON.stringify(stored));
 		} catch (error) {
@@ -658,6 +680,10 @@
 			view.collapsedGroups = readSet(stored["collapsedGroups"]);
 			view.hiddenColumns = readSet(stored["hiddenColumns"]);
 			view.showHiddenColumns = stored["showHiddenColumns"] === true;
+			const emptyValueLabels = stored["emptyValueLabels"];
+			if (emptyValueLabels !== null && typeof emptyValueLabels === "object" && !Array.isArray(emptyValueLabels)) {
+				for (const [dimension, label] of Object.entries(emptyValueLabels)) if (typeof label === "string" && label.trim().length > 0) view.emptyValueLabels[migrateDimension(dimension, version)] = label.trim();
+			}
 			const orders = stored["columnOrders"];
 			if (orders !== null && typeof orders === "object" && !Array.isArray(orders)) {
 				for (const [dimension, values] of Object.entries(orders)) if (Array.isArray(values)) view.columnOrders[migrateDimension(dimension, version)] = values.filter((entry) => typeof entry === "string");
@@ -692,6 +718,19 @@
 		if (index < 0 || target < 0 || target >= values.length) return;
 		values[index] = values[target];
 		values[target] = value;
+		const previous = view.columnOrders[dimension] || [];
+		for (const known of previous) if (values.indexOf(known) < 0) values.push(known);
+		view.columnOrders[dimension] = values;
+	}
+	/**
+	* Moves a displayed column value to the requested index and preserves previously ordered hidden values.
+	*/
+	function moveColumnTo(view, dimension, displayedValues, value, targetIndex) {
+		const values = displayedValues.slice();
+		const currentIndex = values.indexOf(value);
+		if (currentIndex < 0 || targetIndex < 0 || targetIndex >= values.length || currentIndex === targetIndex) return;
+		values.splice(currentIndex, 1);
+		values.splice(targetIndex, 0, value);
 		const previous = view.columnOrders[dimension] || [];
 		for (const known of previous) if (values.indexOf(known) < 0) values.push(known);
 		view.columnOrders[dimension] = values;
@@ -1042,7 +1081,8 @@
 			collapsed: view.collapsedColumns.has(key),
 			merged: null,
 			areaExpanded: null,
-			hidden: view.hiddenColumns.has(getHiddenColumnKey(assignment.dimension, assignment.value))
+			hidden: view.hiddenColumns.has(getHiddenColumnKey(assignment.dimension, assignment.value)),
+			isEmptyValue: isEmptyDimensionValue(assignment.dimension, assignment.value)
 		};
 		if (node.collapsed) return node;
 		if (buildSubAreas !== null) {
@@ -1081,7 +1121,7 @@
 		}
 		const result = [];
 		if (direct.length > 0) {
-			const label = parentPath === "/" ? "(no area)" : "(direct)";
+			const label = parentPath === "/" ? formatDimensionValue("area", parentPath, context.view) : "(direct)";
 			result.push(createNode(context, dimensionIndex, parent, keyPrefix + "area=" + parentPath + "!", label, {
 				dimension: "area",
 				value: parentPath,
@@ -1113,7 +1153,7 @@
 		values = applyColumnOrder(context.view, dimension, values);
 		const keyPrefix = parent === null ? "" : parent.key + "|";
 		return values.map((value) => {
-			const node = createNode(context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, formatDimensionValue(dimension, value), {
+			const node = createNode(context, dimensionIndex, parent, keyPrefix + dimension + "=" + value, formatDimensionValue(dimension, value, context.view), {
 				dimension,
 				value,
 				subtree: false
@@ -1670,10 +1710,15 @@
 					event.dataTransfer.effectAllowed = "move";
 					event.dataTransfer.setData("text/plain", card.origin + "#" + card.originRelatedId);
 				}
+				const boardGrid = element.closest(".board-grid, .mobile-board");
+				if (boardGrid !== null) boardGrid.classList.add("dragging-card");
 				window.setTimeout(() => element.classList.add("dragging"), 0);
 			});
 			element.addEventListener("dragend", () => {
 				element.classList.remove("dragging");
+				document.querySelectorAll(".board-grid.dragging-card, .mobile-board.dragging-card").forEach((boardGrid) => {
+					boardGrid.classList.remove("dragging-card");
+				});
 				draggedCard = null;
 				draggedElement = null;
 				clearDropHighlights();
@@ -1780,15 +1825,23 @@
 			markHiddenDescendants(child);
 		}
 	}
+	function getGroupValues(cards, dimension, callbacks) {
+		const values = getDistinctValues(cards, dimension);
+		if (callbacks.getGroupValues !== void 0) {
+			for (const value of callbacks.getGroupValues(dimension)) if (values.indexOf(value) < 0) values.push(value);
+		}
+		return values;
+	}
 	function renderWithinColumnGroups(cell, leaf, view, callbacks) {
-		for (const group of getDistinctValues(leaf.cards, view.groupBy)) {
+		for (const group of getGroupValues(leaf.cards, view.groupBy, callbacks)) {
 			const groupKey = "within|" + leaf.key + "|" + group;
 			const groupCards = leaf.cards.filter((card) => getDimensionValue(card, view.groupBy) === group);
 			const collapsed = view.collapsedGroups.has(groupKey);
-			const section = createElement$2("section", "group-section");
+			const section = createElement$2("section", groupCards.length === 0 ? "group-section drop-only-group" : "group-section");
 			const header = createElement$2("div", collapsed ? "group-header within collapsed" : "group-header within");
+			if (isEmptyDimensionValue(view.groupBy, group)) header.classList.add("empty-value");
 			header.appendChild(createElement$2("span", "group-chevron", collapsed ? "▸" : "▾"));
-			header.appendChild(createElement$2("span", "group-title", formatDimensionValue(view.groupBy, group)));
+			header.appendChild(createElement$2("span", "group-title", formatDimensionValue(view.groupBy, group, view)));
 			header.appendChild(createElement$2("span", "count-pill", String(groupCards.length)));
 			header.addEventListener("click", () => {
 				toggle(view.collapsedGroups, groupKey);
@@ -1814,6 +1867,7 @@
 		if (stateKey !== null) header.classList.add("state-header-" + stateKey);
 		if (node.collapsed) header.classList.add("collapsed");
 		if (node.hidden || hiddenAncestorKeys.has(node.key)) header.classList.add("hidden-column");
+		if (node.isEmptyValue) header.classList.add("empty-value");
 		if (node.hidden) markHiddenDescendants(node);
 		let rowSpan = 1;
 		if (node.children.length === 0) rowSpan = maxDepth - node.depth;
@@ -1849,6 +1903,40 @@
 					disabled: index < 0 || index >= siblings.length - 1,
 					onClick: () => {
 						moveColumn(view, node.dimension, siblings, node.value, 1);
+						callbacks.onViewChanged();
+					}
+				}, {
+					label: "Move column to first",
+					disabled: index <= 0,
+					onClick: () => {
+						moveColumnTo(view, node.dimension, siblings, node.value, 0);
+						callbacks.onViewChanged();
+					}
+				}, {
+					label: "Move column to last",
+					disabled: index < 0 || index >= siblings.length - 1,
+					onClick: () => {
+						moveColumnTo(view, node.dimension, siblings, node.value, siblings.length - 1);
+						callbacks.onViewChanged();
+					}
+				});
+			}
+			if (node.isEmptyValue) {
+				const currentLabel = formatDimensionValue(node.dimension, node.value, view);
+				items.push({
+					label: "Rename unknown / unassigned column...",
+					onClick: () => {
+						const label = window.prompt("Display label for unknown / unassigned values", currentLabel);
+						if (label !== null && label.trim().length > 0) {
+							view.emptyValueLabels[node.dimension] = label.trim();
+							callbacks.onViewChanged();
+						}
+					}
+				});
+				if (view.emptyValueLabels[node.dimension] !== void 0) items.push({
+					label: "Reset unknown / unassigned label",
+					onClick: () => {
+						delete view.emptyValueLabels[node.dimension];
 						callbacks.onViewChanged();
 					}
 				});
@@ -1924,16 +2012,20 @@
 		}
 		let row = maxDepth + 1;
 		if (view.groupBy !== "none" && view.groupingMode === "crossColumn") {
-			for (const group of getDistinctValues(sortedCards, view.groupBy)) {
+			for (const group of getGroupValues(sortedCards, view.groupBy, callbacks)) {
 				const groupKey = "cross|" + view.groupBy + "|" + group;
 				const groupCards = sortedCards.filter((card) => getDimensionValue(card, view.groupBy) === group);
 				const groupAssignment = createGroupAssignment(view.groupBy, group);
 				const collapsed = view.collapsedGroups.has(groupKey);
-				const groupHeader = createElement$2("div", collapsed ? "group-header cross collapsed" : "group-header cross");
+				const isDropOnly = groupCards.length === 0;
+				const groupHeader = createElement$2("div", "group-header cross");
+				if (isDropOnly) groupHeader.classList.add("drop-only-group");
+				if (collapsed) groupHeader.classList.add("collapsed");
+				if (isEmptyDimensionValue(view.groupBy, group)) groupHeader.classList.add("empty-value");
 				const groupStateKey = getStateColorKey(view.groupBy, group);
 				if (groupStateKey !== null) groupHeader.classList.add("state-header-" + groupStateKey);
 				groupHeader.appendChild(createElement$2("span", "group-chevron", collapsed ? "▸" : "▾"));
-				groupHeader.appendChild(createElement$2("span", "group-title", formatDimensionValue(view.groupBy, group)));
+				groupHeader.appendChild(createElement$2("span", "group-title", formatDimensionValue(view.groupBy, group, view)));
 				groupHeader.appendChild(createElement$2("span", "count-pill", String(groupCards.length)));
 				groupHeader.style.gridColumn = "1 / -1";
 				groupHeader.style.gridRow = String(row);
@@ -1951,6 +2043,7 @@
 					leaves.forEach((leaf, index) => {
 						const cell = createCell(leaf, index + 1, row);
 						const cellCards = leaf.cards.filter((card) => getDimensionValue(card, view.groupBy) === group);
+						if (isDropOnly) cell.classList.add("drop-only-group");
 						if (leaf.collapsed) cell.appendChild(createElement$2("div", cellCards.length > 0 ? "collapsed-count" : "collapsed-count empty", String(cellCards.length)));
 						else {
 							appendCards(cell, cellCards, callbacks);
@@ -2950,15 +3043,32 @@
 			form.appendChild(header);
 			const body = document.createElement("div");
 			body.className = "editor-body";
+			const validationSummary = document.createElement("div");
+			validationSummary.className = "editor-validation-summary";
+			validationSummary.hidden = true;
+			body.appendChild(validationSummary);
+			const validationRows = /* @__PURE__ */ new Map();
 			const controls = /* @__PURE__ */ new Map();
 			let richTextEditor = null;
 			const allFields = editorFields.slice();
 			for (const definition of options.fields) allFields.push(createDynamicField(definition));
+			const routingFieldNames = (options.routingFieldNames || []).map((name) => name.toLowerCase());
+			const isRoutingField = (field) => routingFieldNames.indexOf(field.fieldName.toLowerCase()) >= 0;
+			if (routingFieldNames.length > 0) {
+				const routingFields = allFields.filter(isRoutingField);
+				routingFields.sort((a, b) => routingFieldNames.indexOf(a.fieldName.toLowerCase()) - routingFieldNames.indexOf(b.fieldName.toLowerCase()));
+				const otherFields = allFields.filter((field) => !isRoutingField(field));
+				allFields.length = 0;
+				allFields.push(...routingFields, ...otherFields);
+			}
 			let typeSelect = null;
 			const workItemClasses = options.workItemClasses || [];
+			let typeRow = null;
 			if (isNew && workItemClasses.length > 1) {
-				const typeRow = document.createElement("label");
-				typeRow.className = "editor-row editor-row-wide";
+				typeRow = document.createElement("label");
+				typeRow.className = "editor-row editor-row-wide editor-row-type";
+				typeRow.dataset.fieldName = "Class";
+				validationRows.set("class", typeRow);
 				const typeCaption = document.createElement("span");
 				typeCaption.className = "editor-caption";
 				typeCaption.textContent = "Type";
@@ -2994,6 +3104,9 @@
 				const isWide = field.kind === "multiline" || field.kind === "richText" || field.kind === "tags";
 				const row = document.createElement(field.kind === "richText" || field.kind === "tags" ? "div" : "label");
 				row.className = isWide ? "editor-row editor-row-wide" : "editor-row";
+				row.dataset.fieldName = field.fieldName;
+				validationRows.set(field.fieldName.toLowerCase(), row);
+				if (isRoutingField(field)) row.classList.add("editor-row-routing", "editor-row-wide");
 				const caption = document.createElement("span");
 				caption.className = "editor-caption";
 				caption.textContent = field.label;
@@ -3008,7 +3121,14 @@
 				}
 				body.appendChild(row);
 			}
+			if (typeRow !== null) for (const routingFieldName of routingFieldNames) {
+				const routingRow = validationRows.get(routingFieldName);
+				if (routingRow !== void 0) body.insertBefore(routingRow, typeRow);
+			}
 			form.appendChild(body);
+			let result = null;
+			let saveButton = null;
+			let isSubmitting = false;
 			const buttons = document.createElement("div");
 			buttons.className = "confirm-buttons";
 			const cancelButton = document.createElement("button");
@@ -3017,7 +3137,7 @@
 			cancelButton.textContent = options.readOnly ? "Close" : "Cancel";
 			buttons.appendChild(cancelButton);
 			if (!options.readOnly) {
-				const saveButton = document.createElement("button");
+				saveButton = document.createElement("button");
 				saveButton.type = "submit";
 				saveButton.className = "button";
 				saveButton.textContent = isNew ? "Create card" : "Save";
@@ -3026,44 +3146,108 @@
 			form.appendChild(buttons);
 			dialog.appendChild(form);
 			document.body.appendChild(dialog);
-			let result = null;
+			const clearValidationErrors = () => {
+				validationSummary.hidden = true;
+				validationSummary.textContent = "";
+				for (const row of validationRows.values()) {
+					row.classList.remove("invalid");
+					const error = row.querySelector(".editor-field-error");
+					if (error !== null) error.remove();
+				}
+			};
+			const showValidationErrors = (messages) => {
+				clearValidationErrors();
+				const unassignedMessages = [];
+				let firstInvalidRow = null;
+				for (const validationMessage of messages) {
+					const fieldName = validationMessage.fieldName;
+					const row = fieldName ? validationRows.get(fieldName.toLowerCase()) : void 0;
+					if (row === void 0) {
+						unassignedMessages.push(validationMessage.message);
+						continue;
+					}
+					row.classList.add("invalid");
+					if (firstInvalidRow === null) firstInvalidRow = row;
+					const errorElement = document.createElement("span");
+					errorElement.className = "editor-field-error";
+					errorElement.textContent = validationMessage.message;
+					row.appendChild(errorElement);
+				}
+				if (unassignedMessages.length > 0) {
+					validationSummary.textContent = unassignedMessages.join(" ");
+					validationSummary.hidden = false;
+				}
+				if (firstInvalidRow !== null) {
+					const fieldName = firstInvalidRow.dataset.fieldName;
+					if (fieldName === "Class" && typeSelect !== null) typeSelect.focus();
+					else {
+						const field = allFields.find((candidate) => candidate.fieldName.toLowerCase() === (fieldName || "").toLowerCase());
+						if (field !== void 0) {
+							const control = controls.get(field);
+							if (control !== void 0) control.focus();
+						}
+					}
+				}
+			};
 			cancelButton.addEventListener("click", () => dialog.close());
 			form.addEventListener("keydown", (event) => {
 				const target = event.target;
 				if (event.key === "Enter" && target.classList.contains("editor-tag-input")) event.preventDefault();
 			});
-			form.addEventListener("submit", (event) => {
-				if (options.readOnly) return;
-				if (isNew) {
-					const values = collectNewCardValues(controls, richTextEditor);
-					if (typeSelect !== null) values["Class"] = typeSelect.value;
-					if (!values["Title"]) {
-						event.preventDefault();
-						const titleControl = controls.get(editorFields[0]);
-						if (titleControl !== void 0) titleControl.focus();
+			form.addEventListener("submit", async (event) => {
+				event.preventDefault();
+				if (options.readOnly || isSubmitting) return;
+				isSubmitting = true;
+				if (saveButton !== null) saveButton.disabled = true;
+				try {
+					if (isNew) {
+						const values = collectNewCardValues(controls, richTextEditor);
+						if (typeSelect !== null) values["Class"] = typeSelect.value;
+						if (!values["Title"]) {
+							showValidationErrors([{
+								fieldName: "Title",
+								message: "Title is required."
+							}]);
+							return;
+						}
+						clearValidationErrors();
+						if (options.validateNewCard !== void 0) {
+							const errors = await options.validateNewCard(values);
+							if (errors.length > 0) {
+								showValidationErrors(errors);
+								return;
+							}
+						}
+						result = values;
+						dialog.close();
 						return;
 					}
-					result = values;
-					return;
+					const changes = {};
+					for (const [field, control] of controls) {
+						const newText = control.read();
+						if (newText === field.getValue(card)) continue;
+						if (field.definition !== void 0) {
+							if (!field.definition.isWritable) continue;
+							if (newText.length === 0) changes[field.fieldName] = null;
+							else changes[field.fieldName] = parseFieldValue(field.definition, newText);
+						} else if (field.kind === "tags") {
+							const newTags = parseTags(newText);
+							if (formatTags(newTags) !== field.getValue(card)) changes[field.fieldName] = newTags;
+						} else changes[field.fieldName] = newText;
+					}
+					if (richTextEditor !== null && richTextEditor.isChanged()) {
+						changes["BodyContent"] = richTextEditor.getContent();
+						if (richTextEditor.getMimeType() !== asText(card.bodyContentMimetype)) changes["BodyContentMimetype"] = richTextEditor.getMimeType();
+					}
+					if (Object.keys(changes).length > 0) result = changes;
+					dialog.close();
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					showValidationErrors([{ message }]);
+				} finally {
+					isSubmitting = false;
+					if (saveButton !== null) saveButton.disabled = false;
 				}
-				const changes = {};
-				for (const [field, control] of controls) {
-					const newText = control.read();
-					if (newText === field.getValue(card)) continue;
-					if (field.definition !== void 0) {
-						if (!field.definition.isWritable) continue;
-						if (newText.length === 0) changes[field.fieldName] = null;
-						else changes[field.fieldName] = parseFieldValue(field.definition, newText);
-					} else if (field.kind === "tags") {
-						const newTags = parseTags(newText);
-						if (formatTags(newTags) !== field.getValue(card)) changes[field.fieldName] = newTags;
-					} else changes[field.fieldName] = newText;
-				}
-				if (richTextEditor !== null && richTextEditor.isChanged()) {
-					changes["BodyContent"] = richTextEditor.getContent();
-					if (richTextEditor.getMimeType() !== asText(card.bodyContentMimetype)) changes["BodyContentMimetype"] = richTextEditor.getMimeType();
-				}
-				if (Object.keys(changes).length > 0) result = changes;
 			});
 			dialog.addEventListener("close", () => {
 				dialog.remove();
@@ -3320,6 +3504,7 @@
 			classLabelMappings: null,
 			gitHubRepositories: [],
 			gitHubExcludedRepositories: [],
+			gitHubRepositoryAreaMappings: [],
 			gitHubAutoIncludeRepositories: false,
 			gitHubRepositoryMapping: "Field",
 			gitHubAllowRepositoryMoves: false,
@@ -3340,6 +3525,7 @@
 	* The magic routing key which catches all otherwise unmatched cards (mapped to the wildcard row of the routing definition).
 	*/
 	var WildcardRoutingKey = "*";
+	var DefaultTrelloApiKey = "f618b23d8baca2498bc6a44035a32390";
 	/**
 	* Converts a routing definition into the per-source structure of the routing editor (key = lower case source board id).
 	* The wildcard row becomes a key mapping with the magic routing key '*'.
@@ -3450,12 +3636,14 @@
 		}
 		const excluded = /* @__PURE__ */ new Map();
 		for (const name of configuration.gitHubExcludedRepositories || []) excluded.set(name.toLowerCase(), name);
+		const areaMappings = /* @__PURE__ */ new Map();
+		for (const mapping of configuration.gitHubRepositoryAreaMappings || []) areaMappings.set(mapping.repository.toLowerCase(), mapping);
 		let loaded = null;
 		const autoInclude = createCheckbox(configuration.gitHubAutoIncludeRepositories === true, "include new repositories automatically (of the owners of the ticked repositories; no forks, not archived)");
 		const mappingSelect = createElement$1("select", "editor-input");
 		for (const [value, text] of [
 			["Field", "Field 'Repo' (column / group / filter dimension)"],
-			["Area", "Area root (/<repo (owner)>/<area>)"],
+			["Area", "Area root (default: owner/repo; editable per repository)"],
 			["Tag", "Emulated tag 'repo:<repo (owner)>' (never written to GitHub)"]
 		]) {
 			const option = document.createElement("option");
@@ -3514,6 +3702,23 @@
 				if (loaded !== null && !loaded.some((candidate) => candidate.fullName.toLowerCase() === key)) badges.push("not visible to the token");
 				if (badges.length > 0) nameCell.appendChild(createElement$1("span", "config-promoted-detail", badges.join(", ")));
 				line.appendChild(nameCell);
+				const areaCell = createElement$1("td", "config-repository-area");
+				if (mappingSelect.value === "Area" && isSelected) {
+					const areaInput = createTextInput(areaMappings.get(key)?.areaRoot || "");
+					areaInput.placeholder = "default: " + info.fullName;
+					areaInput.title = "Area-root override; leave empty to use " + info.fullName;
+					areaInput.addEventListener("change", () => {
+						const areaRoot = areaInput.value.trim();
+						if (areaRoot.length === 0) areaMappings.delete(key);
+						else areaMappings.set(key, {
+							repository: info.fullName,
+							areaRoot
+						});
+						onChanged();
+					});
+					areaCell.appendChild(areaInput);
+				}
+				line.appendChild(areaCell);
 				checkbox.addEventListener("change", () => {
 					if (checkbox.checked) {
 						selected.set(key, info.fullName);
@@ -3564,7 +3769,10 @@
 			render();
 			onChanged();
 		});
-		mappingSelect.addEventListener("change", onChanged);
+		mappingSelect.addEventListener("change", () => {
+			render();
+			onChanged();
+		});
 		render();
 		return {
 			rows: [
@@ -3580,6 +3788,7 @@
 			getExcluded: () => Array.from(excluded.values()),
 			isAutoInclude: () => autoInclude.input.checked,
 			getMapping: () => mappingSelect.value,
+			getAreaMappings: () => Array.from(areaMappings.values()).filter((mapping) => selected.has(mapping.repository.toLowerCase())),
 			isMovesAllowed: () => moves.input.checked,
 			isMultiRepository: () => autoInclude.input.checked || selected.size > 1
 		};
@@ -3754,6 +3963,7 @@
 			let changedBoardId = null;
 			let changed = false;
 			let allConfigurations = [];
+			let selectedBoardId = null;
 			const dialog = createElement$1("dialog", "editor-dialog config-dialog");
 			const form = createElement$1("form", "editor-form");
 			form.method = "dialog";
@@ -3855,6 +4065,7 @@
 				const directoryInput = createTextInput(configuration.directoryPath);
 				directoryInput.placeholder = "e.g. C:\\Boards\\MyBoard or %LOCALAPPDATA%\\UWIboard\\MyBoard";
 				const apiKeyInput = createSecretInput(configuration.hasApiKey, "API key of your Trello Power-Up");
+				if (info.type === "Trello" && !configuration.hasApiKey && !configuration.apiKey) apiKeyInput.value = DefaultTrelloApiKey;
 				const closedDaysInput = createTextInput(String(configuration.gitHubClosedIssueDays ?? 90), "number");
 				closedDaysInput.min = "0";
 				closedDaysInput.max = "3650";
@@ -4980,6 +5191,7 @@
 					repositoryName: info.type === "GitHubIssues" && gitHubSelection.getRepositories().length > 0 ? gitHubSelection.getRepositories()[0].split("/")[1] : repositoryInput.value.trim(),
 					gitHubRepositories: info.type === "GitHubIssues" ? gitHubSelection.getRepositories() : [],
 					gitHubExcludedRepositories: info.type === "GitHubIssues" ? gitHubSelection.getExcluded() : [],
+					gitHubRepositoryAreaMappings: info.type === "GitHubIssues" ? gitHubSelection.getAreaMappings() : [],
 					gitHubAutoIncludeRepositories: info.type === "GitHubIssues" && gitHubSelection.isAutoInclude(),
 					gitHubRepositoryMapping: info.type === "GitHubIssues" ? gitHubSelection.getMapping() : "",
 					gitHubAllowRepositoryMoves: info.type === "GitHubIssues" && gitHubSelection.isMovesAllowed(),
@@ -5168,6 +5380,7 @@
 			editor.addEventListener("change", scheduleDirtyCheck);
 			editor.addEventListener("click", scheduleDirtyCheck);
 			const reloadList = async (selectBoardId) => {
+				selectedBoardId = selectBoardId;
 				const configurations = await getConnectorConfigurations();
 				allConfigurations = configurations;
 				list.replaceChildren();
@@ -5178,6 +5391,7 @@
 						list.querySelectorAll(".config-list-item").forEach((element) => element.classList.remove("active", "dirty"));
 						item.classList.add("active");
 						dirtyListItem = item;
+						selectedBoardId = configuration.boardId;
 						setStatus("", false);
 						renderEditor(configuration);
 					});
@@ -5192,13 +5406,42 @@
 						selected = configuration;
 						dirtyListItem = item;
 					}
-					list.appendChild(item);
+					const orderControls = createElement$1("span", "config-list-order");
+					const moveUpButton = createButton$1("↑", "config-list-order-button", async () => {
+						if (!confirmDiscard()) return;
+						try {
+							await moveConnectorConfiguration(configuration.boardId, -1);
+							await reloadList(selectedBoardId);
+						} catch (error) {
+							setStatus(error instanceof Error ? error.message : String(error), true);
+						}
+					});
+					moveUpButton.title = "Move board up";
+					moveUpButton.disabled = configurations.indexOf(configuration) === 0;
+					const moveDownButton = createButton$1("↓", "config-list-order-button", async () => {
+						if (!confirmDiscard()) return;
+						try {
+							await moveConnectorConfiguration(configuration.boardId, 1);
+							await reloadList(selectedBoardId);
+						} catch (error) {
+							setStatus(error instanceof Error ? error.message : String(error), true);
+						}
+					});
+					moveDownButton.title = "Move board down";
+					moveDownButton.disabled = configurations.indexOf(configuration) === configurations.length - 1;
+					orderControls.appendChild(moveUpButton);
+					orderControls.appendChild(moveDownButton);
+					const entry = createElement$1("div", "config-list-entry");
+					entry.appendChild(item);
+					entry.appendChild(orderControls);
+					list.appendChild(entry);
 				}
 				const addItem = createButton$1("+ Add board", "config-list-item config-list-add", () => {
 					if (addItem === dirtyListItem || !confirmDiscard()) return;
 					list.querySelectorAll(".config-list-item").forEach((element) => element.classList.remove("active", "dirty"));
 					addItem.classList.add("active");
 					dirtyListItem = addItem;
+					selectedBoardId = null;
 					setStatus("", false);
 					renderEditor(createNewConfiguration("GitHubIssues"));
 				});
@@ -5805,9 +6048,9 @@
 		/**
 		* Sets the fields offered by the '+' form (built-in fields plus the promoted fields of the board).
 		*/
-		setFields(fields) {
+		setFields(fields, rerenderOpenForm = true) {
 			this.fields = fields;
-			if (!this.addForm.hidden) this.renderAddForm();
+			if (rerenderOpenForm && !this.addForm.hidden) this.renderAddForm();
 		}
 		/**
 		* Replaces the bubbles (e.g. when the board changes). 'notify' = true raises the change callback.
@@ -6092,6 +6335,12 @@
 	function getRoutingFieldName(board) {
 		if (board !== void 0 && board.routingFieldName) return board.routingFieldName;
 		return BoardRoutingFieldName;
+	}
+	function getCreationRoutingFieldNames(board) {
+		if (board.storageFieldNames !== null && board.storageFieldNames !== void 0 && board.storageFieldNames.length > 0) return board.storageFieldNames;
+		if (board.routingFieldName && board.routingFieldName !== "Board.RoutingKey") return [board.routingFieldName];
+		if (board.sources !== null && board.sources !== void 0 && board.sources.length > 1) return ["ConcernArea"];
+		return [];
 	}
 	/**
 	* Fills a dimension selector with the dimensions in the order of the field layout of the board (built-in dimensions
@@ -6663,6 +6912,7 @@
 				this.cards = cards;
 				this.loadedBoardId = boardId;
 				this.boardLoadState = "none";
+				this.refreshFilterFields(false);
 				this.render();
 				let statusText = cards.length + " cards";
 				if (cards.length >= view.cardLimit) statusText += view.newestFirst ? " (limit reached - newest shown)" : " (limit reached - oldest shown)";
@@ -6729,6 +6979,14 @@
 			}
 			this.catalogBoardId = boardId;
 		}
+		/**
+		* Updates the filterable fields and their known values (catalog incl. configured areas plus the loaded cards).
+		*/
+		refreshFilterFields(rerenderOpenForm) {
+			const board = this.currentBoard;
+			const filterableFields = (board === void 0 ? [] : board.fields || []).filter((field) => field.fieldName !== currentRoutingFieldName);
+			this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)), rerenderOpenForm);
+		}
 		syncViewControls() {
 			const board = this.currentBoard;
 			this.readOnlyBadge.hidden = !(board && board.isReadOnly);
@@ -6736,8 +6994,7 @@
 			currentRoutingFieldName = getRoutingFieldName(board);
 			setFieldDefinitions(board === void 0 ? [] : board.fields);
 			setFieldLayout(board === void 0 ? [] : board.fieldLayout);
-			const filterableFields = (board === void 0 ? [] : board.fields || []).filter((field) => field.fieldName !== currentRoutingFieldName);
-			this.filterBar.setFields(getFilterableFields(filterableFields, (fieldName) => this.getKnownValues(fieldName)));
+			this.refreshFilterFields(true);
 			if (this.filteredBoardId !== this.currentBoardId) {
 				this.filteredBoardId = this.currentBoardId;
 				this.filterBar.setChips(this.filterStates.get(this.currentBoardId) || [], false);
@@ -6798,6 +7055,7 @@
 					onCardOpened: (card) => this.editCard(card),
 					onTagClicked: (tag) => this.filterBar.addTagFilter(tag),
 					onCreateCard: isReadOnly ? void 0 : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
+					getGroupValues: (dimension) => this.getKnownGroupValues(dimension),
 					cardFields: getCardFields(this.currentView),
 					cardStandardFields: getCardStandardFields(this.currentView),
 					onFieldChanged: isReadOnly ? void 0 : (card, field, value) => this.updateCardField(card, field, value),
@@ -6819,6 +7077,7 @@
 				onCardContextMenu: (card, event, startTitleEdit) => this.showCardMenu(card, event, startTitleEdit, isReadOnly),
 				getColumnMenuItems: isReadOnly ? void 0 : (node) => this.getRoutingColumnMenuItems(node),
 				onCreateCard: isReadOnly ? void 0 : (assignments, zoneCards, atTop) => this.createCard(assignments, zoneCards, atTop),
+				getGroupValues: (dimension) => this.getKnownGroupValues(dimension),
 				onAddColumn: this.isRoutingColumnView(isReadOnly) ? () => this.addRoutingColumn() : void 0,
 				cardFields: getCardFields(this.currentView),
 				cardStandardFields: getCardStandardFields(this.currentView),
@@ -6869,6 +7128,25 @@
 				for (const assignment of assignments) if (assignment.dimension === "workItemType") preselectedClass = assignment.value;
 				else applyAssignment(pending, assignment, board, fieldChanges);
 				const workItemClasses = this.getKnownValues("Class");
+				const routingFieldNames = getCreationRoutingFieldNames(board);
+				const editorFields = getDetailFields();
+				for (const routingFieldName of routingFieldNames.slice().reverse()) {
+					if (editorFields.some((field) => field.fieldName.toLowerCase() === routingFieldName.toLowerCase())) continue;
+					const routingField = (board.fields || []).find((field) => field.fieldName.toLowerCase() === routingFieldName.toLowerCase());
+					if (routingField !== void 0) editorFields.unshift(routingField);
+				}
+				const createCandidate = (values) => {
+					const candidate = {
+						concernArea: pending.concernArea,
+						progressState: pending.progressState,
+						assignedTo: pending.assignedTo,
+						tags: pending.tags,
+						manualReorderedPriority: this.getNewCardPriority(zoneCards, atTop)
+					};
+					for (const fieldName of Object.keys(fieldChanges)) candidate[fieldName] = fieldChanges[fieldName];
+					for (const fieldName of Object.keys(values)) candidate[toWireFieldName(fieldName)] = values[fieldName];
+					return candidate;
+				};
 				const values = await openCardEditor(pending, {
 					workItemClasses,
 					workItemClass: preselectedClass !== void 0 ? preselectedClass : this.getMostUsedClass(workItemClasses),
@@ -6877,26 +7155,21 @@
 					areas: this.getKnownValues("ConcernArea"),
 					assignees: this.getKnownValues("AssignedTo"),
 					tags: this.getKnownValues("Tags"),
-					fields: getDetailFields(),
-					isNew: true
+					fields: editorFields,
+					isNew: true,
+					routingFieldNames,
+					validateNewCard: async (candidateValues) => {
+						try {
+							return await validateCard(this.currentBoardId, createCandidate(candidateValues), true);
+						} catch (error) {
+							console.warn("Validating the new card failed" + (isTemporaryFailure(error) ? " (not reachable)" : ""), error);
+							if (isTemporaryFailure(error)) return [];
+							return [{ message: "The card could not be validated: " + (error instanceof Error ? error.message : String(error)) }];
+						}
+					}
 				});
 				if (values === null) return;
-				const newCard = {
-					concernArea: pending.concernArea,
-					progressState: pending.progressState,
-					assignedTo: pending.assignedTo,
-					tags: pending.tags,
-					manualReorderedPriority: this.getNewCardPriority(zoneCards, atTop)
-				};
-				for (const fieldName of Object.keys(fieldChanges)) newCard[fieldName] = fieldChanges[fieldName];
-				for (const fieldName of Object.keys(values)) newCard[toWireFieldName(fieldName)] = values[fieldName];
-				let errors = [];
-				try {
-					errors = await validateCard(this.currentBoardId, newCard, true);
-				} catch (error) {
-					console.warn("Validating the new card failed" + (isTemporaryFailure(error) ? " (not reachable)" : "") + ":", error);
-				}
-				if (errors.length > 0) throw new Error("The card cannot be created: " + errors.join(" "));
+				const newCard = createCandidate(values);
 				this.outbox.add(this.currentBoardId, newCard);
 				this.setStatus("Card created - synchronizing...");
 			} catch (error) {
@@ -7096,6 +7369,26 @@
 		/**
 		* Known values of a universal field: the catalog of the backend merged with the values of the loaded cards.
 		*/
+		getKnownGroupValues(dimension) {
+			if (dimension.startsWith("field:")) {
+				const definition = getFieldDefinition(dimension);
+				return definition !== void 0 && definition.allowedValues !== null ? definition.allowedValues.slice() : [];
+			}
+			switch (dimension) {
+				case "statusCategory": return Array.from(new Set(this.getKnownValues("ProgressState").map((state) => getRootState(state))));
+				case "status": return this.getKnownValues("ProgressState");
+				case "area": return this.getKnownValues("ConcernArea");
+				case "areaRoot": return Array.from(new Set(this.getKnownValues("ConcernArea").map((area) => getAreaRoot(area))));
+				case "assignedTo": {
+					const values = this.getKnownValues("AssignedTo");
+					if (values.indexOf("(unassigned)") < 0) values.unshift(UnassignedLabel);
+					return values;
+				}
+				case "workItemType": return this.getKnownValues("Class");
+				case "origin": return this.collectDistinct((card) => card.origin || "", []);
+				default: return [];
+			}
+		}
 		getKnownValues(fieldName) {
 			switch (fieldName) {
 				case "ConcernArea": return this.collectDistinct((card) => normalizeArea(card.concernArea), getKnownValues(fieldName));

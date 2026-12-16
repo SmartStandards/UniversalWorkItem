@@ -99,9 +99,9 @@ export class FilterBar {
   /**
    * Sets the fields offered by the '+' form (built-in fields plus the promoted fields of the board).
    */
-  public setFields(fields: FilterableField[]): void {
+  public setFields(fields: FilterableField[], rerenderOpenForm: boolean = true): void {
     this.fields = fields;
-    if (!this.addForm.hidden) {
+    if (rerenderOpenForm && !this.addForm.hidden) {
       this.renderAddForm();
     }
   }

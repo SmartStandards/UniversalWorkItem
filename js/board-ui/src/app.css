@@ -651,6 +651,26 @@ button {
 	transition: background 0.15s;
 }
 
+.board-grid .drop-only-group,
+.mobile-board .drop-only-group {
+	display: none;
+}
+
+.board-grid.dragging-card .group-section.drop-only-group,
+.board-grid.dragging-card .cell.drop-only-group,
+.mobile-board.dragging-card .group-section.drop-only-group {
+	display: block;
+}
+
+.board-grid.dragging-card .group-header.cross.drop-only-group {
+	display: flex;
+}
+
+.column-header.empty-value .header-title,
+.group-header.empty-value .group-title {
+	font-style: italic;
+}
+
 .group-body {
 	min-height: 8px;
 }
@@ -1108,6 +1128,43 @@ button {
 	grid-column: 1 / -1;
 }
 
+.editor-row-routing,
+.editor-row-type {
+	padding: 10px 12px;
+	border: 2px solid var(--text, #111827);
+	border-radius: 8px;
+}
+
+.editor-row-routing .editor-caption,
+.editor-row-type .editor-caption {
+	color: var(--text, #111827);
+	font-weight: 800;
+}
+
+.editor-row-routing .editor-caption::before {
+	content: "! ";
+	font-size: 15px;
+}
+
+.editor-validation-summary,
+.editor-field-error {
+	color: #b91c1c;
+	font-size: 12px;
+}
+
+.editor-validation-summary {
+	grid-column: 1 / -1;
+	padding: 8px 10px;
+	background: #fef2f2;
+	border: 1px solid #ef4444;
+	border-radius: 6px;
+}
+
+.editor-row.invalid .editor-input {
+	border: 2px solid #dc2626;
+	box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.12);
+}
+
 .editor-caption {
 	font-size: 11px;
 	font-weight: 600;
@@ -1196,6 +1253,50 @@ textarea.editor-input {
 	padding: 12px;
 	background: var(--bg);
 	border-right: 1px solid var(--border);
+}
+
+.config-list-entry {
+	display: flex;
+	align-items: stretch;
+	gap: 3px;
+}
+
+.config-list-entry > .config-list-item {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.config-list-order {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 2px;
+}
+
+.config-list-order-button {
+	width: 24px;
+	min-height: 22px;
+	padding: 0;
+	color: var(--muted);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.config-list-order-button:hover:not(:disabled) {
+	color: var(--accent);
+	background: var(--surface);
+	border-color: var(--border);
+}
+
+.config-list-order-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.config-repository-area .editor-input {
+	min-width: 180px;
 }
 
 .config-list-item {

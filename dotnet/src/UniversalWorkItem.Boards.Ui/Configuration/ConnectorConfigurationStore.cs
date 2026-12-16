@@ -81,6 +81,28 @@ namespace Collaboration.WorkTracking.Boards {
     /// <summary>
     /// Adds or replaces the configuration with the same board id.
     /// </summary>
+    public bool Move(string boardId, int direction) {
+
+      if (direction != -1 && direction != 1) {
+        throw new ArgumentOutOfRangeException(nameof(direction), "The direction must be -1 or 1.");
+      }
+
+      lock (_Sync) {
+        List<ConnectorConfiguration> all = this.LoadAll().ToList();
+        int index = all.FindIndex((candidate) => string.Equals(candidate.BoardId, boardId, StringComparison.OrdinalIgnoreCase));
+        int targetIndex = index + direction;
+        if (index < 0 || targetIndex < 0 || targetIndex >= all.Count) {
+          return false;
+        }
+
+        ConnectorConfiguration moved = all[index];
+        all[index] = all[targetIndex];
+        all[targetIndex] = moved;
+        this.WriteAll(all);
+        return true;
+      }
+    }
+
     public void Save(ConnectorConfiguration configuration) {
 
       if (configuration == null) {
@@ -89,11 +111,16 @@ namespace Collaboration.WorkTracking.Boards {
 
       lock (_Sync) {
 
-        List<ConnectorConfiguration> all = this.LoadAll().Where(
-          (candidate) => !string.Equals(candidate.BoardId, configuration.BoardId, StringComparison.OrdinalIgnoreCase)
-        ).ToList();
-
-        all.Add(configuration);
+        List<ConnectorConfiguration> all = this.LoadAll().ToList();
+        int index = all.FindIndex(
+          (candidate) => string.Equals(candidate.BoardId, configuration.BoardId, StringComparison.OrdinalIgnoreCase)
+        );
+        if (index >= 0) {
+          all[index] = configuration;
+        }
+        else {
+          all.Add(configuration);
+        }
 
         this.WriteAll(all);
       }
@@ -144,6 +171,9 @@ namespace Collaboration.WorkTracking.Boards {
         copy.TrelloListMapping = configuration.TrelloListMapping;
         copy.ClassLabelMappings = (configuration.ClassLabelMappings == null) ? null : GitHubClassLabelMapping.Normalize(configuration.ClassLabelMappings);
         copy.GitHubRepositories = configuration.GitHubRepositories;
+        copy.GitHubRepositoryAreaMappings = GitHubRepositoryAreaMapping.Normalize(
+          configuration.GitHubRepositoryAreaMappings, configuration.GitHubRepositories
+        );
         copy.GitHubExcludedRepositories = configuration.GitHubExcludedRepositories;
         copy.GitHubAutoIncludeRepositories = configuration.GitHubAutoIncludeRepositories;
         copy.GitHubRepositoryMapping = configuration.GitHubRepositoryMapping;
@@ -182,7 +212,7 @@ namespace Collaboration.WorkTracking.Boards {
         Directory.CreateDirectory(directory);
       }
 
-      string json = JsonConvert.SerializeObject(protectedCopies.OrderBy((configuration) => configuration.BoardId).ToArray(), Formatting.Indented);
+      string json = JsonConvert.SerializeObject(protectedCopies.ToArray(), Formatting.Indented);
 
       File.WriteAllText(_FilePath, json);
     }

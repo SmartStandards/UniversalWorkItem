@@ -86,6 +86,24 @@ namespace Collaboration.WorkTracking.Boards {
 
       }
 
+      // areas known by the configuration (routing to areas, explicit or automatic) are known even without cards
+      string[] configuredAreas = BoardKnownAreas.Collect(board.Repository);
+
+      if (configuredAreas.Length > 0) {
+
+        if (providerCatalog == null) {
+          providerCatalog = new BoardCatalog();
+        }
+
+        List<BoardCatalogEntry> areas = new List<BoardCatalogEntry>(providerCatalog.Areas ?? new BoardCatalogEntry[0]);
+
+        foreach (string configuredArea in configuredAreas) {
+          areas.Add(new BoardCatalogEntry(configuredArea, string.Empty, string.Empty));
+        }
+
+        providerCatalog.Areas = areas.ToArray();
+      }
+
       WorkItem[] items = board.Repository.GetEntities(ExpressionTree.Empty(), new string[0], _MaxSampledCards, 0);
       string[] identityFieldNames = new string[0];
 
