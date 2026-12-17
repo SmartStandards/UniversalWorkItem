@@ -14,6 +14,9 @@
     <Compile Include="$(MSBuildThisFileDirectory)IWorkItemRepository.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)WorkItem.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)WorkItemValidationResult.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)WorkItemComment.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)WorkItemDiscussion.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)WorkItemDiscussionCapabilities.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)[Helpers]\SmartValueConverter.cs" />
   </ItemGroup>
   <ItemGroup>

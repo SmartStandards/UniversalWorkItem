@@ -1050,6 +1050,131 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			};
 		}
 
+		#region " Discussion "
+
+		private const int _CommentsPageSize = 100;
+		private const int _MaxCommentLength = 65536;
+
+		/// <summary>
+		/// Issue comments are markdown (GitHub renders simple inline HTML as well).
+		/// </summary>
+		public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+			return WorkItemDiscussion.CreateCapabilities(
+				true, WorkItemDiscussion.MimetypeMarkdown,
+				new string[] { WorkItemDiscussion.MimetypeMarkdown, WorkItemDiscussion.MimetypeHtml }, _MaxCommentLength
+			);
+
+		}
+
+		public WorkItemComment[] GetComments(WorkItemIdentity key) {
+
+			int number = this.EnsureIssueForDiscussion(key);
+			List<WorkItemComment> comments = new List<WorkItemComment>();
+
+			// GitHub returns the comments ascending - all pages are loaded, the newest are kept by the safety cap
+			for (int page = 1; page <= 100; page++) {
+
+				JArray pageItems = _Client.GetIssueCommentPage(number, page, _CommentsPageSize);
+
+				comments.AddRange(ParseGitHubComments(pageItems));
+
+				if (pageItems.Count < _CommentsPageSize) {
+					break;
+				}
+
+			}
+
+			return WorkItemDiscussion.SortAndLimit(comments);
+		}
+
+		/// <summary>
+		/// Appends a comment (markdown; plain text and simple HTML are rendered by GitHub as well).
+		/// </summary>
+		public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+			WorkItemDiscussion.ValidateNewComment(text, textMimetype, this.GetDiscussionCapabilities());
+
+			int number = this.EnsureIssueForDiscussion(key);
+			WorkItemComment comment = ParseGitHubComment(_Client.CreateIssueComment(number, text));
+
+			if (comment == null) {
+				throw new InvalidOperationException("GitHub did not return the created comment - reload the discussion before adding the comment again.");
+			}
+
+			return comment;
+		}
+
+		private int EnsureIssueForDiscussion(WorkItemIdentity key) {
+
+			if (key == null) {
+				throw new ArgumentNullException(nameof(key));
+			}
+
+			if (!this.IsOwnKey(key)) {
+				throw new InvalidOperationException("The card '" + key.OriginRelatedId + "' does not belong to '" + _Origin + "'.");
+			}
+
+			int number = ParseIssueNumber(key);
+
+			if (_Client.TryGetIssue(number) == null) {
+				throw new InvalidOperationException("The issue '" + key.OriginRelatedId + "' does not exist.");
+			}
+
+			return number;
+		}
+
+		/// <summary>
+		/// Maps a page of the issue comments API.
+		/// </summary>
+		internal static WorkItemComment[] ParseGitHubComments(JArray comments) {
+
+			if (comments == null) {
+				throw new InvalidOperationException("GitHub returned no comments.");
+			}
+
+			List<WorkItemComment> result = new List<WorkItemComment>();
+
+			foreach (JToken token in comments) {
+
+				WorkItemComment comment = ParseGitHubComment(token as JObject);
+
+				if (comment != null) {
+					result.Add(comment);
+				}
+
+			}
+
+			return result.ToArray();
+		}
+
+		/// <summary>
+		/// Maps a single issue comment (null if it has no id).
+		/// </summary>
+		internal static WorkItemComment ParseGitHubComment(JObject commentJson) {
+
+			if (commentJson == null || commentJson["id"] == null) {
+				return null;
+			}
+
+			WorkItemComment comment = new WorkItemComment();
+			comment.CommentId = commentJson["id"].ToString();
+			comment.Text = GetString(commentJson, "body");
+			comment.TextMimetype = WorkItemDiscussion.MimetypeMarkdown;
+			comment.CreatedBy = GetLogin(commentJson["user"]);
+			comment.CreatedTimestamp = GetTimestamp(commentJson, "created_at");
+
+			DateTime? modified = GetTimestamp(commentJson, "updated_at");
+
+			if (modified.HasValue && comment.CreatedTimestamp.HasValue && modified.Value > comment.CreatedTimestamp.Value) {
+				comment.ModifiedTimestamp = modified;
+			}
+
+			return comment;
+		}
+
+		#endregion
+
 		public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
 
 			// a limit below the number of cards keeps the most important ones (in progress, open, closed - newest first)

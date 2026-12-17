@@ -98,6 +98,11 @@ namespace Collaboration.WorkTracking.Connectors.FileBased {
 
         foreach (string filePath in Directory.GetFiles(_DirectoryPath, "*" + _FileExtension)) {
 
+          // sidecar files (e.g. '{id}.comments.json') are no cards
+          if (!IsSafeId(Path.GetFileNameWithoutExtension(filePath))) {
+            continue;
+          }
+
           WorkItem item = this.TryReadFile(filePath);
 
           if (item != null) {
@@ -238,6 +243,143 @@ namespace Collaboration.WorkTracking.Connectors.FileBased {
     public WorkItemValidationResult Validate(WorkItem item, bool isNew) {
       return WorkItemValidation.ValidateBasics(this, item, isNew);
     }
+
+    #region " Discussion "
+
+    // The comments of a card are stored within the sidecar file '{OriginRelatedId}.comments.json' (DD7) - the card
+    // file is never touched by comment operations and vice versa (except the deletion of the card).
+
+    private const string _CommentsFileSuffix = ".comments";
+
+    private string GetCommentsFilePath(string originRelatedId) {
+      return Path.Combine(_DirectoryPath, originRelatedId + _CommentsFileSuffix + _FileExtension);
+    }
+
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+      return WorkItemDiscussion.CreateCapabilities(
+        true, WorkItemDiscussion.MimetypeMarkdown,
+        new string[] { WorkItemDiscussion.MimetypeMarkdown, WorkItemDiscussion.MimetypeHtml }, 0
+      );
+
+    }
+
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+
+      lock (_Sync) {
+
+        this.EnsureCardFileExists(key);
+
+        return WorkItemDiscussion.SortAndLimit(this.ReadCommentsFile(key.OriginRelatedId));
+      }
+
+    }
+
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+      string mimetype = WorkItemDiscussion.ValidateNewComment(text, textMimetype, this.GetDiscussionCapabilities());
+
+      lock (_Sync) {
+
+        this.EnsureCardFileExists(key);
+
+        // a corrupt sidecar throws here - it is never overwritten (no data loss)
+        List<WorkItemComment> comments = this.ReadCommentsFile(key.OriginRelatedId);
+
+        WorkItemComment comment = new WorkItemComment();
+        comment.CommentId = Guid.NewGuid().ToString("D");
+        comment.Text = text;
+        comment.TextMimetype = mimetype;
+        comment.CreatedBy = Environment.UserName;
+        comment.CreatedTimestamp = DateTime.UtcNow;
+
+        comments.Add(comment);
+
+        this.WriteCommentsFile(key.OriginRelatedId, comments);
+
+        return comment;
+      }
+
+    }
+
+    private void EnsureCardFileExists(WorkItemIdentity key) {
+
+      if (key == null) {
+        throw new ArgumentNullException(nameof(key));
+      }
+
+      if (!this.IsOwnKey(key) || !File.Exists(this.GetFilePath(key.OriginRelatedId))) {
+        throw new InvalidOperationException("The card '" + key.OriginRelatedId + "' does not exist.");
+      }
+
+    }
+
+    /// <summary>
+    /// Reads the comments of a card (empty if there is no sidecar file). Throws if the file is corrupt.
+    /// </summary>
+    private List<WorkItemComment> ReadCommentsFile(string originRelatedId) {
+
+      string filePath = this.GetCommentsFilePath(originRelatedId);
+
+      if (!File.Exists(filePath)) {
+        return new List<WorkItemComment>();
+      }
+
+      string json = File.ReadAllText(filePath, Encoding.UTF8);
+      CommentsFileContent content;
+
+      try {
+        content = JsonConvert.DeserializeObject<CommentsFileContent>(json);
+      }
+      catch (JsonException ex) {
+        throw new InvalidOperationException("The comments file '" + Path.GetFileName(filePath) + "' is corrupt: " + ex.Message, ex);
+      }
+
+      if (content == null || content.Comments == null) {
+        throw new InvalidOperationException("The comments file '" + Path.GetFileName(filePath) + "' is corrupt (no 'Comments').");
+      }
+
+      return content.Comments.Where((comment) => comment != null).ToList();
+    }
+
+    private void WriteCommentsFile(string originRelatedId, List<WorkItemComment> comments) {
+
+      string filePath = this.GetCommentsFilePath(originRelatedId);
+      string tempFilePath = filePath + ".tmp";
+
+      CommentsFileContent content = new CommentsFileContent();
+      content.Comments = comments.ToArray();
+
+      File.WriteAllText(tempFilePath, JsonConvert.SerializeObject(content, Formatting.Indented), Encoding.UTF8);
+
+      if (File.Exists(filePath)) {
+        File.Replace(tempFilePath, filePath, null);
+      }
+      else {
+        File.Move(tempFilePath, filePath);
+      }
+
+    }
+
+    /// <summary>
+    /// The content of a comments sidecar file.
+    /// </summary>
+    private sealed class CommentsFileContent {
+
+      private WorkItemComment[] _Comments = new WorkItemComment[0];
+
+      public WorkItemComment[] Comments {
+        get {
+          return _Comments;
+        }
+        set {
+          _Comments = value;
+        }
+      }
+
+    }
+
+    #endregion
 
     public RepositoryCapabilities GetCapabilities() {
       return new RepositoryCapabilities {
@@ -523,6 +665,14 @@ namespace Collaboration.WorkTracking.Connectors.FileBased {
           }
 
           File.Delete(this.GetFilePath(key.OriginRelatedId));
+
+          // the discussion belongs to the card (DD7)
+          string commentsFilePath = this.GetCommentsFilePath(key.OriginRelatedId);
+
+          if (File.Exists(commentsFilePath)) {
+            File.Delete(commentsFilePath);
+          }
+
           deleted.Add(key);
         }
 

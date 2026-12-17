@@ -140,6 +140,44 @@ namespace Collaboration.WorkTracking.Boards {
       return this.CurrentRepository.Validate(providerEntity, isNew);
     }
 
+    #region " Discussion "
+
+    /// <summary>
+    /// Returns the discussion capabilities of the board ('CanAddComments' is false on read-only boards).
+    /// </summary>
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+      BoardRegistration board = this.CurrentBoard;
+      WorkItemDiscussionCapabilities capabilities = board.Repository.GetDiscussionCapabilities();
+
+      if (capabilities == null) {
+        return WorkItemDiscussion.CreateUnsupportedCapabilities();
+      }
+
+      if (board.IsReadOnly) {
+        capabilities.CanAddComments = false;
+      }
+
+      return capabilities;
+    }
+
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+      return this.CurrentRepository.GetComments(key);
+    }
+
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+      BoardRegistration board = this.CurrentBoard;
+
+      if (board.IsReadOnly) {
+        throw new InvalidOperationException($"The board '{board.BoardId}' is read-only - comments cannot be added.");
+      }
+
+      return board.Repository.AddComment(key, text, textMimetype);
+    }
+
+    #endregion
+
     public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
       return this.EnrichEntities(this.CurrentRepository.GetEntities(NormalizeFilter(EnsureNoRoutingFieldFilter(filter)), sortedBy, limit, skip));
     }

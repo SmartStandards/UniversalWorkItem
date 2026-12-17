@@ -739,6 +739,13 @@ namespace Collaboration.WorkTracking.Boards {
           result.AddError(_Definition.FieldName, "The card has comments, attachments or links which would be lost by moving it to '" + targetSource.SourceBoardId + "'.");
         }
 
+        // DS-4: the discussion would be lost as well (fail-safe: an unreadable discussion also blocks the move)
+        string discussionError = GetDiscussionMoveBlocker(plan.OriginSource, plan.OriginalItem, targetSource);
+
+        if (discussionError != null) {
+          result.AddError(_Definition.FieldName, discussionError);
+        }
+
         // the bindings of the previous rows are meaningless within the target connection
         foreach (RoutingRow previousRow in GetCurrentRows(current)) {
           RoutingBindingFilter.RemoveValues(providerItem, RoutingBindingFilter.Parse(previousRow.BindingFilter).Conditions);
@@ -1160,6 +1167,81 @@ namespace Collaboration.WorkTracking.Boards {
     #endregion
 
     #region " Meta "
+
+    /// <summary>
+    /// DS-4 (epic-work-item-discussion): returns an error message if moving the card away from its origin source
+    /// would lose its discussion - also if the discussion cannot be read (fail-safe); null if the move is safe.
+    /// </summary>
+    private static string GetDiscussionMoveBlocker(RoutingSource originSource, WorkItem originalItem, RoutingSource targetSource) {
+
+      WorkItemDiscussionCapabilities capabilities;
+
+      try {
+        capabilities = originSource.Repository.GetDiscussionCapabilities();
+      }
+      catch (Exception ex) {
+        return "The comments of the card could not be checked (" + ex.Message + ") - the card is not moved to '" + targetSource.SourceBoardId + "'.";
+      }
+
+      if (capabilities == null || !capabilities.CanReadComments) {
+        return "The comments of the card cannot be checked for '" + originSource.SourceBoardId + "' - the card is not moved to '" + targetSource.SourceBoardId + "'.";
+      }
+
+      WorkItemComment[] comments;
+
+      try {
+        comments = originSource.Repository.GetComments(WorkItemIdentity.FromModel(originalItem));
+      }
+      catch (Exception ex) {
+        return "The comments of the card could not be checked (" + ex.Message + ") - the card is not moved to '" + targetSource.SourceBoardId + "'.";
+      }
+
+      if (comments == null) {
+        return "The comments of the card could not be checked - the card is not moved to '" + targetSource.SourceBoardId + "'.";
+      }
+
+      if (comments.Length > 0) {
+        return "The card has comments which would be lost by moving it to '" + targetSource.SourceBoardId + "'.";
+      }
+
+      return null;
+    }
+
+    /// <summary>
+    /// Returns the discussion capabilities of all sources combined (see <see cref="WorkItemDiscussion.Combine"/>).
+    /// </summary>
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+      return WorkItemDiscussion.Combine(_Sources.Select((source) => source.Repository.GetDiscussionCapabilities()));
+
+    }
+
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+
+      return this.ResolveSourceForDiscussion(key).Repository.GetComments(key);
+
+    }
+
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+      return this.ResolveSourceForDiscussion(key).Repository.AddComment(key, text, textMimetype);
+
+    }
+
+    private RoutingSource ResolveSourceForDiscussion(WorkItemIdentity key) {
+
+      if (key == null) {
+        throw new ArgumentNullException(nameof(key));
+      }
+
+      RoutingSource source = this.TryResolveSourceByKey(key);
+
+      if (source == null) {
+        throw new InvalidOperationException("The card '" + key.OriginRelatedId + "' does not exist in any source.");
+      }
+
+      return source;
+    }
 
     /// <summary>
     /// Returns the capabilities shared by ALL sources (AND), except 'RequiresExternalKeys' (OR).

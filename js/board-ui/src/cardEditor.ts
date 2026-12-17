@@ -1,11 +1,22 @@
-import { BoardFieldDefinition, WorkItem } from "./model";
+import { BoardFieldDefinition, WorkItem, WorkItemComment, WorkItemDiscussionCapabilities } from "./model";
 import { EmptyFieldLabel, formatFieldValue, parseFieldValue, readCardField } from "./viewState";
 import { createCardIdentity, createTagElement } from "./boardRenderer";
 import { getCardColor, getKnownPersons } from "./catalog";
-import { RichTextEditor, createRichTextEditor } from "./richTextEditor";
+import { MimeTypes, RichTextEditor, createRichTextEditor, hasVisibleContent, renderRichText, replaceBrokenImagesWithLinks } from "./richTextEditor";
 
 // Rendering only - no transport code here (the caller persists the returned changes).
 
+/**
+ * Access to the discussion of an existing card (provided by the caller - see doc/epics/epic-work-item-discussion.md).
+ */
+export interface CardDiscussionAccess {
+	getCapabilities(): Promise<WorkItemDiscussionCapabilities>;
+	getComments(): Promise<WorkItemComment[]>;
+	/** Never retried automatically (DS-5). */
+	addComment(text: string, textMimetype: string): Promise<unknown>;
+	/** false = comments are only displayed (e.g. read-only board). */
+	canAdd: boolean;
+}
 export interface CardEditorOptions {
 	/** true = the card is only displayed (no save button). */
 	readOnly: boolean;
@@ -32,6 +43,8 @@ export interface CardEditorOptions {
 	routingFieldNames?: string[];
 	/** New cards: validates the complete candidate and returns field-specific errors without closing the editor. */
 	validateNewCard?: (values: Record<string, unknown>) => Promise<CardEditorValidationMessage[]>;
+	/** Existing (persisted) cards only: the discussion (comments) of the card. */
+	discussion?: CardDiscussionAccess;
 }
 
 export interface CardEditorValidationMessage {
@@ -363,6 +376,211 @@ function collectNewCardValues(controls: Map<EditorField, FieldControl>, richText
 }
 
 /**
+ * The discussion section of the card editor (only reads and appends comments - never edits or deletes).
+ * Returns a function which tells whether an unsent draft exists.
+ */
+function createDiscussionSection(discussion: CardDiscussionAccess, container: HTMLElement): () => boolean {
+  const section = document.createElement("details");
+  section.className = "editor-discussion editor-row-wide";
+  section.open = true;
+  const summary = document.createElement("summary");
+  summary.className = "editor-section-title";
+  summary.textContent = "Discussion";
+  section.appendChild(summary);
+
+  const list = document.createElement("div");
+  list.className = "discussion-list";
+
+  // newest comments on top - the input is placed above them
+  const composer = document.createElement("div");
+  composer.className = "discussion-composer";
+  composer.hidden = true;
+  section.appendChild(composer);
+  section.appendChild(list);
+  container.appendChild(section);
+
+  let capabilities: WorkItemDiscussionCapabilities | null = null;
+  let commentEditor: RichTextEditor | null = null;
+  let commentMimeType: string = MimeTypes.plain;
+  let isSending = false;
+  const addButton = document.createElement("button");
+  const message = document.createElement("div");
+  message.className = "discussion-message";
+  message.hidden = true;
+
+  const showMessage = (text: string, isError: boolean): void => {
+    message.textContent = text;
+    message.classList.toggle("discussion-error", isError);
+    message.hidden = text.length === 0;
+  };
+
+  const readDraft = (): string => (commentEditor === null ? "" : commentEditor.getContent());
+  const readDraftMimeType = (): string => (commentEditor === null ? commentMimeType : commentEditor.getMimeType());
+  const hasDraft = (): boolean => {
+    const draft = readDraft();
+    return draft.length > 0 && hasVisibleContent(draft, readDraftMimeType());
+  };
+
+  const createCommentEditor = (): void => {
+    if (commentEditor !== null) {
+      commentEditor.element.remove();
+    }
+    commentEditor = createRichTextEditor("", commentMimeType, false);
+    commentEditor.element.classList.add("discussion-editor");
+    composer.insertBefore(commentEditor.element, composer.firstChild);
+  };
+
+  const renderComments = (comments: WorkItemComment[]): void => {
+    list.replaceChildren();
+    if (comments.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "discussion-empty";
+      empty.textContent = "No comments yet.";
+      list.appendChild(empty);
+      return;
+    }
+    // the API delivers the oldest first - the UI shows the newest first
+    for (const comment of comments.slice().reverse()) {
+      const item = document.createElement("div");
+      item.className = "discussion-comment";
+      const header = document.createElement("div");
+      header.className = "discussion-comment-header";
+      const author = document.createElement("span");
+      author.className = "discussion-author";
+      author.textContent = comment.createdBy || "(unknown)";
+      header.appendChild(author);
+      const timestamp = document.createElement("span");
+      timestamp.className = "discussion-timestamp";
+      timestamp.textContent = formatTimestamp(comment.createdTimestamp);
+      if (comment.modifiedTimestamp) {
+        timestamp.textContent += " (edited " + formatTimestamp(comment.modifiedTimestamp) + ")";
+      }
+      header.appendChild(timestamp);
+      item.appendChild(header);
+      const text = document.createElement("div");
+      text.className = "discussion-text rte-content-static";
+      text.innerHTML = renderRichText(comment.text, comment.textMimetype);
+      replaceBrokenImagesWithLinks(text);
+      item.appendChild(text);
+      list.appendChild(item);
+    }
+    list.scrollTop = 0;
+  };
+
+  // errors are shown with a retry - never as an empty list (DS-3)
+  const load = async (): Promise<boolean> => {
+    list.replaceChildren();
+    const loading = document.createElement("div");
+    loading.className = "discussion-empty";
+    loading.textContent = "Loading comments...";
+    list.appendChild(loading);
+    try {
+      if (capabilities === null) {
+        capabilities = await discussion.getCapabilities();
+      }
+      if (!capabilities.canReadComments) {
+        loading.textContent = "The source of this board does not support comments.";
+        return true;
+      }
+      renderComments(await discussion.getComments());
+      if (discussion.canAdd && capabilities.canAddComments && commentEditor === null) {
+        commentMimeType = capabilities.preferredTextMimetype || MimeTypes.plain;
+        createCommentEditor();
+        composer.hidden = false;
+      }
+      return true;
+    } catch (error) {
+      list.replaceChildren();
+      const failure = document.createElement("div");
+      failure.className = "discussion-message discussion-error";
+      failure.textContent = "The comments could not be loaded: " + (error instanceof Error ? error.message : String(error)) + " ";
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "button button-secondary";
+      retry.textContent = "Retry";
+      retry.addEventListener("click", () => void load());
+      failure.appendChild(retry);
+      list.appendChild(failure);
+      return false;
+    }
+  };
+
+  const send = async (): Promise<void> => {
+    if (isSending || commentEditor === null || capabilities === null) {
+      return;
+    }
+    const text = readDraft();
+    const textMimeType = readDraftMimeType();
+    if (!hasVisibleContent(text, textMimeType)) {
+      showMessage("The comment is empty.", true);
+      return;
+    }
+    const accepted = (capabilities.acceptedTextMimetypes || [MimeTypes.plain]).map((mimeType) => mimeType.toLowerCase());
+    if (accepted.indexOf(textMimeType.toLowerCase()) < 0) {
+      showMessage("The source does not accept comments of the type '" + textMimeType + "' (accepted: " + accepted.join(", ") + ").", true);
+      return;
+    }
+    if (capabilities.maxCommentLength > 0 && text.length > capabilities.maxCommentLength) {
+      showMessage("The comment is too long (" + text.length + " of max. " + capabilities.maxCommentLength + " characters).", true);
+      return;
+    }
+    isSending = true;
+    addButton.disabled = true;
+    showMessage("Sending...", false);
+    try {
+      await discussion.addComment(text, textMimeType);
+      createCommentEditor();
+      showMessage("", false);
+      await load();
+    } catch (error) {
+      // the draft is kept; the list is reloaded first, so a comment created despite the error becomes visible (DS-5)
+      await load();
+      showMessage(
+        "The comment could not be added: " + (error instanceof Error ? error.message : String(error)) +
+        " - your draft was kept. Please check the list below before sending it again.",
+        true
+      );
+    } finally {
+      isSending = false;
+      addButton.disabled = false;
+    }
+  };
+
+  const actions = document.createElement("div");
+  actions.className = "discussion-actions";
+  actions.appendChild(message);
+  addButton.type = "button";
+  addButton.className = "button";
+  addButton.textContent = "Add comment";
+  addButton.addEventListener("click", () => void send());
+  actions.appendChild(addButton);
+  composer.appendChild(actions);
+
+  let hasLoadStarted = false;
+  const loadOnce = (): void => {
+    if (section.open && !hasLoadStarted) {
+      hasLoadStarted = true;
+      void load();
+    }
+  };
+  section.addEventListener("toggle", loadOnce);
+  loadOnce();
+
+  return hasDraft;
+}
+
+function formatTimestamp(value: string | null | undefined): string {
+  if (!value) {
+    return "";
+  }
+  const date = new Date(value);
+  if (isNaN(date.getTime())) {
+    return value;
+  }
+  return date.toLocaleString();
+}
+
+/**
  * Opens a modal editor for the given card.
  * Resolves the CHANGED fields (PascalCase field names, ready for 'TryUpdateEntityFields')
  * or null if the editor was cancelled / nothing was changed.
@@ -487,7 +705,19 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 				}
 			}
 		}
+		let hasCommentDraft: () => boolean = () => false;
+		if (!isNew && options.discussion !== undefined) {
+			hasCommentDraft = createDiscussionSection(options.discussion, body);
+		}
 		form.appendChild(body);
+
+		// an unsent comment is never discarded silently (DS-9)
+		const confirmDiscardCommentDraft = (): boolean => {
+			if (!hasCommentDraft()) {
+				return true;
+			}
+			return window.confirm("The comment you started has not been added yet. Close anyway and discard the comment draft?");
+		};
 
 		let result: Record<string, unknown> | null = null;
 		let saveButton: HTMLButtonElement | null = null;
@@ -566,7 +796,17 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 			}
 		};
 
-		cancelButton.addEventListener("click", () => dialog.close());
+		cancelButton.addEventListener("click", () => {
+			if (confirmDiscardCommentDraft()) {
+				dialog.close();
+			}
+		});
+		// Escape
+		dialog.addEventListener("cancel", (event) => {
+			if (!confirmDiscardCommentDraft()) {
+				event.preventDefault();
+			}
+		});
 
 		// Enter within single line inputs (e.g. the tag input) must not submit the form
 		form.addEventListener("keydown", (event) => {
@@ -637,6 +877,9 @@ export function openCardEditor(card: WorkItem, options: CardEditorOptions): Prom
 				if (richTextEditor.getMimeType() !== asText(card.bodyContentMimetype)) {
 					changes["BodyContentMimetype"] = richTextEditor.getMimeType();
 				}
+			}
+			if (!confirmDiscardCommentDraft()) {
+				return;
 			}
 			if (Object.keys(changes).length > 0) {
 				result = changes;

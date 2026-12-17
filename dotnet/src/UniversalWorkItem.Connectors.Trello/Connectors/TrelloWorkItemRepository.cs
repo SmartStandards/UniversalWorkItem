@@ -850,6 +850,139 @@ namespace Collaboration.WorkTracking.Connectors.Trello {
       };
     }
 
+    #region " Discussion "
+
+    private const int _MaxCommentLength = 16384;
+
+    /// <summary>
+    /// Trello comments are markdown ('commentCard' actions of the card).
+    /// </summary>
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+      return WorkItemDiscussion.CreateCapabilities(
+        true, WorkItemDiscussion.MimetypeMarkdown, new string[] { WorkItemDiscussion.MimetypeMarkdown }, _MaxCommentLength
+      );
+
+    }
+
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+
+      this.EnsureCardForDiscussion(key);
+
+      // Trello returns the newest comments first (at most 1000 = the safety cap)
+      JToken actions = _Client.Get(
+        "cards/" + key.OriginRelatedId + "/actions?filter=commentCard&limit=" + WorkItemDiscussion.MaxReturnedComments.ToString(CultureInfo.InvariantCulture)
+      );
+
+      return WorkItemDiscussion.SortAndLimit(ParseTrelloComments(actions));
+    }
+
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+      WorkItemDiscussion.ValidateNewComment(text, textMimetype, this.GetDiscussionCapabilities());
+
+      this.EnsureCardForDiscussion(key);
+
+      JObject body = new JObject();
+      body["text"] = text;
+
+      WorkItemComment comment = ParseTrelloComment(_Client.Post("cards/" + key.OriginRelatedId + "/actions/comments", body) as JObject);
+
+      if (comment == null) {
+        throw new InvalidOperationException("Trello did not return the created comment - reload the discussion before adding the comment again.");
+      }
+
+      return comment;
+    }
+
+    private void EnsureCardForDiscussion(WorkItemIdentity key) {
+
+      if (key == null) {
+        throw new ArgumentNullException(nameof(key));
+      }
+
+      if (this.TryLoadCard(key) == null) {
+        throw new InvalidOperationException("The card '" + key.OriginRelatedId + "' does not exist on this Trello board.");
+      }
+
+    }
+
+    /// <summary>
+    /// Maps the 'commentCard' actions of a card.
+    /// </summary>
+    internal static WorkItemComment[] ParseTrelloComments(JToken actions) {
+
+      JArray array = actions as JArray;
+
+      if (array == null) {
+        throw new InvalidOperationException("Trello returned an unexpected result for the comments of the card.");
+      }
+
+      List<WorkItemComment> result = new List<WorkItemComment>();
+
+      foreach (JToken token in array) {
+
+        JObject action = token as JObject;
+
+        if (action == null || !string.Equals(GetString(action, "type"), "commentCard", StringComparison.Ordinal)) {
+          continue;
+        }
+
+        WorkItemComment comment = ParseTrelloComment(action);
+
+        if (comment != null) {
+          result.Add(comment);
+        }
+
+      }
+
+      return result.ToArray();
+    }
+
+    /// <summary>
+    /// Maps a single 'commentCard' action (null if it has no id).
+    /// </summary>
+    internal static WorkItemComment ParseTrelloComment(JObject action) {
+
+      if (action == null || GetString(action, "id").Length == 0) {
+        return null;
+      }
+
+      JObject data = action["data"] as JObject;
+      JObject member = action["memberCreator"] as JObject;
+
+      WorkItemComment comment = new WorkItemComment();
+      comment.CommentId = GetString(action, "id");
+      comment.Text = GetString(data, "text");
+      comment.TextMimetype = WorkItemDiscussion.MimetypeMarkdown;
+      comment.CreatedTimestamp = GetTimestamp(action, "date");
+
+      if (member != null) {
+
+        string fullName = GetString(member, "fullName");
+        string userName = GetString(member, "username");
+
+        if (fullName.Length > 0 && userName.Length > 0) {
+          comment.CreatedBy = fullName + " <" + userName + ">";
+        }
+        else if (fullName.Length > 0) {
+          comment.CreatedBy = fullName;
+        }
+        else {
+          comment.CreatedBy = userName;
+        }
+
+      }
+
+      if (data != null) {
+        comment.ModifiedTimestamp = GetTimestamp(data, "dateLastEdited");
+      }
+
+      return comment;
+    }
+
+    #endregion
+
     public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
 
       return WorkItemQueryHelper.SortAndPage(this.GetAllItems().Where((item) => WorkItemQueryHelper.Matches(item, filter)), sortedBy, limit, skip);

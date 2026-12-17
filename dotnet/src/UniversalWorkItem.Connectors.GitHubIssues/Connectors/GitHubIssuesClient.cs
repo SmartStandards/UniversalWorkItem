@@ -163,6 +163,31 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
     }
 
     /// <summary>
+    /// Loads one page of the comments of an issue (ascending by creation date).
+    /// </summary>
+    public JArray GetIssueCommentPage(int number, int page, int perPage) {
+
+      string payload = this.Send(
+        HttpMethod.Get, _RepositoryPath + "/issues/" + number + "/comments?per_page=" + perPage + "&page=" + page, null, false
+      );
+
+      return JArray.Parse(payload);
+    }
+
+    /// <summary>
+    /// Adds a comment to an issue and returns it (exactly one request - never retried).
+    /// </summary>
+    public JObject CreateIssueComment(int number, string markdownBody) {
+
+      JObject body = new JObject();
+      body["body"] = markdownBody;
+
+      string payload = this.Send(HttpMethod.Post, _RepositoryPath + "/issues/" + number + "/comments", body, false);
+
+      return JObject.Parse(payload);
+    }
+
+    /// <summary>
     /// Removes one label from an issue (a label which is not assigned is ignored).
     /// </summary>
     public void RemoveLabel(int number, string label) {

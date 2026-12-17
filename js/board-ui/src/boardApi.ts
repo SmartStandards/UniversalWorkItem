@@ -1,5 +1,5 @@
 import { invokeUjmw } from "./ujmwClient";
-import { BoardCatalog, BoardDescriptor, BoardFieldDefinition, FuseExpressionTree, WorkItem } from "./model";
+import { BoardCatalog, BoardDescriptor, BoardFieldDefinition, FuseExpressionTree, WorkItem, WorkItemComment, WorkItemDiscussionCapabilities } from "./model";
 
 const managementServiceUrl = "boardApi/management/";
 const configurationServiceUrl = "boardApi/configuration/";
@@ -419,6 +419,42 @@ export async function validateCard(boardId: string, card: Partial<WorkItem>, isN
   return result.messages
     .filter((message) => message.severity === "Error")
     .map((message) => ({ fieldName: message.fieldName, message: message.message }));
+}
+
+/**
+ * IWorkItemRepository.GetDiscussionCapabilities() of the given board.
+ */
+export async function getDiscussionCapabilities(boardId: string): Promise<WorkItemDiscussionCapabilities> {
+  const capabilities = await invokeUjmw<WorkItemDiscussionCapabilities | null>(getWorkItemServiceUrl(boardId), "GetDiscussionCapabilities", {});
+  if (capabilities === null) {
+    return { canReadComments: false, canAddComments: false, preferredTextMimetype: "text/plain", acceptedTextMimetypes: ["text/plain"], maxCommentLength: 0 };
+  }
+  return capabilities;
+}
+
+/**
+ * IWorkItemRepository.GetComments(): the discussion of the card (oldest first). Errors are thrown - an empty
+ * array always means 'no comments'.
+ */
+export async function getComments(boardId: string, card: WorkItem): Promise<WorkItemComment[]> {
+  const comments = await invokeUjmw<WorkItemComment[] | null>(getWorkItemServiceUrl(boardId), "GetComments", {
+    key: { origin: card.origin, originRelatedId: card.originRelatedId }
+  });
+  if (comments === null) {
+    throw new Error("The discussion of '" + card.origin + " #" + card.originRelatedId + "' could not be loaded (no result).");
+  }
+  return comments;
+}
+
+/**
+ * IWorkItemRepository.AddComment(): appends a comment (never retried automatically - see the epic, DS-5).
+ */
+export async function addComment(boardId: string, card: WorkItem, text: string, textMimetype: string): Promise<WorkItemComment | null> {
+  return await invokeUjmw<WorkItemComment | null>(getWorkItemServiceUrl(boardId), "AddComment", {
+    key: { origin: card.origin, originRelatedId: card.originRelatedId },
+    text: text,
+    textMimetype: textMimetype
+  });
 }
 
 /**

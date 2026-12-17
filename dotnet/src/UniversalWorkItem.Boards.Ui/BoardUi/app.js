@@ -246,6 +246,45 @@
 		}));
 	}
 	/**
+	* IWorkItemRepository.GetDiscussionCapabilities() of the given board.
+	*/
+	async function getDiscussionCapabilities(boardId) {
+		const capabilities = await invokeUjmw(getWorkItemServiceUrl(boardId), "GetDiscussionCapabilities", {});
+		if (capabilities === null) return {
+			canReadComments: false,
+			canAddComments: false,
+			preferredTextMimetype: "text/plain",
+			acceptedTextMimetypes: ["text/plain"],
+			maxCommentLength: 0
+		};
+		return capabilities;
+	}
+	/**
+	* IWorkItemRepository.GetComments(): the discussion of the card (oldest first). Errors are thrown - an empty
+	* array always means 'no comments'.
+	*/
+	async function getComments(boardId, card) {
+		const comments = await invokeUjmw(getWorkItemServiceUrl(boardId), "GetComments", { key: {
+			origin: card.origin,
+			originRelatedId: card.originRelatedId
+		} });
+		if (comments === null) throw new Error("The discussion of '" + card.origin + " #" + card.originRelatedId + "' could not be loaded (no result).");
+		return comments;
+	}
+	/**
+	* IWorkItemRepository.AddComment(): appends a comment (never retried automatically - see the epic, DS-5).
+	*/
+	async function addComment(boardId, card, text, textMimetype) {
+		return await invokeUjmw(getWorkItemServiceUrl(boardId), "AddComment", {
+			key: {
+				origin: card.origin,
+				originRelatedId: card.originRelatedId
+			},
+			text,
+			textMimetype
+		});
+	}
+	/**
 	* IWorkItemRepository.TryUpdateEntityFields() of the given board.
 	* The key fields (Origin, OriginRelatedId) are added automatically; 'changedFields' uses the PascalCase field names.
 	* Returns the fields which were actually updated (null, if the card does not exist anymore).
@@ -2371,16 +2410,20 @@
 	var droppedHtmlTags = /* @__PURE__ */ new Set([
 		"script",
 		"style",
+		"link",
+		"meta",
+		"noscript",
+		"template"
+	]);
+	var linkedSourceTags = /* @__PURE__ */ new Set([
 		"iframe",
 		"object",
 		"embed",
-		"link",
-		"meta",
-		"form",
-		"input",
-		"button",
-		"textarea",
-		"select"
+		"video",
+		"audio",
+		"source",
+		"track",
+		"frame"
 	]);
 	var allowedHtmlAttributes = /* @__PURE__ */ new Set([
 		"href",
@@ -2389,7 +2432,9 @@
 		"title",
 		"colspan",
 		"rowspan",
-		"target"
+		"target",
+		"width",
+		"height"
 	]);
 	/**
 	* Detects the kind of the text: by the delivered MIME type, otherwise by a heuristic on the content.
@@ -2414,7 +2459,37 @@
 		const element = node;
 		const tagName = element.tagName.toLowerCase();
 		if (droppedHtmlTags.has(tagName)) return null;
+		if (tagName === "svg") {
+			const image = document.createElement("img");
+			image.setAttribute("src", "data:image/svg+xml;charset=utf-8," + encodeURIComponent(element.outerHTML));
+			image.setAttribute("alt", "svg");
+			return image;
+		}
+		if (tagName === "input") {
+			const value = element.getAttribute("value") || element.getAttribute("placeholder") || "";
+			if (value.length === 0) return null;
+			return document.createTextNode(" " + value + " ");
+		}
+		if (tagName === "source" && element.parentElement !== null && element.parentElement.tagName.toLowerCase() === "picture" && element.parentElement.querySelector("img") !== null) return null;
 		let target;
+		if (linkedSourceTags.has(tagName)) {
+			const fragment = document.createDocumentFragment();
+			const url = (element.getAttribute("src") || element.getAttribute("data") || element.getAttribute("srcset") || "").trim();
+			if (url.length > 0 && isSafeUrl(url)) {
+				const link = document.createElement("a");
+				link.setAttribute("href", url);
+				link.setAttribute("target", "_blank");
+				link.setAttribute("rel", "noopener noreferrer");
+				link.textContent = "[" + tagName + ": " + (element.getAttribute("title") || url) + "]";
+				fragment.appendChild(link);
+			}
+			target = fragment;
+			for (const child of Array.from(element.childNodes)) {
+				const sanitizedChild = sanitizeNode(child, document);
+				if (sanitizedChild !== null) target.appendChild(sanitizedChild);
+			}
+			return target;
+		}
 		if (allowedHtmlTags.has(tagName)) {
 			const copy = document.createElement(tagName);
 			for (const attribute of Array.from(element.attributes)) {
@@ -2451,16 +2526,26 @@
 		return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 	}
 	function renderInlineMarkdown(text) {
-		let html = escapeHtml(text);
-		html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+		const placeholders = [];
+		const hold = (html) => {
+			placeholders.push(html);
+			return "\0" + (placeholders.length - 1) + "\0";
+		};
+		let html = escapeHtml(text.replace(/\u0000/g, ""));
+		html = html.replace(/`([^`]+)`/g, (match, code) => hold("<code>" + code + "</code>"));
+		html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (match, alt, url, title) => {
+			if (!isSafeUrl(url)) return alt;
+			return hold("<img src=\"" + url + "\" alt=\"" + alt + "\"" + (title ? " title=\"" + title + "\"" : "") + ">");
+		});
+		html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
+			if (!isSafeUrl(url)) return label;
+			return "<a href=\"" + hold(url) + "\">" + label + "</a>";
+		});
 		html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
 		html = html.replace(/__([^_]+)__/g, "<strong>$1</strong>");
 		html = html.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
 		html = html.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-		html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
-			if (!isSafeUrl(url)) return label;
-			return "<a href=\"" + url + "\">" + label + "</a>";
-		});
+		html = html.replace(/\u0000(\d+)\u0000/g, (match, index) => placeholders[Number(index)]);
 		return html;
 	}
 	/**
@@ -2543,6 +2628,69 @@
 	function plainTextToHtml(text) {
 		return text.split(/\n{2,}/).map((block) => "<p>" + escapeHtml(block).replace(/\n/g, "<br>") + "</p>").join("");
 	}
+	/**
+	* Renders a text of the given MIME type as sanitized HTML (comments and read-only display; same policy as the editor).
+	*/
+	function renderRichText(text, mimeType) {
+		const content = text || "";
+		const kind = detectMimeKind(mimeType, content);
+		if (kind === "html") return sanitizeHtml(content);
+		if (kind === "markdown") return renderMarkdown(content);
+		return escapeHtml(content).replace(/\r?\n/g, "<br>");
+	}
+	/**
+	* Display only (never within an editable area - the content would be changed): images which cannot be loaded
+	* (e.g. attachments requiring authentication) are replaced by a link to their (untouched) source.
+	*/
+	function replaceBrokenImagesWithLinks(container) {
+		for (const image of Array.from(container.querySelectorAll("img"))) image.addEventListener("error", () => {
+			const source = image.getAttribute("src") || "";
+			const link = document.createElement("a");
+			link.href = source;
+			link.target = "_blank";
+			link.rel = "noopener noreferrer";
+			link.className = "rte-image-link";
+			link.textContent = "[image: " + (image.getAttribute("alt") || image.getAttribute("title") || "open") + "]";
+			link.title = source.indexOf("data:") === 0 ? "embedded image" : source;
+			image.replaceWith(link);
+		}, { once: true });
+	}
+	/**
+	* Returns true if the text contains visible content (HTML: text or images).
+	*/
+	function hasVisibleContent(text, mimeType) {
+		if (detectMimeKind(mimeType, text) !== "html") return text.trim().length > 0;
+		const parsed = new DOMParser().parseFromString("<body>" + text + "</body>", "text/html");
+		return (parsed.body.textContent || "").trim().length > 0 || parsed.body.querySelector("img") !== null;
+	}
+	function containsBinaryImage(transfer) {
+		if (transfer === null) return false;
+		if (transfer.getData("text/plain").length > 0) return false;
+		for (const item of Array.from(transfer.items || [])) if (item.kind === "file") return true;
+		return transfer.files !== void 0 && transfer.files.length > 0;
+	}
+	/**
+	* No image upload in v1: pasting / dropping files (e.g. screenshots) is blocked with a hint instead of silently
+	* creating huge 'data:' urls or silently dropping them.
+	*/
+	function blockBinaryPaste(element) {
+		const block = (event, transfer) => {
+			if (!containsBinaryImage(transfer)) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			let hint = element.querySelector(".rte-hint");
+			if (hint === null) {
+				hint = document.createElement("div");
+				hint.className = "rte-hint";
+				element.appendChild(hint);
+			}
+			hint.textContent = "Images / files cannot be pasted here (no upload support yet) - nothing was inserted. Insert a link to the image instead.";
+			const shownHint = hint;
+			window.setTimeout(() => shownHint.remove(), 8e3);
+		};
+		element.addEventListener("paste", (event) => block(event, event.clipboardData), true);
+		element.addEventListener("drop", (event) => block(event, event.dataTransfer), true);
+	}
 	function createToolbarButton(text, title, onClick) {
 		const button = document.createElement("button");
 		button.type = "button";
@@ -2584,6 +2732,7 @@
 		badge.textContent = originalMimeType;
 		badge.title = "Content type delivered by the connector";
 		let isDirty = false;
+		if (!readOnly) blockBinaryPaste(element);
 		if (kind === "html") {
 			const sanitizedOriginal = sanitizeHtml(originalContent);
 			const editable = document.createElement("div");
@@ -3020,6 +3169,177 @@
 		return values;
 	}
 	/**
+	* The discussion section of the card editor (only reads and appends comments - never edits or deletes).
+	* Returns a function which tells whether an unsent draft exists.
+	*/
+	function createDiscussionSection(discussion, container) {
+		const section = document.createElement("details");
+		section.className = "editor-discussion editor-row-wide";
+		section.open = true;
+		const summary = document.createElement("summary");
+		summary.className = "editor-section-title";
+		summary.textContent = "Discussion";
+		section.appendChild(summary);
+		const list = document.createElement("div");
+		list.className = "discussion-list";
+		const composer = document.createElement("div");
+		composer.className = "discussion-composer";
+		composer.hidden = true;
+		section.appendChild(composer);
+		section.appendChild(list);
+		container.appendChild(section);
+		let capabilities = null;
+		let commentEditor = null;
+		let commentMimeType = MimeTypes.plain;
+		let isSending = false;
+		const addButton = document.createElement("button");
+		const message = document.createElement("div");
+		message.className = "discussion-message";
+		message.hidden = true;
+		const showMessage = (text, isError) => {
+			message.textContent = text;
+			message.classList.toggle("discussion-error", isError);
+			message.hidden = text.length === 0;
+		};
+		const readDraft = () => commentEditor === null ? "" : commentEditor.getContent();
+		const readDraftMimeType = () => commentEditor === null ? commentMimeType : commentEditor.getMimeType();
+		const hasDraft = () => {
+			const draft = readDraft();
+			return draft.length > 0 && hasVisibleContent(draft, readDraftMimeType());
+		};
+		const createCommentEditor = () => {
+			if (commentEditor !== null) commentEditor.element.remove();
+			commentEditor = createRichTextEditor("", commentMimeType, false);
+			commentEditor.element.classList.add("discussion-editor");
+			composer.insertBefore(commentEditor.element, composer.firstChild);
+		};
+		const renderComments = (comments) => {
+			list.replaceChildren();
+			if (comments.length === 0) {
+				const empty = document.createElement("div");
+				empty.className = "discussion-empty";
+				empty.textContent = "No comments yet.";
+				list.appendChild(empty);
+				return;
+			}
+			for (const comment of comments.slice().reverse()) {
+				const item = document.createElement("div");
+				item.className = "discussion-comment";
+				const header = document.createElement("div");
+				header.className = "discussion-comment-header";
+				const author = document.createElement("span");
+				author.className = "discussion-author";
+				author.textContent = comment.createdBy || "(unknown)";
+				header.appendChild(author);
+				const timestamp = document.createElement("span");
+				timestamp.className = "discussion-timestamp";
+				timestamp.textContent = formatTimestamp(comment.createdTimestamp);
+				if (comment.modifiedTimestamp) timestamp.textContent += " (edited " + formatTimestamp(comment.modifiedTimestamp) + ")";
+				header.appendChild(timestamp);
+				item.appendChild(header);
+				const text = document.createElement("div");
+				text.className = "discussion-text rte-content-static";
+				text.innerHTML = renderRichText(comment.text, comment.textMimetype);
+				replaceBrokenImagesWithLinks(text);
+				item.appendChild(text);
+				list.appendChild(item);
+			}
+			list.scrollTop = 0;
+		};
+		const load = async () => {
+			list.replaceChildren();
+			const loading = document.createElement("div");
+			loading.className = "discussion-empty";
+			loading.textContent = "Loading comments...";
+			list.appendChild(loading);
+			try {
+				if (capabilities === null) capabilities = await discussion.getCapabilities();
+				if (!capabilities.canReadComments) {
+					loading.textContent = "The source of this board does not support comments.";
+					return true;
+				}
+				renderComments(await discussion.getComments());
+				if (discussion.canAdd && capabilities.canAddComments && commentEditor === null) {
+					commentMimeType = capabilities.preferredTextMimetype || MimeTypes.plain;
+					createCommentEditor();
+					composer.hidden = false;
+				}
+				return true;
+			} catch (error) {
+				list.replaceChildren();
+				const failure = document.createElement("div");
+				failure.className = "discussion-message discussion-error";
+				failure.textContent = "The comments could not be loaded: " + (error instanceof Error ? error.message : String(error)) + " ";
+				const retry = document.createElement("button");
+				retry.type = "button";
+				retry.className = "button button-secondary";
+				retry.textContent = "Retry";
+				retry.addEventListener("click", () => void load());
+				failure.appendChild(retry);
+				list.appendChild(failure);
+				return false;
+			}
+		};
+		const send = async () => {
+			if (isSending || commentEditor === null || capabilities === null) return;
+			const text = readDraft();
+			const textMimeType = readDraftMimeType();
+			if (!hasVisibleContent(text, textMimeType)) {
+				showMessage("The comment is empty.", true);
+				return;
+			}
+			const accepted = (capabilities.acceptedTextMimetypes || [MimeTypes.plain]).map((mimeType) => mimeType.toLowerCase());
+			if (accepted.indexOf(textMimeType.toLowerCase()) < 0) {
+				showMessage("The source does not accept comments of the type '" + textMimeType + "' (accepted: " + accepted.join(", ") + ").", true);
+				return;
+			}
+			if (capabilities.maxCommentLength > 0 && text.length > capabilities.maxCommentLength) {
+				showMessage("The comment is too long (" + text.length + " of max. " + capabilities.maxCommentLength + " characters).", true);
+				return;
+			}
+			isSending = true;
+			addButton.disabled = true;
+			showMessage("Sending...", false);
+			try {
+				await discussion.addComment(text, textMimeType);
+				createCommentEditor();
+				showMessage("", false);
+				await load();
+			} catch (error) {
+				await load();
+				showMessage("The comment could not be added: " + (error instanceof Error ? error.message : String(error)) + " - your draft was kept. Please check the list below before sending it again.", true);
+			} finally {
+				isSending = false;
+				addButton.disabled = false;
+			}
+		};
+		const actions = document.createElement("div");
+		actions.className = "discussion-actions";
+		actions.appendChild(message);
+		addButton.type = "button";
+		addButton.className = "button";
+		addButton.textContent = "Add comment";
+		addButton.addEventListener("click", () => void send());
+		actions.appendChild(addButton);
+		composer.appendChild(actions);
+		let hasLoadStarted = false;
+		const loadOnce = () => {
+			if (section.open && !hasLoadStarted) {
+				hasLoadStarted = true;
+				load();
+			}
+		};
+		section.addEventListener("toggle", loadOnce);
+		loadOnce();
+		return hasDraft;
+	}
+	function formatTimestamp(value) {
+		if (!value) return "";
+		const date = new Date(value);
+		if (isNaN(date.getTime())) return value;
+		return date.toLocaleString();
+	}
+	/**
 	* Opens a modal editor for the given card.
 	* Resolves the CHANGED fields (PascalCase field names, ready for 'TryUpdateEntityFields')
 	* or null if the editor was cancelled / nothing was changed.
@@ -3125,7 +3445,13 @@
 				const routingRow = validationRows.get(routingFieldName);
 				if (routingRow !== void 0) body.insertBefore(routingRow, typeRow);
 			}
+			let hasCommentDraft = () => false;
+			if (!isNew && options.discussion !== void 0) hasCommentDraft = createDiscussionSection(options.discussion, body);
 			form.appendChild(body);
+			const confirmDiscardCommentDraft = () => {
+				if (!hasCommentDraft()) return true;
+				return window.confirm("The comment you started has not been added yet. Close anyway and discard the comment draft?");
+			};
 			let result = null;
 			let saveButton = null;
 			let isSubmitting = false;
@@ -3189,7 +3515,12 @@
 					}
 				}
 			};
-			cancelButton.addEventListener("click", () => dialog.close());
+			cancelButton.addEventListener("click", () => {
+				if (confirmDiscardCommentDraft()) dialog.close();
+			});
+			dialog.addEventListener("cancel", (event) => {
+				if (!confirmDiscardCommentDraft()) event.preventDefault();
+			});
 			form.addEventListener("keydown", (event) => {
 				const target = event.target;
 				if (event.key === "Enter" && target.classList.contains("editor-tag-input")) event.preventDefault();
@@ -3239,6 +3570,7 @@
 						changes["BodyContent"] = richTextEditor.getContent();
 						if (richTextEditor.getMimeType() !== asText(card.bodyContentMimetype)) changes["BodyContentMimetype"] = richTextEditor.getMimeType();
 					}
+					if (!confirmDiscardCommentDraft()) return;
 					if (Object.keys(changes).length > 0) result = changes;
 					dialog.close();
 				} catch (error) {
@@ -7433,6 +7765,8 @@
 			}
 			const board = this.currentBoard;
 			const isReadOnly = board === void 0 || board.isReadOnly;
+			const boardId = this.currentBoardId;
+			let isCommentAdded = false;
 			try {
 				const changedFields = await openCardEditor(card, {
 					readOnly: isReadOnly,
@@ -7440,9 +7774,21 @@
 					areas: this.getKnownValues("ConcernArea"),
 					assignees: this.getKnownValues("AssignedTo"),
 					tags: this.getKnownValues("Tags"),
-					fields: getDetailFields()
+					fields: getDetailFields(),
+					discussion: {
+						canAdd: !isReadOnly,
+						getCapabilities: () => getDiscussionCapabilities(boardId),
+						getComments: () => getComments(boardId, card),
+						addComment: async (text, textMimetype) => {
+							isCommentAdded = true;
+							return await addComment(boardId, card, text, textMimetype);
+						}
+					}
 				});
-				if (changedFields === null) return;
+				if (changedFields === null) {
+					if (isCommentAdded) await this.loadCards();
+					return;
+				}
 				if ("ConcernArea" in changedFields) {
 					if (!await this.confirmOriginChange(card, String(changedFields["ConcernArea"]))) {
 						this.setStatus("Change cancelled.");

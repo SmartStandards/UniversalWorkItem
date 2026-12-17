@@ -898,6 +898,100 @@ button {
 	max-width: 100%;
 }
 
+.rte-hint {
+	margin-top: 4px;
+	padding: 4px 8px;
+	font-size: 12px;
+	color: #92400e;
+	background: #fffbeb;
+	border: 1px solid #f59e0b;
+	border-radius: 6px;
+}
+
+/* discussion (comments) of the card editor */
+
+.editor-discussion {
+	grid-column: 1 / -1;
+}
+
+.editor-discussion > summary {
+	cursor: pointer;
+}
+
+.discussion-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-height: 360px;
+	overflow: auto;
+	margin: 6px 0;
+}
+
+.discussion-comment {
+	padding: 6px 10px;
+	background: var(--bg);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+}
+
+.discussion-comment-header {
+	display: flex;
+	gap: 8px;
+	align-items: baseline;
+	margin-bottom: 4px;
+	font-size: 11px;
+	color: var(--muted);
+}
+
+.discussion-author {
+	font-weight: 600;
+	color: var(--text);
+}
+
+.discussion-text {
+	overflow-wrap: anywhere;
+}
+
+.discussion-text img {
+	max-width: 100%;
+}
+
+.discussion-text p {
+	margin: 0 0 4px 0;
+}
+
+.discussion-empty {
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.discussion-editor .rte-content,
+.discussion-editor .rte-source {
+	min-height: 60px;
+}
+
+.discussion-actions {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	justify-content: flex-end;
+	margin-top: 6px;
+}
+
+.discussion-message {
+	flex: 1;
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.discussion-message[hidden] {
+	display: none;
+}
+
+.discussion-error {
+	color: #b91c1c;
+}
+
 .state-badge {
 	padding: 0 6px;
 	border-radius: 8px;

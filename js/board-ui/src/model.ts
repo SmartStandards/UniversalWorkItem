@@ -228,8 +228,30 @@ export interface WorkItem {
 }
 
 /**
- * A known value of a catalog (area, person, tag, work item type) - see IBoardCatalogService.
+ * One comment of the discussion of a work item ('Collaboration.WorkTracking.WorkItemComment').
  */
+export interface WorkItemComment {
+  commentId: string;
+  text: string;
+  /** 'text/plain' | 'text/html' | 'text/markdown'. */
+  textMimetype: string;
+  createdBy: string;
+  createdTimestamp: string;
+  /** Only set if the comment was edited after its creation. */
+  modifiedTimestamp: string | null;
+}
+
+/**
+ * What the discussion of a board supports ('Collaboration.WorkTracking.WorkItemDiscussionCapabilities').
+ */
+export interface WorkItemDiscussionCapabilities {
+  canReadComments: boolean;
+  canAddComments: boolean;
+  preferredTextMimetype: string;
+  acceptedTextMimetypes: string[] | null;
+  /** 0 = unknown / unlimited. */
+  maxCommentLength: number;
+}
 export interface BoardCatalogEntry {
   value: string;
   /** Display text (empty = value). */

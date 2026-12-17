@@ -63,6 +63,16 @@ single select field **Status** of a GitHub project (Projects v2) which is linked
   update responses) are therefore laid over the loaded list until GitHub delivers the same or a newer version
   (at most 2 minutes).
 
+## Discussion (comments)
+
+The card editor shows the issue comments and can append comments (no edit, no delete) - see
+`doc/epics/epic-work-item-discussion.md`.
+
+* REST `issues/{number}/comments` (100 per page, at most 1000 comments are loaded); comments are markdown.
+* Token: classic PAT with scope `repo` (private) / `public_repo`, fine-grained PAT with *Issues: Read and write*
+  (read-only tokens can only read the discussion). Comments are created in the name of the token owner.
+* Max. 65,536 characters per comment; adding is never retried automatically (no duplicates).
+
 ## Several repositories
 
 A GitHub board can combine several repositories (repository list of the token incl. private ones, automatic inclusion

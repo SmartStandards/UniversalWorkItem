@@ -15,9 +15,13 @@ const allowedHtmlTags = new Set<string>([
   "li", "ol", "p", "pre", "s", "span", "strike", "strong", "sub", "sup", "table", "tbody", "td", "th", "thead", "tr", "u", "ul"
 ]);
 
-const droppedHtmlTags = new Set<string>(["script", "style", "iframe", "object", "embed", "link", "meta", "form", "input", "button", "textarea", "select"]);
+// active content: removed together with its content (embedded frames / objects survive as link to their source)
+const droppedHtmlTags = new Set<string>(["script", "style", "link", "meta", "noscript", "template"]);
 
-const allowedHtmlAttributes = new Set<string>(["href", "src", "alt", "title", "colspan", "rowspan", "target"]);
+// elements which cannot be represented: converted into a link to their source (the content is never dropped)
+const linkedSourceTags = new Set<string>(["iframe", "object", "embed", "video", "audio", "source", "track", "frame"]);
+
+const allowedHtmlAttributes = new Set<string>(["href", "src", "alt", "title", "colspan", "rowspan", "target", "width", "height"]);
 
 /**
  * Detects the kind of the text: by the delivered MIME type, otherwise by a heuristic on the content.
@@ -61,7 +65,51 @@ function sanitizeNode(node: Node, document: Document): Node | null {
     return null;
   }
 
+  // inline svg: kept as image (an svg within an 'img' never executes scripts)
+  if (tagName === "svg") {
+    const image = document.createElement("img");
+    image.setAttribute("src", "data:image/svg+xml;charset=utf-8," + encodeURIComponent(element.outerHTML));
+    image.setAttribute("alt", "svg");
+    return image;
+  }
+
+  // form elements keep their text (values / options); 'textarea' / 'button' / 'select' keep their content below
+  if (tagName === "input") {
+    const value = element.getAttribute("value") || element.getAttribute("placeholder") || "";
+    if (value.length === 0) {
+      return null;
+    }
+    return document.createTextNode(" " + value + " ");
+  }
+
+  // 'picture': the contained 'img' is the fallback - its alternative sources are not needed
+  if (tagName === "source" && element.parentElement !== null && element.parentElement.tagName.toLowerCase() === "picture"
+    && element.parentElement.querySelector("img") !== null) {
+    return null;
+  }
+
   let target: Node;
+  if (linkedSourceTags.has(tagName)) {
+    const fragment = document.createDocumentFragment();
+    const url = (element.getAttribute("src") || element.getAttribute("data") || element.getAttribute("srcset") || "").trim();
+    if (url.length > 0 && isSafeUrl(url)) {
+      const link = document.createElement("a");
+      link.setAttribute("href", url);
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noopener noreferrer");
+      link.textContent = "[" + tagName + ": " + (element.getAttribute("title") || url) + "]";
+      fragment.appendChild(link);
+    }
+    target = fragment;
+    for (const child of Array.from(element.childNodes)) {
+      const sanitizedChild = sanitizeNode(child, document);
+      if (sanitizedChild !== null) {
+        target.appendChild(sanitizedChild);
+      }
+    }
+    return target;
+  }
+
   if (allowedHtmlTags.has(tagName)) {
     const copy = document.createElement(tagName);
     for (const attribute of Array.from(element.attributes)) {
@@ -117,18 +165,31 @@ function escapeHtml(text: string): string {
 }
 
 function renderInlineMarkdown(text: string): string {
-  let html = escapeHtml(text);
-  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  html = html.replace(/__([^_]+)__/g, "<strong>$1</strong>");
-  html = html.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
-  html = html.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  // code spans, images and urls are replaced by placeholders first, so the inline formats cannot break them
+  const placeholders: string[] = [];
+  const hold = (html: string): string => {
+    placeholders.push(html);
+    return "\u0000" + (placeholders.length - 1) + "\u0000";
+  };
+  let html = escapeHtml(text.replace(/\u0000/g, ""));
+  html = html.replace(/`([^`]+)`/g, (match: string, code: string) => hold("<code>" + code + "</code>"));
+  html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (match: string, alt: string, url: string, title: string | undefined) => {
+    if (!isSafeUrl(url)) {
+      return alt;
+    }
+    return hold("<img src=\"" + url + "\" alt=\"" + alt + "\"" + (title ? " title=\"" + title + "\"" : "") + ">");
+  });
   html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match: string, label: string, url: string) => {
     if (!isSafeUrl(url)) {
       return label;
     }
-    return "<a href=\"" + url + "\">" + label + "</a>";
+    return "<a href=\"" + hold(url) + "\">" + label + "</a>";
   });
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+  html = html.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
+  html = html.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  html = html.replace(/\u0000(\d+)\u0000/g, (match: string, index: string) => placeholders[Number(index)]);
   return html;
 }
 
@@ -223,6 +284,94 @@ function plainTextToHtml(text: string): string {
     .join("");
 }
 
+/**
+ * Renders a text of the given MIME type as sanitized HTML (comments and read-only display; same policy as the editor).
+ */
+export function renderRichText(text: string | null | undefined, mimeType: string | null | undefined): string {
+  const content = text || "";
+  const kind = detectMimeKind(mimeType, content);
+  if (kind === "html") {
+    return sanitizeHtml(content);
+  }
+  if (kind === "markdown") {
+    return renderMarkdown(content);
+  }
+  return escapeHtml(content).replace(/\r?\n/g, "<br>");
+}
+
+/**
+ * Display only (never within an editable area - the content would be changed): images which cannot be loaded
+ * (e.g. attachments requiring authentication) are replaced by a link to their (untouched) source.
+ */
+export function replaceBrokenImagesWithLinks(container: HTMLElement): void {
+  for (const image of Array.from(container.querySelectorAll("img"))) {
+    image.addEventListener("error", () => {
+      const source = image.getAttribute("src") || "";
+      const link = document.createElement("a");
+      link.href = source;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "rte-image-link";
+      link.textContent = "[image: " + (image.getAttribute("alt") || image.getAttribute("title") || "open") + "]";
+      link.title = source.indexOf("data:") === 0 ? "embedded image" : source;
+      image.replaceWith(link);
+    }, { once: true });
+  }
+}
+
+/**
+ * Returns true if the text contains visible content (HTML: text or images).
+ */
+export function hasVisibleContent(text: string, mimeType: string): boolean {
+  if (detectMimeKind(mimeType, text) !== "html") {
+    return text.trim().length > 0;
+  }
+  const parsed = new DOMParser().parseFromString("<body>" + text + "</body>", "text/html");
+  return (parsed.body.textContent || "").trim().length > 0 || parsed.body.querySelector("img") !== null;
+}
+
+function containsBinaryImage(transfer: DataTransfer | null): boolean {
+  if (transfer === null) {
+    return false;
+  }
+  // mixed clipboard content (e.g. from Office: text + image) is pasted as text by the editors
+  if (transfer.getData("text/plain").length > 0) {
+    return false;
+  }
+  for (const item of Array.from(transfer.items || [])) {
+    if (item.kind === "file") {
+      return true;
+    }
+  }
+  return transfer.files !== undefined && transfer.files.length > 0;
+}
+
+/**
+ * No image upload in v1: pasting / dropping files (e.g. screenshots) is blocked with a hint instead of silently
+ * creating huge 'data:' urls or silently dropping them.
+ */
+function blockBinaryPaste(element: HTMLElement): void {
+  const block = (event: ClipboardEvent | DragEvent, transfer: DataTransfer | null): void => {
+    if (!containsBinaryImage(transfer)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    // inline (a toast would be hidden behind the modal editor dialog)
+    let hint = element.querySelector<HTMLElement>(".rte-hint");
+    if (hint === null) {
+      hint = document.createElement("div");
+      hint.className = "rte-hint";
+      element.appendChild(hint);
+    }
+    hint.textContent = "Images / files cannot be pasted here (no upload support yet) - nothing was inserted. Insert a link to the image instead.";
+    const shownHint = hint;
+    window.setTimeout(() => shownHint.remove(), 8000);
+  };
+  element.addEventListener("paste", (event) => block(event, event.clipboardData), true);
+  element.addEventListener("drop", (event) => block(event, event.dataTransfer), true);
+}
+
 export interface RichTextEditor {
   element: HTMLElement;
   /** True, if the user changed the content (or the format). */
@@ -278,6 +427,9 @@ export function createRichTextEditor(content: string, mimeType: string | null | 
   badge.title = "Content type delivered by the connector";
 
   let isDirty = false;
+  if (!readOnly) {
+    blockBinaryPaste(element);
+  }
 
   if (kind === "html") {
     const sanitizedOriginal = sanitizeHtml(originalContent);

@@ -43,6 +43,18 @@ namespace Collaboration.WorkTracking.Connectors.ExchangeOnlineTasks {
       throw new NotImplementedException();
     }
 
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+      return WorkItemDiscussion.CreateUnsupportedCapabilities();
+    }
+
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+      throw new NotSupportedException("Comments are not supported by the Exchange Online Tasks connector.");
+    }
+
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+      throw new NotSupportedException("Comments are not supported by the Exchange Online Tasks connector.");
+    }
+
     public WorkItem[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
       throw new NotImplementedException();
     }

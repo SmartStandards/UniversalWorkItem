@@ -44,6 +44,16 @@ On an http(s) origin (`UWIboard.AspNetCore`) the button **Authorize + transfer**
 The desktop app (`app://local`) cannot receive redirects; there the token is always copied manually. The desktop shell
 opens all http(s) navigations (authorization page, links in cards) in the default browser.
 
+## Discussion (comments)
+
+The card editor shows the comments of the card (`commentCard` actions) and can append comments (no edit, no
+delete) - see `doc/epics/epic-work-item-discussion.md`.
+
+* Reading needs a token with scope `read`, adding comments scope `read,write` (as requested by the setup above).
+  Comments are created in the name of the token owner.
+* Comments are markdown, max. 16,384 characters; at most 1000 comments are loaded; adding is never retried
+  automatically (no duplicates).
+
 ## Server side
 
 * `IConnectorConfigurationService.GetTrelloAuthorizeUrl(configuration, returnUrl)` - builds the authorization url

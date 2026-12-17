@@ -1023,6 +1023,43 @@ namespace Collaboration.WorkTracking.Boards {
       return result;
     }
 
+    #region " Discussion "
+
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+      return WorkItemDiscussion.Combine(this.GetSources().Select((source) => source.Repository.GetDiscussionCapabilities()));
+
+    }
+
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+
+      return this.ResolveSourceForDiscussion(key).Repository.GetComments(CopyKey(key));
+
+    }
+
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+      return this.ResolveSourceForDiscussion(key).Repository.AddComment(CopyKey(key), text, textMimetype);
+
+    }
+
+    private RoutedSource ResolveSourceForDiscussion(WorkItemIdentity key) {
+
+      if (key == null) {
+        throw new ArgumentNullException(nameof(key));
+      }
+
+      RoutedSource source = this.TryResolveSourceByKey(key);
+
+      if (source == null) {
+        throw new InvalidOperationException("The card '" + key.OriginRelatedId + "' does not exist in any source.");
+      }
+
+      return source;
+    }
+
+    #endregion
+
     public string GetOriginIdentity() {
 
       return _OriginIdentity;

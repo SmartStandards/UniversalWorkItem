@@ -413,6 +413,134 @@ namespace Collaboration.WorkTracking.Boards {
 
     }
 
+    #region " Discussion "
+
+    // The comments are kept OUTSIDE of the entities (keyed by the identity of the card), so an entity
+    // write can never touch them. They are removed together with the card.
+
+    private readonly Dictionary<string, List<WorkItemComment>> _CommentsByCard = new Dictionary<string, List<WorkItemComment>>(StringComparer.Ordinal);
+
+    private int _LastCommentId = 0;
+
+    private static string GetCommentStoreKey(WorkItemIdentity key) {
+      return (key.Origin ?? string.Empty) + "\u001F" + (key.OriginRelatedId ?? string.Empty);
+    }
+
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+      return WorkItemDiscussion.CreateCapabilities(
+        true, WorkItemDiscussion.MimetypeMarkdown,
+        new string[] { WorkItemDiscussion.MimetypeMarkdown, WorkItemDiscussion.MimetypeHtml }, 0
+      );
+
+    }
+
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+
+      this.EnsureCardExists(key);
+
+      lock (_CommentsByCard) {
+
+        List<WorkItemComment> comments;
+
+        if (!_CommentsByCard.TryGetValue(GetCommentStoreKey(key), out comments)) {
+          return new WorkItemComment[0];
+        }
+
+        return WorkItemDiscussion.SortAndLimit(comments.Select((comment) => WorkItemDiscussion.Copy(comment)));
+      }
+
+    }
+
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+      string mimetype = WorkItemDiscussion.ValidateNewComment(text, textMimetype, this.GetDiscussionCapabilities());
+
+      this.EnsureCardExists(key);
+
+      lock (_CommentsByCard) {
+
+        string storeKey = GetCommentStoreKey(key);
+        List<WorkItemComment> comments;
+
+        if (!_CommentsByCard.TryGetValue(storeKey, out comments)) {
+          comments = new List<WorkItemComment>();
+          _CommentsByCard[storeKey] = comments;
+        }
+
+        _LastCommentId++;
+
+        WorkItemComment comment = new WorkItemComment();
+        comment.CommentId = _LastCommentId.ToString();
+        comment.Text = text;
+        comment.TextMimetype = mimetype;
+        comment.CreatedBy = "Me";
+        comment.CreatedTimestamp = DateTime.UtcNow;
+
+        comments.Add(comment);
+
+        return WorkItemDiscussion.Copy(comment);
+      }
+
+    }
+
+    private void EnsureCardExists(WorkItemIdentity key) {
+
+      if (key == null) {
+        throw new ArgumentNullException(nameof(key));
+      }
+
+      if (this.GetEntitiesByIdentity(new WorkItemIdentity[] { key })[0] == null) {
+        throw new InvalidOperationException("The card '" + key.OriginRelatedId + "' does not exist.");
+      }
+
+    }
+
+    /// <summary>
+    /// Deletes the cards together with their comments.
+    /// </summary>
+    WorkItemIdentity[] IRepository<WorkItem, WorkItemIdentity>.TryDeleteEntities(WorkItemIdentity[] keysToDelete) {
+
+      WorkItemIdentity[] deletedKeys = this.TryDeleteEntities(keysToDelete);
+
+      if (deletedKeys != null) {
+        lock (_CommentsByCard) {
+          foreach (WorkItemIdentity deletedKey in deletedKeys) {
+            if (deletedKey != null) {
+              _CommentsByCard.Remove(GetCommentStoreKey(deletedKey));
+            }
+          }
+        }
+      }
+
+      return deletedKeys;
+    }
+
+    /// <summary>
+    /// Changes the key of a card - the comments follow the card.
+    /// </summary>
+    bool IRepository<WorkItem, WorkItemIdentity>.TryUpdateKey(WorkItemIdentity currentKey, WorkItemIdentity newKey) {
+
+      bool updated = this.TryUpdateKey(currentKey, newKey);
+
+      if (updated && currentKey != null && newKey != null) {
+        lock (_CommentsByCard) {
+
+          List<WorkItemComment> comments;
+
+          if (_CommentsByCard.TryGetValue(GetCommentStoreKey(currentKey), out comments)) {
+            _CommentsByCard.Remove(GetCommentStoreKey(currentKey));
+            _CommentsByCard[GetCommentStoreKey(newKey)] = comments;
+          }
+
+        }
+      }
+
+      return updated;
+    }
+
+    #endregion
+
     /// <summary>
     /// Process-independent seed
     /// </summary>

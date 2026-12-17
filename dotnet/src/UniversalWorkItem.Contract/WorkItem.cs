@@ -298,6 +298,9 @@ namespace Collaboration.WorkTracking {
     /// <summary>
     /// Contains Links to WorkItems (Paren/Related/..), Attachments (Files/Hyperlinks),
     /// SystemData (like the AuditTrail or UserComments etc.) or 'Checklist-Entries' (if supported) 
+    /// NOTE: the discussion of a work item is NOT transported here - connectors do not fill a 'UserComments'
+    /// container. Comments are read/added via IWorkItemRepository.GetComments/AddComment
+    /// (see doc/epics/epic-work-item-discussion.md).
     /// </summary>
     public LinkedItem[] LinkedItems { get; set; } = new LinkedItem[] { };
 

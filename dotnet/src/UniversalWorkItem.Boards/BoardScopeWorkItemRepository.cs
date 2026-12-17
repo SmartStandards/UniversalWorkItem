@@ -1084,6 +1084,48 @@ namespace Collaboration.WorkTracking.Boards {
 
     }
 
+    #region " Discussion "
+
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+      return _Inner.GetDiscussionCapabilities();
+
+    }
+
+    /// <summary>
+    /// Returns the comments of a card which is visible on this board (hidden cards are not available).
+    /// </summary>
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+
+      this.EnsureVisibleForDiscussion(key);
+
+      return _Inner.GetComments(key);
+    }
+
+    /// <summary>
+    /// Adds a comment to a card which is visible on this board (hidden cards are not available).
+    /// </summary>
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+      this.EnsureVisibleForDiscussion(key);
+
+      return _Inner.AddComment(key, text, textMimetype);
+    }
+
+    private void EnsureVisibleForDiscussion(WorkItemIdentity key) {
+
+      if (key == null) {
+        throw new ArgumentNullException(nameof(key));
+      }
+
+      if (this.GetVisibleKeys(new WorkItemIdentity[] { key }).Length == 0) {
+        throw new InvalidOperationException("The card '" + key.OriginRelatedId + "' is not available on this board.");
+      }
+
+    }
+
+    #endregion
+
     public string GetOriginIdentity() {
 
       return _Inner.GetOriginIdentity();

@@ -817,6 +817,42 @@ namespace Collaboration.WorkTracking.Connectors.GitHubIssues {
 			};
 		}
 
+		#region " Discussion "
+
+		public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+			return WorkItemDiscussion.CreateCapabilities(
+				true, WorkItemDiscussion.MimetypeMarkdown,
+				new string[] { WorkItemDiscussion.MimetypeMarkdown, WorkItemDiscussion.MimetypeHtml }, 65536
+			);
+
+		}
+
+		public WorkItemComment[] GetComments(WorkItemIdentity key) {
+			return this.ResolveRepositoryForDiscussion(key).GetComments(key);
+		}
+
+		public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+			return this.ResolveRepositoryForDiscussion(key).AddComment(key, text, textMimetype);
+		}
+
+		private GitHubIssuesWorkItemRepository ResolveRepositoryForDiscussion(WorkItemIdentity key) {
+
+			if (key == null) {
+				throw new ArgumentNullException(nameof(key));
+			}
+
+			GitHubIssuesWorkItemRepository repository = this.FindByOrigin(key.Origin);
+
+			if (repository == null) {
+				throw new InvalidOperationException("The card '" + key.OriginRelatedId + "' does not belong to any repository of this board ('" + key.Origin + "').");
+			}
+
+			return repository;
+		}
+
+		#endregion
+
 		/// <summary>
 		/// Verifies the connection of the selected repositories (throws with all problems).
 		/// </summary>

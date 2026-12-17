@@ -2,10 +2,13 @@ import "./app.css";
 import {
   BoardRoutingFieldName,
   addCard,
+  addComment,
   addRoutingKey,
   getBoardCatalog,
   getBoards,
   getCards,
+  getComments,
+  getDiscussionCapabilities,
   removeRoutingKey,
   renameRoutingKey,
   tryUpdateCardFields,
@@ -1541,6 +1544,8 @@ class BoardApp {
     }
     const board = this.currentBoard;
     const isReadOnly = board === undefined || board.isReadOnly;
+    const boardId = this.currentBoardId;
+    let isCommentAdded = false;
 
     try {
       const changedFields = await openCardEditor(card, {
@@ -1549,10 +1554,24 @@ class BoardApp {
         areas: this.getKnownValues("ConcernArea"),
         assignees: this.getKnownValues("AssignedTo"),
         tags: this.getKnownValues("Tags"),
-        fields: getDetailFields()
+        fields: getDetailFields(),
+        discussion: {
+          canAdd: !isReadOnly,
+          getCapabilities: () => getDiscussionCapabilities(boardId),
+          getComments: () => getComments(boardId, card),
+          addComment: async (text: string, textMimetype: string) => {
+            // set before the call: an uncertain outcome (timeout) may have created the comment as well
+            isCommentAdded = true;
+            return await addComment(boardId, card, text, textMimetype);
+          }
+        }
       });
 
       if (changedFields === null) {
+        // the card (revision / 'changed' timestamp) may have changed by adding comments (DS-8)
+        if (isCommentAdded) {
+          await this.loadCards();
+        }
         return;
       }
 

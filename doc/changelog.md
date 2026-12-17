@@ -6,7 +6,7 @@
 
 ## Upcoming Changes
 
-*(none)*
+- **Breaking Change:** `IWorkItemRepository` got the discussion API (`GetDiscussionCapabilities`, `GetComments`, `AddComment` - read and append comments, no edit / delete); all connectors and decorators implement it (Azure DevOps, GitHub, Trello, FileBased, InMemory; Exchange Online Tasks: not supported). Card editor section *Discussion*; rich text sanitizer keeps content (form / media elements, markdown images) and blocks pasting binary images.
 
 
 

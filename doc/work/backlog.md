@@ -25,6 +25,8 @@
 
 | Priority | Item | Notes |
 | --- | --- | --- |
+| high | Work item discussion: read + add comments for all connectors (Azure DevOps primary), incl. fix of the move guard DR6 (comments are not part of `LinkedItems` today - moves can lose discussions) and the shared rich text policy for comments and bodies (markdown + simple HTML, content and images are never lost). | [epic](../epics/epic-work-item-discussion.md); **implemented (v0.4.0)**, live check of Azure DevOps / GitHub / Trello pending (manual). |
+| later | Discussion follow-ups: authorship of the real board user on shared hosts, paging, comment count badge, change history as separate channel, edit / delete / mentions / image upload. | Epic section 8 (L-1..L-5). |
 | high | Transition interceptor (constraints, veto, "leave board"). | Epic section 3.1. |
 | medium | Field mapping decorator (tags <-> state). | |
 | medium | Remote coupling via UJMW client repository. | Requires caching wrapper; black box with own connection origin (D12). |

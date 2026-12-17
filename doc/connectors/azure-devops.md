@@ -49,7 +49,7 @@ covers everything that cannot (or should not) be derived automatically.
 	 * Organization url: `https://dev.azure.com/MyOrg`
 	 * Project: `MyProject` (optionally restricted to an area: `MyProject/Team A`)
 	 * Type of new work items: e.g. `Bug` - **its fields are the ones discovered for the board**
-	 * Personal access token with scope `Work Items: Read` (or `Read & write` for editing)
+	 * Personal access token with scope `Work Items: Read` (or `Read & write` for editing and for adding comments)
 2. Save. The board is listed in the board selector.
 3. In the section **Promoted fields** click **Load fields** and tick the fields you need (e.g. *Priority*, *Severity*),
 	 then save again. Only **promoted** fields are offered on the board - this keeps the selectors short, even if the
@@ -60,6 +60,18 @@ covers everything that cannot (or should not) be derived automatically.
 	 writable) in the card details and can be used in the filter bar.
 5. Dragging a card into a column of a writable field writes the value of the column into that field.
 	 For fields with a picklist all allowed values are shown as columns, even if no card has the value yet.
+
+## Discussion (comments)
+
+The card editor shows the discussion of the work item and can append comments (no edit, no delete) - see
+`doc/epics/epic-work-item-discussion.md`.
+
+* REST `wit/workItems/{id}/comments` (api-version `7.1-preview.4`), newest first, at most 1000 comments are loaded.
+* Token scope: `Work Items: Read` for reading, `Work Items: Read & write` (`vso.work_write`) for adding comments.
+  Comments are created in the name of the token owner.
+* Comments are HTML (`text/html`); plain text is HTML-encoded by the connector (line breaks become `<br>`).
+  Markdown comments of Azure DevOps (`format = markdown`) are delivered as `text/markdown`.
+* Adding is never retried automatically (no duplicates). The work item must belong to the configured project.
 
 ## Filter bar and full-text search
 

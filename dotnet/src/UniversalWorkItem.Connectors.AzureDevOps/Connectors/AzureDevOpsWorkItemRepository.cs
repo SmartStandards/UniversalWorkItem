@@ -287,6 +287,245 @@ namespace Collaboration.WorkTracking.Connectors.AzureDevOps {
       };
     }
 
+    #region " Discussion "
+
+    private const string _CommentsApiVersion = "7.1-preview.4";
+    private const int _CommentsPageSize = 200;
+
+    /// <summary>
+    /// Comments are stored as HTML by Azure DevOps; plain text is converted (encoded) before it is sent.
+    /// </summary>
+    public WorkItemDiscussionCapabilities GetDiscussionCapabilities() {
+
+      return WorkItemDiscussion.CreateCapabilities(
+        true, WorkItemDiscussion.MimetypeHtml, new string[] { WorkItemDiscussion.MimetypeHtml }, 0
+      );
+
+    }
+
+    /// <summary>
+    /// Loads all (non-deleted) comments of the work item via the comments API (paged, newest first,
+    /// up to the safety cap) and returns them ascending by their creation date.
+    /// </summary>
+    public WorkItemComment[] GetComments(WorkItemIdentity key) {
+
+      int numericId;
+      string project = this.ResolveCommentProject(key, out numericId);
+
+      List<WorkItemComment> comments = new List<WorkItemComment>();
+      string continuationToken = null;
+      int pageCount = 0;
+
+      do {
+
+        string relative = "wit/workItems/" + numericId.ToString(CultureInfo.InvariantCulture) + "/comments?$top=" +
+          _CommentsPageSize.ToString(CultureInfo.InvariantCulture) + "&order=desc&api-version=" + _CommentsApiVersion;
+
+        if (!string.IsNullOrEmpty(continuationToken)) {
+          relative += "&continuationToken=" + Uri.EscapeDataString(continuationToken);
+        }
+
+        JObject page = _Client.GetJson(_Client.BuildProjectApiUrl(project, relative));
+
+        comments.AddRange(ParseAdoComments(page));
+        continuationToken = (string)page["continuationToken"];
+        pageCount++;
+
+        // protection against endless paging (the newest comments are loaded first)
+        if (comments.Count >= WorkItemDiscussion.MaxReturnedComments || pageCount > 100) {
+          break;
+        }
+
+      } while (!string.IsNullOrEmpty(continuationToken));
+
+      return WorkItemDiscussion.SortAndLimit(comments);
+    }
+
+    /// <summary>
+    /// Appends a comment (exactly one POST, never retried after it was sent).
+    /// </summary>
+    public WorkItemComment AddComment(WorkItemIdentity key, string text, string textMimetype) {
+
+      string mimetype = WorkItemDiscussion.ValidateNewComment(text, textMimetype, this.GetDiscussionCapabilities());
+
+      int numericId;
+      string project = this.ResolveCommentProject(key, out numericId);
+
+      string html = text;
+
+      if (mimetype != WorkItemDiscussion.MimetypeHtml) {
+        html = WorkItemDiscussion.PlainTextToHtml(text);
+      }
+
+      JObject body = new JObject();
+      body["text"] = html;
+
+      string url = _Client.BuildProjectApiUrl(
+        project, "wit/workItems/" + numericId.ToString(CultureInfo.InvariantCulture) + "/comments?api-version=" + _CommentsApiVersion
+      );
+
+      JObject created = _Client.PostJson(url, body, false);
+      WorkItemComment comment = ParseAdoComment(created);
+
+      if (comment == null) {
+        throw new InvalidOperationException(
+          "Azure DevOps did not return the created comment - reload the discussion before adding the comment again."
+        );
+      }
+
+      return comment;
+    }
+
+    /// <summary>
+    /// Verifies that the work item exists within the configured project and returns that project
+    /// (the comments API is project scoped).
+    /// </summary>
+    private string ResolveCommentProject(WorkItemIdentity key, out int numericId) {
+
+      if (key == null) {
+        throw new ArgumentNullException(nameof(key));
+      }
+
+      if (!TryParseWorkItemId(key.OriginRelatedId, out numericId)) {
+        throw new ArgumentException("The key '" + key.OriginRelatedId + "' is not a valid Azure DevOps work item id.", nameof(key));
+      }
+
+      string url = _Client.BuildOrgApiUrl(
+        "wit/workitems/" + numericId.ToString(CultureInfo.InvariantCulture) + "?api-version=7.1-preview.3&fields=" + _AdoFieldTeamProject
+      );
+      JObject workItem = _Client.TryGetJson(url);
+
+      if (workItem == null) {
+        throw new InvalidOperationException("The work item '" + key.OriginRelatedId + "' does not exist.");
+      }
+
+      string teamProject = null;
+      JObject fields = workItem["fields"] as JObject;
+
+      if (fields != null) {
+        teamProject = (string)fields[_AdoFieldTeamProject];
+      }
+
+      if (string.IsNullOrWhiteSpace(teamProject) || !string.Equals(teamProject.Trim(), this.ProjectName, StringComparison.OrdinalIgnoreCase)) {
+        throw new InvalidOperationException("The work item '" + key.OriginRelatedId + "' does not belong to the project '" + this.ProjectName + "'.");
+      }
+
+      return teamProject.Trim();
+    }
+
+    /// <summary>
+    /// Maps one page of the comments API ('comments' array) - deleted comments are skipped.
+    /// </summary>
+    internal static WorkItemComment[] ParseAdoComments(JObject page) {
+
+      if (page == null) {
+        throw new InvalidOperationException("Azure DevOps returned no comments page.");
+      }
+
+      JArray comments = page["comments"] as JArray;
+
+      if (comments == null) {
+        throw new InvalidOperationException("Azure DevOps returned an unexpected comments page (no 'comments').");
+      }
+
+      List<WorkItemComment> result = new List<WorkItemComment>();
+
+      foreach (JToken token in comments) {
+
+        JObject commentJson = token as JObject;
+
+        if (commentJson == null) {
+          continue;
+        }
+
+        JToken isDeleted = commentJson["isDeleted"];
+
+        if (isDeleted != null && isDeleted.Type == JTokenType.Boolean && (bool)isDeleted) {
+          continue;
+        }
+
+        WorkItemComment comment = ParseAdoComment(commentJson);
+
+        if (comment != null) {
+          result.Add(comment);
+        }
+
+      }
+
+      return result.ToArray();
+    }
+
+    /// <summary>
+    /// Maps a single comment of the comments API (null if it has no id).
+    /// </summary>
+    internal static WorkItemComment ParseAdoComment(JObject commentJson) {
+
+      if (commentJson == null || commentJson["id"] == null) {
+        return null;
+      }
+
+      WorkItemComment comment = new WorkItemComment();
+      comment.CommentId = commentJson["id"].ToString();
+      comment.Text = (string)commentJson["text"] ?? string.Empty;
+
+      string format = (string)commentJson["format"];
+
+      if (string.Equals(format, "markdown", StringComparison.OrdinalIgnoreCase)) {
+        comment.TextMimetype = WorkItemDiscussion.MimetypeMarkdown;
+      }
+      else {
+        comment.TextMimetype = WorkItemDiscussion.MimetypeHtml;
+      }
+
+      comment.CreatedBy = FormatAdoCommentAuthor(commentJson["createdBy"] as JObject);
+      comment.CreatedTimestamp = ReadAdoCommentDate(commentJson["createdDate"]);
+
+      DateTime? modified = ReadAdoCommentDate(commentJson["modifiedDate"]);
+
+      if (modified.HasValue && comment.CreatedTimestamp.HasValue && modified.Value > comment.CreatedTimestamp.Value) {
+        comment.ModifiedTimestamp = modified;
+      }
+
+      return comment;
+    }
+
+    private static string FormatAdoCommentAuthor(JObject identity) {
+
+      if (identity == null) {
+        return string.Empty;
+      }
+
+      string displayName = (string)identity["displayName"] ?? string.Empty;
+      string uniqueName = (string)identity["uniqueName"];
+
+      if (string.IsNullOrWhiteSpace(uniqueName) || string.Equals(uniqueName, displayName, StringComparison.OrdinalIgnoreCase)) {
+        return displayName;
+      }
+
+      return displayName + " <" + uniqueName + ">";
+    }
+
+    private static DateTime? ReadAdoCommentDate(JToken token) {
+
+      if (token == null || token.Type == JTokenType.Null) {
+        return null;
+      }
+
+      if (token.Type == JTokenType.Date) {
+        return ((DateTime)token).ToUniversalTime();
+      }
+
+      DateTime parsed;
+
+      if (DateTime.TryParse(token.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsed)) {
+        return parsed;
+      }
+
+      return null;
+    }
+
+    #endregion
+
     /// <summary>
     /// The Azure DevOps team project name (the first segment of the storage area 'Project/Optional/Sub/Area').
     /// </summary>
