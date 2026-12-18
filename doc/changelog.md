@@ -10,6 +10,27 @@
 
 
 
+## v 0.5.0
+released **2026-12-18**, including:
+ - **new Feature**: Discussion comments in workitems
+ - package updates
+ - areas per git - repo
+ - Perf-Optimierung GitHub Multi
+ - GitHub multiconnect it1
+ - GitHub status
+ - Enhancements GIT and trello
+ - loading indicator
+ - diosplay customizing
+ - next iteration
+ - multiboard sauber
+ - iteration 3
+ - routing iteration 2
+ - multiboard
+ - fixes ui
+ - MultiProvider-Boards Itaration 1
+
+
+
 ## v 0.4.0
 released **2026-12-17**, including:
  - **Breaking Change:** `IWorkItemRepository` got the discussion API (`GetDiscussionCapabilities`, `GetComments`, `AddComment` - read and append comments, no edit / delete); all connectors and decorators implement it (Azure DevOps, GitHub, Trello, FileBased, InMemory; Exchange Online Tasks: not supported). Card editor section *Discussion*; rich text sanitizer keeps content (form / media elements, markdown images) and blocks pasting binary images.
