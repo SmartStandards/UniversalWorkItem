@@ -47,8 +47,8 @@
     <Reference Include="FUSE-fx.ModelReader, Version=0.3.0.0, Culture=neutral, processorArchitecture=MSIL">
       <HintPath>..\..\vendor\nuget\FUSE-fx.ModelReader.0.3.0\lib\net48\FUSE-fx.ModelReader.dll</HintPath>
     </Reference>
-    <Reference Include="FUSE-fx.RepositoryContract, Version=3.1.0.0, Culture=neutral, processorArchitecture=MSIL">
-      <HintPath>..\..\vendor\nuget\FUSE-fx.RepositoryContract.3.1.0-customfieldsupport\lib\net48\FUSE-fx.RepositoryContract.dll</HintPath>
+    <Reference Include="FUSE-fx.RepositoryContract, Version=3.1.1.0, Culture=neutral, processorArchitecture=MSIL">
+      <HintPath>..\..\vendor\nuget\FUSE-fx.RepositoryContract.3.1.1\lib\net48\FUSE-fx.RepositoryContract.dll</HintPath>
     </Reference>
     <Reference Include="Microsoft.Bcl.AsyncInterfaces, Version=10.0.0.13, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51, processorArchitecture=MSIL">
       <HintPath>..\..\vendor\nuget\Microsoft.Bcl.AsyncInterfaces.10.0.13\lib\net462\Microsoft.Bcl.AsyncInterfaces.dll</HintPath>

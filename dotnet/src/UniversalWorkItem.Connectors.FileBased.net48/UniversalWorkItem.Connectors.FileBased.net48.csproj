@@ -50,8 +50,8 @@
     <Reference Include="FUSE-fx.ModelReader, Version=0.3.0.0, Culture=neutral, processorArchitecture=MSIL">
       <HintPath>..\..\vendor\nuget\FUSE-fx.ModelReader.0.3.0\lib\net48\FUSE-fx.ModelReader.dll</HintPath>
     </Reference>
-    <Reference Include="FUSE-fx.RepositoryContract, Version=3.1.0.0, Culture=neutral, processorArchitecture=MSIL">
-      <HintPath>..\..\vendor\nuget\FUSE-fx.RepositoryContract.3.1.0-customfieldsupport\lib\net48\FUSE-fx.RepositoryContract.dll</HintPath>
+    <Reference Include="FUSE-fx.RepositoryContract, Version=3.1.1.0, Culture=neutral, processorArchitecture=MSIL">
+      <HintPath>..\..\vendor\nuget\FUSE-fx.RepositoryContract.3.1.1\lib\net48\FUSE-fx.RepositoryContract.dll</HintPath>
     </Reference>
     <Reference Include="KornSW.AFS.RepositoryContract, Version=2.2.0.0, Culture=neutral, processorArchitecture=MSIL">
       <HintPath>..\..\vendor\nuget\KornSW.AbstractFileSystem.RepositoryContract.2.2.0\lib\net48\KornSW.AFS.RepositoryContract.dll</HintPath>

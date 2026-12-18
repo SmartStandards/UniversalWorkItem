@@ -48,7 +48,7 @@
     <PackageReference Include="FUSE-fx.EntityAnnotations" Version="4.3.0" />
     <PackageReference Include="FUSE-fx.ModelDescription" Version="2.1.0" />
     <PackageReference Include="FUSE-fx.ModelReader" Version="0.3.0" />
-    <PackageReference Include="FUSE-fx.RepositoryContract" Version="3.1.0-customfieldsupport" />
+    <PackageReference Include="FUSE-fx.RepositoryContract" Version="3.1.1" />
     <PackageReference Include="KornSW.AbstractFileSystem.RepositoryContract" Version="2.2.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="SmartStandards.Logging" Version="3.4.4" />
